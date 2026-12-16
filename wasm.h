@@ -30789,10 +30789,8 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_write(wasm_module_t* mod,
         stream = stdout;
     else if (fd == WASM__WASI_FD_STDERR)
         stream = stderr;
-    else {
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_BADF);
-        return WASM_OK;
-    }
+    else
+        stream = NULL;
 
     if (!wasm__range_in_bounds_u64((uint64_t)nwritten_ptr, 4u, mem_size)) {
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_FAULT);
@@ -30823,15 +30821,15 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_write(wasm_module_t* mod,
                 return WASM_OK;
             }
         }
+        total_written += written;
         if (written != buf_len) {
             if (stream) clearerr(stream);
-            wasm__wasi_set_errno(results, num_results,
-                                 written > 0u ? WASM__WASI_ERRNO_SUCCESS : WASM__WASI_ERRNO_IO);
-            if (written > 0u) total_written += written;
+            if (total_written == 0u) {
+                wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_IO);
+                return WASM_OK;
+            }
             break;
-            return WASM_OK;
         }
-        total_written += written;
         if (total_written > UINT32_MAX) {
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
             return WASM_OK;

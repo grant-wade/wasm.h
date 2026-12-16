@@ -1,6 +1,8 @@
 #include "../support.h"
 
 #ifdef WASM_TEST_MODULAR
+#include "../../../src/platform/wasi_io.h"
+#include "../../../src/platform/wasi_state.h"
 #include "../../../src/portable.h"
 #endif
 
@@ -11,6 +13,7 @@
 #define WASM_TEST_CLOSE _close
 #define WASM_TEST_FILENO _fileno
 #else
+#include <fcntl.h>
 #include <unistd.h>
 #define WASM_TEST_DUP dup
 #define WASM_TEST_DUP2 dup2
@@ -386,11 +389,94 @@ TEST(test_public_wasi_stub_helpers) {
     wasm_module_free(m);
     wasm_destroy(&rt);
 }
+
+#if WASM__PLATFORM_POSIX
+TEST(test_wasi_fd_write_to_opened_file) {
+    static const char message[] = "written through fd_write\n";
+    wasm_builder_t mod = { 0 };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm_value_t args[4];
+    wasm_value_t result = wasm_i32(-1);
+    uint8_t iov[8];
+    uint8_t nwritten_bytes[4];
+    char path[64];
+    char contents[64];
+    size_t contents_len = 0u;
+    uint32_t wasi_fd = 0u;
+    int host_fd;
+    FILE* f;
+
+    emit_header(&mod);
+    {
+        wasm_builder_t sec = { 0 };
+
+        emit_leb128_u32(&sec, 1);
+        emit_memory_type(&sec, 0, 0, 1u, 0u);
+        emit_section(&mod, 5, sec.buf, sec.len);
+    }
+    {
+        wasm_builder_t sec = { 0 };
+
+        emit_leb128_u32(&sec, 1);
+        emit_export_kind(&sec, "memory", 0x02, 0);
+        emit_section(&mod, 7, sec.buf, sec.len);
+    }
+
+    wasm_init(&rt);
+    WASM_CHECK_OK(t, wasm_bind_wasi_stubs(&rt));
+    m = wasm_load(&rt, mod.buf, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    if (m == NULL) {
+        wasm_destroy(&rt);
+        return;
+    }
+    WASM_CHECK_OK(t, wasm__wasi_state_ensure(&rt));
+
+    snprintf(path, sizeof(path), "/tmp/wasm_test_wasi_write_%ld", (long)getpid());
+    host_fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK_MSG(t, host_fd >= 0, "%s", "open failed");
+    if (host_fd >= 0) {
+        WASM_CHECK_OK(t, wasm__wasi_state_add_fd(&rt, host_fd, 1, WASM__WASI_FILETYPE_REGULAR_FILE,
+                                                 WASM__WASI_RIGHTS_ALL, WASM__WASI_RIGHTS_ALL, NULL, NULL,
+                                                 &wasi_fd));
+        wasm__store_le32(iov, 64u);
+        wasm__store_le32(iov + 4u, (uint32_t)(sizeof(message) - 1u));
+        WASM_CHECK_OK(t, wasm_memory_write(m, 0, 32, iov, sizeof(iov)));
+        WASM_CHECK_OK(t, wasm_memory_write(m, 0, 64, message, sizeof(message) - 1u));
+
+        args[0] = wasm_i32((int32_t)wasi_fd);
+        args[1] = wasm_i32(32);
+        args[2] = wasm_i32(1);
+        args[3] = wasm_i32(16);
+        WASM_CHECK_OK(t, wasm__wasi_fd_write(m, args, 4, &result, 1, NULL));
+        WASM_CHECK_I32(t, result.of.i32, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        WASM_CHECK_OK(t, wasm_memory_read(m, 0, 16, nwritten_bytes, sizeof(nwritten_bytes)));
+        WASM_CHECK_I32(t, (int32_t)wasm__load_le32(nwritten_bytes), (int32_t)(sizeof(message) - 1u));
+
+        f = fopen(path, "rb");
+        CHECK_MSG(t, f != NULL, "%s", "fopen failed");
+        if (f) {
+            contents_len = fread(contents, 1u, sizeof(contents) - 1u, f);
+            fclose(f);
+        }
+        contents[contents_len] = '\0';
+        CHECK_MSG(t, strcmp(contents, message) == 0, "expected '%s', got '%s'", message, contents);
+        (void)unlink(path);
+    }
+
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+#endif
 #endif
 
 #if WASM_ENABLE_PLATFORM
 static const test_case platform_wasi_io_cases[] = {
     { "public api: WASI stubs bind fd_write, environ_get, and proc_exit", test_public_wasi_stub_helpers },
+#if WASM__PLATFORM_POSIX
+    { "WASI: fd_write writes to a file descriptor other than stdout and stderr", test_wasi_fd_write_to_opened_file },
+#endif
 };
 const test_suite platform_wasi_io_suite = { "platform.wasi_io", platform_wasi_io_cases, COUNTOF(platform_wasi_io_cases) };
 #else
