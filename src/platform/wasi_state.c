@@ -127,17 +127,40 @@ WASM_PRIVATE void wasm__wasi_state_destroy(wasm_runtime_t* rt) {
     rt->wasi_state = NULL;
 }
 
-static void wasm__wasi_fd_entry_init_stdio(wasm__wasi_fd_entry_t* entry,
-                                           int host_fd,
-                                           uint8_t filetype) {
+WASM_PRIVATE void wasm__wasi_fd_entry_init_stdio(wasm__wasi_fd_entry_t* entry, int host_fd) {
+    wasm__wasi_host_stat_t st;
+    uint8_t filetype = WASM__WASI_FILETYPE_UNKNOWN;
+    uint64_t rights = WASM__WASI_RIGHTS_ALL;
+    int seekable = 0;
+
     if (!entry) return;
     memset(entry, 0, sizeof(*entry));
     entry->used = 1;
     entry->host_fd = host_fd;
     entry->owns_host_fd = 0;
+    if (host_fd >= 0 && wasm__wasi_host_fstat(host_fd, &st)) filetype = wasm__wasi_filetype_from_mode((int)st.st_mode);
+#if defined(_WIN32)
+    if (host_fd >= 0 && _isatty(host_fd))
+        filetype = WASM__WASI_FILETYPE_CHARACTER_DEVICE;
+    else
+        seekable = filetype == WASM__WASI_FILETYPE_CHARACTER_DEVICE || (host_fd >= 0 && _lseeki64(host_fd, 0, SEEK_CUR) >= 0);
+#elif defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
+    if (filetype == WASM__WASI_FILETYPE_SOCKET_STREAM) {
+        int type = 0;
+        socklen_t len = sizeof(type);
+
+        if (getsockopt(host_fd, SOL_SOCKET, SO_TYPE, &type, &len) == 0 && type == SOCK_DGRAM)
+            filetype = WASM__WASI_FILETYPE_SOCKET_DGRAM;
+    }
+    if (host_fd >= 0 && isatty(host_fd))
+        filetype = WASM__WASI_FILETYPE_CHARACTER_DEVICE;
+    else
+        seekable = filetype == WASM__WASI_FILETYPE_CHARACTER_DEVICE || (host_fd >= 0 && lseek(host_fd, 0, SEEK_CUR) >= 0);
+#endif
+    if (!seekable) rights &= ~(WASM__WASI_RIGHT_FD_SEEK | WASM__WASI_RIGHT_FD_TELL);
     entry->filetype = filetype;
-    entry->rights_base = WASM__WASI_RIGHTS_ALL;
-    entry->rights_inheriting = WASM__WASI_RIGHTS_ALL;
+    entry->rights_base = rights;
+    entry->rights_inheriting = rights;
 }
 
 WASM_PRIVATE wasm_error_t wasm__wasi_state_add_fd(wasm_runtime_t* rt,
@@ -243,12 +266,9 @@ WASM_PRIVATE wasm_error_t wasm__wasi_state_ensure(wasm_runtime_t* rt) {
     state->fds[WASM__WASI_FD_STDIN].host_fd = -1;
     state->fds[WASM__WASI_FD_STDOUT].host_fd = -1;
     state->fds[WASM__WASI_FD_STDERR].host_fd = -1;
-    wasm__wasi_fd_entry_init_stdio(&state->fds[WASM__WASI_FD_STDIN], wasm__wasi_host_fileno(stdin),
-                                   WASM__WASI_FILETYPE_CHARACTER_DEVICE);
-    wasm__wasi_fd_entry_init_stdio(&state->fds[WASM__WASI_FD_STDOUT], wasm__wasi_host_fileno(stdout),
-                                   WASM__WASI_FILETYPE_CHARACTER_DEVICE);
-    wasm__wasi_fd_entry_init_stdio(&state->fds[WASM__WASI_FD_STDERR], wasm__wasi_host_fileno(stderr),
-                                   WASM__WASI_FILETYPE_CHARACTER_DEVICE);
+    wasm__wasi_fd_entry_init_stdio(&state->fds[WASM__WASI_FD_STDIN], wasm__wasi_host_fileno(stdin));
+    wasm__wasi_fd_entry_init_stdio(&state->fds[WASM__WASI_FD_STDOUT], wasm__wasi_host_fileno(stdout));
+    wasm__wasi_fd_entry_init_stdio(&state->fds[WASM__WASI_FD_STDERR], wasm__wasi_host_fileno(stderr));
 
     /* No host directory is preopened implicitly. Embedders get stdio and the
      * non-filesystem preview1 helpers, but guest path operations have no

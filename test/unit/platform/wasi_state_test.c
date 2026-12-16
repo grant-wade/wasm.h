@@ -1,10 +1,74 @@
 #include "../support.h"
 
 #ifdef WASM_TEST_MODULAR
+#include "../../../src/platform/wasi_state.h"
 #include "../../../src/portable.h"
 #endif
 
 #if WASM_ENABLE_PLATFORM
+#if WASM__PLATFORM_POSIX
+static int wasm_test_wasi_isatty(uint8_t filetype, uint64_t rights) {
+    return filetype == WASM__WASI_FILETYPE_CHARACTER_DEVICE &&
+           (rights & (WASM__WASI_RIGHT_FD_SEEK | WASM__WASI_RIGHT_FD_TELL)) == 0u;
+}
+
+/* Checks the stdio entry for host_fd against filetype and, unless expect_seek is negative, its seek rights. */
+static void wasm_test_wasi_check_stdio(test_ctx* t, const char* what, int host_fd, uint8_t filetype, int expect_seek) {
+    wasm__wasi_fd_entry_t entry;
+    int can_seek;
+
+    wasm__wasi_fd_entry_init_stdio(&entry, host_fd);
+    can_seek = (entry.rights_base & (WASM__WASI_RIGHT_FD_SEEK | WASM__WASI_RIGHT_FD_TELL)) ==
+               (WASM__WASI_RIGHT_FD_SEEK | WASM__WASI_RIGHT_FD_TELL);
+    CHECK_MSG(t, entry.filetype == filetype, "%s: filetype %u, expected %u", what, (unsigned)entry.filetype,
+              (unsigned)filetype);
+    if (expect_seek >= 0) CHECK_MSG(t, can_seek == expect_seek, "%s: seek rights %d, expected %d", what, can_seek, expect_seek);
+    CHECK_MSG(t, entry.rights_base == entry.rights_inheriting, "%s: base and inheriting rights differ", what);
+    CHECK_MSG(t, wasm_test_wasi_isatty(entry.filetype, entry.rights_base) == (isatty(host_fd) != 0),
+              "%s: the guest's isatty disagrees with the host's", what);
+}
+
+TEST(test_wasi_stdio_reports_the_host_file_type) {
+    char path[64];
+    int pipe_fds[2];
+    int stream_fds[2];
+    int dgram_fds[2];
+    int fd;
+
+    snprintf(path, sizeof(path), "/tmp/wasm_test_wasi_stdio_%ld", (long)getpid());
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK_MSG(t, fd >= 0, "%s", "open failed");
+    if (fd >= 0) {
+        wasm_test_wasi_check_stdio(t, "regular file", fd, WASM__WASI_FILETYPE_REGULAR_FILE, 1);
+        close(fd);
+        (void)unlink(path);
+    }
+    CHECK_MSG(t, pipe(pipe_fds) == 0, "%s", "pipe failed");
+    wasm_test_wasi_check_stdio(t, "pipe", pipe_fds[0], WASM__WASI_FILETYPE_UNKNOWN, 0);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    CHECK_MSG(t, socketpair(AF_UNIX, SOCK_STREAM, 0, stream_fds) == 0, "%s", "socketpair failed");
+    wasm_test_wasi_check_stdio(t, "stream socket", stream_fds[0], WASM__WASI_FILETYPE_SOCKET_STREAM, 0);
+    close(stream_fds[0]);
+    close(stream_fds[1]);
+    CHECK_MSG(t, socketpair(AF_UNIX, SOCK_DGRAM, 0, dgram_fds) == 0, "%s", "socketpair failed");
+    wasm_test_wasi_check_stdio(t, "datagram socket", dgram_fds[0], WASM__WASI_FILETYPE_SOCKET_DGRAM, 0);
+    close(dgram_fds[0]);
+    close(dgram_fds[1]);
+    fd = open("/dev/null", O_RDWR);
+    CHECK_MSG(t, fd >= 0, "%s", "open /dev/null failed");
+    if (fd >= 0) {
+        wasm_test_wasi_check_stdio(t, "/dev/null", fd, WASM__WASI_FILETYPE_CHARACTER_DEVICE, 1);
+        close(fd);
+    }
+    fd = open("/dev/ptmx", O_RDWR | O_NOCTTY);
+    if (fd >= 0) {
+        wasm_test_wasi_check_stdio(t, "terminal", fd, WASM__WASI_FILETYPE_CHARACTER_DEVICE, -1);
+        close(fd);
+    }
+}
+#endif
+
 static uint32_t wasm_test_wasi_call(test_ctx* t, wasm_module_t* m, const char* name, const wasm_value_t* args,
                                     uint32_t num_args) {
     wasm_value_t result = wasm_i32(-1);
@@ -475,12 +539,14 @@ TEST(test_public_wasi_metadata_helpers) {
     if (err == WASM_OK) {
         rights_base = wasm__load_le64(fdstat_bytes + 8);
         rights_inheriting = wasm__load_le64(fdstat_bytes + 16);
-        CHECK_MSG(t, fdstat_bytes[0] == 2u, "expected character device filetype, got %u", (unsigned)fdstat_bytes[0]);
         CHECK_MSG(t, wasm__load_le16(fdstat_bytes + 2) == 0u, "expected zero fdflags");
-        CHECK_MSG(t, rights_base == UINT64_MAX, "expected all base rights, got %llu", (unsigned long long)rights_base);
-        CHECK_MSG(t, rights_inheriting == UINT64_MAX,
-                  "expected all inheriting rights, got %llu",
-                  (unsigned long long)rights_inheriting);
+        CHECK_MSG(t, rights_base == rights_inheriting, "base rights %llx differ from inheriting rights %llx",
+                  (unsigned long long)rights_base, (unsigned long long)rights_inheriting);
+#if WASM__PLATFORM_POSIX
+        CHECK_MSG(t, wasm_test_wasi_isatty(fdstat_bytes[0], rights_base) == (isatty(fileno(stdout)) != 0),
+                  "stdout filetype %u and rights %llx disagree with the host's isatty", (unsigned)fdstat_bytes[0],
+                  (unsigned long long)rights_base);
+#endif
     }
 
     err = wasm_call(m, "random", NULL, 0, &result, 1);
@@ -513,6 +579,9 @@ TEST(test_public_wasi_metadata_helpers) {
 static const test_case platform_wasi_state_cases[] = {
     { "public api: WASI stubs expose args, env, fdstat, random, and clock helpers", test_public_wasi_metadata_helpers },
     { "wasi: per-runtime args, environment, preopens, and poll_oneoff", test_wasi_config_args_env_preopens_and_poll },
+#if WASM__PLATFORM_POSIX
+    { "wasi: stdio reports the host's file type, and isatty holds only for terminals", test_wasi_stdio_reports_the_host_file_type },
+#endif
 };
 const test_suite platform_wasi_state_suite = { "platform.wasi_state", platform_wasi_state_cases, COUNTOF(platform_wasi_state_cases) };
 #else

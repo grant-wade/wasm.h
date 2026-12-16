@@ -46,6 +46,8 @@
 #define WASM__WASI_FILETYPE_SYMBOLIC_LINK 7u
 #define WASM__WASI_PREOPENTYPE_DIR 0u
 #define WASM__WASI_RIGHTS_ALL UINT64_MAX
+#define WASM__WASI_RIGHT_FD_SEEK (UINT64_C(1) << 2)
+#define WASM__WASI_RIGHT_FD_TELL (UINT64_C(1) << 5)
 #define WASM__WASI_MAX_FDS 64u
 
 typedef struct wasm__wasi_fd_entry_t {
@@ -89,6 +91,10 @@ WASM_PRIVATE int wasm__wasi_host_close(int fd);
 WASM_PRIVATE uint8_t wasm__wasi_filetype_from_mode(int mode);
 
 WASM_PRIVATE void wasm__wasi_fd_entry_reset(const wasm_allocator_t* a, wasm__wasi_fd_entry_t* entry);
+
+/* Sets entry to the standard stream host_fd, with the host's file type for it. Its rights lack seek and tell
+ * when host_fd cannot seek, and a character device lacks them exactly when it is a terminal. */
+WASM_PRIVATE void wasm__wasi_fd_entry_init_stdio(wasm__wasi_fd_entry_t* entry, int host_fd);
 
 WASM_PRIVATE void wasm__wasi_strings_free(const wasm_allocator_t* a, wasm__wasi_strings_t* strings);
 
