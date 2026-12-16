@@ -112,6 +112,100 @@ static void wasm_test_remove_in(const char* root, const char* name) {
     (void)unlink(path);
 }
 
+/* Lists dir_fd with fd_readdir reads of buf_len bytes, each resuming after the last whole entry; returns the
+ * number of entries, or UINT32_MAX on error, and sets bit i of *seen when names[i] is listed. */
+static uint32_t wasm_test_wasi_list(test_ctx* t, wasm_module_t* m, uint32_t dir_fd, uint32_t buf_len,
+                                    const char* const* names, uint32_t name_count, uint64_t* seen) {
+    uint8_t buf[512];
+    uint64_t cookie = 0u;
+    uint32_t count = 0u;
+
+    *seen = 0u;
+    for (;;) {
+        wasm_value_t args[5];
+        wasm_value_t result = wasm_i32(-1);
+        uint8_t used_bytes[4];
+        uint32_t used;
+        uint32_t off = 0u;
+        uint32_t whole = 0u;
+
+        args[0] = wasm_i32((int32_t)dir_fd);
+        args[1] = wasm_i32(1024);
+        args[2] = wasm_i32((int32_t)buf_len);
+        args[3] = wasm_i64((int64_t)cookie);
+        args[4] = wasm_i32(64);
+        if (wasm__wasi_fd_readdir(m, args, 5, &result, 1, NULL) != WASM_OK || result.of.i32 != 0) return UINT32_MAX;
+        if (wasm_memory_read(m, 0, 64, used_bytes, 4) != WASM_OK) return UINT32_MAX;
+        used = wasm__load_le32(used_bytes);
+        if (used > buf_len || wasm_memory_read(m, 0, 1024, buf, used) != WASM_OK) return UINT32_MAX;
+        while (off + 24u <= used) {
+            uint32_t name_len = wasm__load_le32(buf + off + 16u);
+            uint32_t i;
+
+            if (off + 24u + name_len > used) break;
+            for (i = 0; i < name_count; i++) {
+                if (strlen(names[i]) == name_len && memcmp(names[i], buf + off + 24u, name_len) == 0) {
+                    CHECK_MSG(t, (*seen & (UINT64_C(1) << i)) == 0u, "%s listed twice", names[i]);
+                    *seen |= UINT64_C(1) << i;
+                }
+            }
+            count++;
+            whole++;
+            cookie = wasm__load_le64(buf + off);
+            off += 24u + name_len;
+        }
+        if (used < buf_len) return count;
+        if (whole == 0u) return UINT32_MAX;
+    }
+}
+
+TEST(test_wasi_fd_readdir_resumes_from_the_cookie) {
+    static const char* const names[] = {
+        ".", "..", "a_first_file_with_a_long_name", "b_second_file_with_a_long_name", "c_third_file_with_a_long_name",
+        "d_fourth_file_with_a_long_name", "e_fifth_file_with_a_long_name", "f_sixth_file_with_a_long_name",
+        "g_seventh_file_with_a_long_name", "h_eighth_file_with_a_long_name", "i_ninth_file_with_a_long_name",
+    };
+    static const uint32_t buf_lens[] = { 512, 200, 64, 55 };
+    uint32_t name_count = (uint32_t)(sizeof(names) / sizeof(names[0]));
+    uint64_t all = (UINT64_C(1) << name_count) - 1u;
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    char root[128];
+    char path[256];
+    uint32_t root_fd;
+    uint32_t i;
+    uint32_t k;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    root_fd = wasm_test_wasi_sandbox(t, &rt, root, sizeof(root), "readdir");
+    for (i = 2; i < name_count; i++) {
+        FILE* f;
+
+        snprintf(path, sizeof(path), "%s/%s", root, names[i]);
+        f = fopen(path, "w");
+        CHECK_MSG(t, f != NULL, "fopen %s failed", path);
+        if (f) fclose(f);
+    }
+    for (k = 0; k < sizeof(buf_lens) / sizeof(buf_lens[0]); k++) {
+        for (i = 0; i < 2; i++) {
+            uint64_t seen = 0u;
+            uint32_t count = wasm_test_wasi_list(t, m, root_fd, buf_lens[k], names, name_count, &seen);
+
+            CHECK_MSG(t, count == name_count && seen == all, "listing %u with %u-byte reads gave %u names", i,
+                      buf_lens[k], count);
+        }
+    }
+    for (i = 2; i < name_count; i++) wasm_test_remove_in(root, names[i]);
+    (void)rmdir(root);
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 TEST(test_wasi_path_link_follows_symlinks_only_when_asked) {
     wasm_runtime_t rt;
     wasm_module_t* m;
@@ -270,6 +364,7 @@ static const test_case platform_wasi_path_cases[] = {
     { "WASI: path operations need a preopen and stay beneath it", test_wasi_paths_stay_beneath_preopens },
 #if WASM__PLATFORM_POSIX
     { "WASI: path_link follows a symlink only with symlink_follow", test_wasi_path_link_follows_symlinks_only_when_asked },
+    { "WASI: fd_readdir resumes from its cookie and fills the buffer", test_wasi_fd_readdir_resumes_from_the_cookie },
 #endif
 };
 const test_suite platform_wasi_path_suite = { "platform.wasi_path", platform_wasi_path_cases, COUNTOF(platform_wasi_path_cases) };

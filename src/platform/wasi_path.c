@@ -954,6 +954,28 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_pwrite(wasm_module_t* mod,
     return WASM_OK;
 }
 
+#if WASM__PLATFORM_POSIX || WASM__PLATFORM_WINDOWS
+/* Writes a dirent for name at buf + *used, cut short where buf's buf_len bytes run out. */
+static void wasm__wasi_put_dirent(uint8_t* buf, uint32_t buf_len, uint32_t* used, uint64_t next, uint64_t ino,
+                                  uint8_t filetype, const char* name, uint32_t name_len) {
+    uint8_t header[24];
+    uint32_t room = buf_len - *used;
+    uint32_t count = room < sizeof(header) ? room : (uint32_t)sizeof(header);
+
+    memset(header, 0, sizeof(header));
+    wasm__store_le64(header, next);
+    wasm__store_le64(header + 8u, ino);
+    wasm__store_le32(header + 16u, name_len);
+    header[20] = filetype;
+    memcpy(buf + *used, header, count);
+    *used += count;
+    room -= count;
+    count = room < name_len ? room : name_len;
+    memcpy(buf + *used, name, count);
+    *used += count;
+}
+#endif
+
 WASM_PRIVATE wasm_error_t wasm__wasi_fd_readdir(wasm_module_t* mod,
                                           const wasm_value_t* args, uint32_t num_args,
                                           wasm_value_t* results, uint32_t num_results,
@@ -988,64 +1010,80 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_readdir(wasm_module_t* mod,
 
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
     {
-        int dup_fd = dup(entry->host_fd);
+        int flags = O_RDONLY;
+        int dir_fd;
         DIR* dir;
         struct dirent* host_ent;
         uint64_t cookie = (uint64_t)args[3].of.i64;
         uint64_t index = 0u;
         uint32_t used = 0u;
+        int read_errno = 0;
 
-        if (dup_fd < 0) {
+#ifdef O_DIRECTORY
+        flags |= O_DIRECTORY;
+#endif
+#ifdef O_CLOEXEC
+        flags |= O_CLOEXEC;
+#endif
+        dir_fd = openat(entry->host_fd, ".", flags);
+        if (dir_fd < 0) {
             wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
             return WASM_OK;
         }
-        dir = fdopendir(dup_fd);
+        dir = fdopendir(dir_fd);
         if (!dir) {
-            (void)wasm__wasi_host_close(dup_fd);
-            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
+            int saved_errno = errno;
+
+            (void)wasm__wasi_host_close(dir_fd);
+            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(saved_errno));
             return WASM_OK;
         }
-        while ((host_ent = readdir(dir)) != NULL) {
-            size_t name_len = strlen(host_ent->d_name);
-            uint32_t record_size = 24u + (uint32_t)name_len;
+        while (used < buf_len) {
+            uint8_t filetype = WASM__WASI_FILETYPE_UNKNOWN;
+            uint64_t ino;
 
+            errno = 0;
+            host_ent = readdir(dir);
+            if (!host_ent) {
+                read_errno = errno;
+                break;
+            }
             if (index++ < cookie) continue;
-            if (used + record_size > buf_len) break;
-            memset(memory->data + buf_ptr + used, 0, 24u);
-            wasm__store_le64(memory->data + buf_ptr + used + 0u, index);
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
             /* The BSDs hide d_ino under strict POSIX feature macros; d_fileno is always declared. */
-            wasm__store_le64(memory->data + buf_ptr + used + 8u, (uint64_t)host_ent->d_fileno);
+            ino = (uint64_t)host_ent->d_fileno;
 #else
-            wasm__store_le64(memory->data + buf_ptr + used + 8u, (uint64_t)host_ent->d_ino);
+            ino = (uint64_t)host_ent->d_ino;
 #endif
-            wasm__store_le32(memory->data + buf_ptr + used + 16u, (uint32_t)name_len);
 #ifdef DT_DIR
             switch (host_ent->d_type) {
                 case DT_BLK:
-                    memory->data[buf_ptr + used + 20u] = WASM__WASI_FILETYPE_BLOCK_DEVICE;
+                    filetype = WASM__WASI_FILETYPE_BLOCK_DEVICE;
                     break;
                 case DT_CHR:
-                    memory->data[buf_ptr + used + 20u] = WASM__WASI_FILETYPE_CHARACTER_DEVICE;
+                    filetype = WASM__WASI_FILETYPE_CHARACTER_DEVICE;
                     break;
                 case DT_DIR:
-                    memory->data[buf_ptr + used + 20u] = WASM__WASI_FILETYPE_DIRECTORY;
+                    filetype = WASM__WASI_FILETYPE_DIRECTORY;
                     break;
                 case DT_LNK:
-                    memory->data[buf_ptr + used + 20u] = WASM__WASI_FILETYPE_SYMBOLIC_LINK;
+                    filetype = WASM__WASI_FILETYPE_SYMBOLIC_LINK;
                     break;
                 case DT_REG:
-                    memory->data[buf_ptr + used + 20u] = WASM__WASI_FILETYPE_REGULAR_FILE;
+                    filetype = WASM__WASI_FILETYPE_REGULAR_FILE;
                     break;
                 default:
-                    memory->data[buf_ptr + used + 20u] = WASM__WASI_FILETYPE_UNKNOWN;
                     break;
             }
 #endif
-            memcpy(memory->data + buf_ptr + used + 24u, host_ent->d_name, name_len);
-            used += record_size;
+            wasm__wasi_put_dirent(memory->data + buf_ptr, buf_len, &used, index, ino, filetype, host_ent->d_name,
+                                  (uint32_t)strlen(host_ent->d_name));
         }
         closedir(dir);
+        if (read_errno != 0) {
+            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(read_errno));
+            return WASM_OK;
+        }
         wasm__store_le32(memory->data + out_ptr, used);
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
     }
@@ -1086,8 +1124,6 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_readdir(wasm_module_t* mod,
 
         while (!done) {
             char* name = NULL;
-            size_t name_len;
-            uint32_t record_size;
 
             if (index++ >= cookie) {
                 if (!wasm__wasi_windows_wide_to_utf8(&mod->rt->allocator, find_data.cFileName, &name)) {
@@ -1097,21 +1133,11 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_readdir(wasm_module_t* mod,
                     wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
                     return WASM_OK;
                 }
-                name_len = strlen(name);
-                record_size = 24u + (uint32_t)name_len;
-                if (used + record_size > buf_len) {
-                    wasm__free(&mod->rt->allocator, name);
-                    break;
-                }
-                memset(memory->data + buf_ptr + used, 0, 24u);
-                wasm__store_le64(memory->data + buf_ptr + used + 0u, index);
-                wasm__store_le64(memory->data + buf_ptr + used + 8u, 0u);
-                wasm__store_le32(memory->data + buf_ptr + used + 16u, (uint32_t)name_len);
-                memory->data[buf_ptr + used + 20u] =
-                    wasm__wasi_windows_filetype_from_attributes(find_data.dwFileAttributes);
-                memcpy(memory->data + buf_ptr + used + 24u, name, name_len);
-                used += record_size;
+                wasm__wasi_put_dirent(memory->data + buf_ptr, buf_len, &used, index, 0u,
+                                      wasm__wasi_windows_filetype_from_attributes(find_data.dwFileAttributes), name,
+                                      (uint32_t)strlen(name));
                 wasm__free(&mod->rt->allocator, name);
+                if (used == buf_len) break;
             }
             if (!FindNextFileW(find_handle, &find_data)) {
                 DWORD last_error = GetLastError();
