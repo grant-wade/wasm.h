@@ -1396,6 +1396,9 @@ WASM_PRIVATE void wasm__handle_set_free(const wasm_allocator_t* a, wasm__handle_
 #include <sys/types.h>
 #include <sys/uio.h>
 #include <unistd.h>
+#if defined(__APPLE__) && !defined(O_NOFOLLOW)
+#define O_NOFOLLOW 0x00000100
+#endif
 #endif
 #endif
 
@@ -32741,10 +32744,14 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_open(wasm_module_t* mod,
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
     {
-        int host_fd = openat(entry->host_fd, path,
-                             wasm__wasi_oflags_to_host((uint32_t)args[4].of.i32, (uint32_t)args[7].of.i32,
-                                                       (uint64_t)args[5].of.i64),
-                             0666);
+        int host_flags = wasm__wasi_oflags_to_host((uint32_t)args[4].of.i32, (uint32_t)args[7].of.i32,
+                                                   (uint64_t)args[5].of.i64);
+        int host_fd;
+
+#ifdef O_NOFOLLOW
+        if (((uint32_t)args[1].of.i32 & 0x1u) == 0u) host_flags |= O_NOFOLLOW;
+#endif
+        host_fd = openat(entry->host_fd, path, host_flags, 0666);
 
         if (host_fd < 0)
             wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));

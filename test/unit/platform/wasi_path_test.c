@@ -262,6 +262,63 @@ TEST(test_wasi_symlink_takes_absolute_targets_inside_preopens) {
     wasm_destroy(&rt);
 }
 
+static uint32_t wasm_test_wasi_open_with_lookup(wasm_module_t* m, uint32_t dir_fd, uint32_t lookup_flags,
+                                                const char* path) {
+    wasm_value_t args[9];
+    wasm_value_t result = wasm_i32(-1);
+    size_t len = strlen(path);
+
+    if (wasm_memory_write(m, 0, 256, path, len) != WASM_OK) return UINT32_MAX;
+    args[0] = wasm_i32((int32_t)dir_fd);
+    args[1] = wasm_i32((int32_t)lookup_flags);
+    args[2] = wasm_i32(256);
+    args[3] = wasm_i32((int32_t)len);
+    args[4] = wasm_i32(0);
+    args[5] = wasm_i64(-1);
+    args[6] = wasm_i64(-1);
+    args[7] = wasm_i32(0);
+    args[8] = wasm_i32(128);
+    if (wasm__wasi_path_open(m, args, 9, &result, 1, NULL) != WASM_OK) return UINT32_MAX;
+    return (uint32_t)result.of.i32;
+}
+
+TEST(test_wasi_path_open_follows_a_final_symlink_only_when_asked) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    char root[128];
+    char path[256];
+    uint32_t root_fd;
+    uint32_t errno_value;
+    FILE* f;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    root_fd = wasm_test_wasi_sandbox(t, &rt, root, sizeof(root), "nofollow");
+    snprintf(path, sizeof(path), "%s/file.txt", root);
+    f = fopen(path, "w");
+    CHECK_MSG(t, f != NULL, "%s", "fopen failed");
+    if (f) fclose(f);
+    snprintf(path, sizeof(path), "%s/sym", root);
+    CHECK_MSG(t, symlink("file.txt", path) == 0, "%s", "symlink failed");
+
+    errno_value = wasm_test_wasi_open_with_lookup(m, root_fd, 1u, "sym");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    errno_value = wasm_test_wasi_open_with_lookup(m, root_fd, 0u, "sym");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_LOOP);
+    errno_value = wasm_test_wasi_open_with_lookup(m, root_fd, 0u, "file.txt");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+
+    wasm_test_remove_in(root, "sym");
+    wasm_test_remove_in(root, "file.txt");
+    (void)rmdir(root);
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 TEST(test_wasi_path_link_follows_symlinks_only_when_asked) {
     wasm_runtime_t rt;
     wasm_module_t* m;
@@ -422,6 +479,8 @@ static const test_case platform_wasi_path_cases[] = {
     { "WASI: path_link follows a symlink only with symlink_follow", test_wasi_path_link_follows_symlinks_only_when_asked },
     { "WASI: fd_readdir resumes from its cookie and fills the buffer", test_wasi_fd_readdir_resumes_from_the_cookie },
     { "WASI: path_symlink takes an absolute target inside a preopen", test_wasi_symlink_takes_absolute_targets_inside_preopens },
+    { "WASI: path_open follows a final symlink only with symlink_follow",
+      test_wasi_path_open_follows_a_final_symlink_only_when_asked },
 #endif
 };
 const test_suite platform_wasi_path_suite = { "platform.wasi_path", platform_wasi_path_cases, COUNTOF(platform_wasi_path_cases) };
