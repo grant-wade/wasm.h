@@ -206,6 +206,62 @@ TEST(test_wasi_fd_readdir_resumes_from_the_cookie) {
     wasm_destroy(&rt);
 }
 
+TEST(test_wasi_symlink_takes_absolute_targets_inside_preopens) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    char root[128];
+    char target[256];
+    char path[256];
+    char link_text[256];
+    ssize_t link_len;
+    uint32_t root_fd;
+    uint32_t errno_value;
+    uint32_t fd = 0u;
+    FILE* f;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    root_fd = wasm_test_wasi_sandbox(t, &rt, root, sizeof(root), "abs_symlink");
+    snprintf(path, sizeof(path), "%s/file.txt", root);
+    f = fopen(path, "w");
+    CHECK_MSG(t, f != NULL, "%s", "fopen failed");
+    if (f) fclose(f);
+
+    snprintf(target, sizeof(target), "%s/./file.txt", root);
+    errno_value = wasm_test_wasi_symlink(m, root_fd, target, "inside");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    snprintf(path, sizeof(path), "%s/inside", root);
+    link_len = readlink(path, link_text, sizeof(link_text) - 1u);
+    CHECK_MSG(t, link_len == (ssize_t)strlen(target) && memcmp(link_text, target, strlen(target)) == 0, "%s",
+              "the link does not hold its target");
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, root_fd, "inside", 0u, &fd),
+                   (int32_t)WASM__WASI_ERRNO_SUCCESS);
+
+    snprintf(target, sizeof(target), "%s/../file.txt", root);
+    errno_value = wasm_test_wasi_symlink(m, root_fd, target, "up");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
+    snprintf(target, sizeof(target), "%s_sibling/file.txt", root);
+    errno_value = wasm_test_wasi_symlink(m, root_fd, target, "sibling");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
+    errno_value = wasm_test_wasi_symlink(m, root_fd, "/etc/hosts", "hosts");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
+
+    WASM_CHECK_OK(t, wasm__wasi_state_preopen_dir(&rt, "/", "/"));
+    errno_value = wasm_test_wasi_symlink(m, root_fd, "/etc/hosts", "hosts");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+
+    wasm_test_remove_in(root, "hosts");
+    wasm_test_remove_in(root, "inside");
+    wasm_test_remove_in(root, "file.txt");
+    (void)rmdir(root);
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 TEST(test_wasi_path_link_follows_symlinks_only_when_asked) {
     wasm_runtime_t rt;
     wasm_module_t* m;
@@ -365,6 +421,7 @@ static const test_case platform_wasi_path_cases[] = {
 #if WASM__PLATFORM_POSIX
     { "WASI: path_link follows a symlink only with symlink_follow", test_wasi_path_link_follows_symlinks_only_when_asked },
     { "WASI: fd_readdir resumes from its cookie and fills the buffer", test_wasi_fd_readdir_resumes_from_the_cookie },
+    { "WASI: path_symlink takes an absolute target inside a preopen", test_wasi_symlink_takes_absolute_targets_inside_preopens },
 #endif
 };
 const test_suite platform_wasi_path_suite = { "platform.wasi_path", platform_wasi_path_cases, COUNTOF(platform_wasi_path_cases) };

@@ -32604,6 +32604,62 @@ static int wasm__wasi_symlink_target_contained(const wasm_allocator_t* a, const 
     return ok;
 }
 
+#if WASM__PLATFORM_POSIX
+/* Writes absolute path to out, which holds strlen(path) + 1 bytes, with "." and ".." resolved lexically and
+ * no trailing "/"; the root becomes "". */
+static void wasm__wasi_normalize_absolute(const char* path, char* out) {
+    const char* p = path;
+    size_t len = 0u;
+
+    while (*p) {
+        const char* start;
+        size_t n;
+
+        while (*p == '/') p++;
+        start = p;
+        while (*p && *p != '/') p++;
+        n = (size_t)(p - start);
+        if (n == 0u || (n == 1u && start[0] == '.')) continue;
+        if (n == 2u && start[0] == '.' && start[1] == '.') {
+            while (len > 0u && out[len - 1u] != '/') len--;
+            if (len > 0u) len--;
+            continue;
+        }
+        out[len++] = '/';
+        memcpy(out + len, start, n);
+        len += n;
+    }
+    out[len] = 0;
+}
+
+/* Returns whether target, an absolute host path, lies beneath the host directory of one of rt's preopens. */
+static int wasm__wasi_target_in_preopen(wasm_runtime_t* rt, const char* target) {
+    char* norm_target;
+    int found = 0;
+    uint32_t i;
+
+    norm_target = (char*)wasm__malloc(&rt->allocator, strlen(target) + 1u);
+    if (!norm_target) return 0;
+    wasm__wasi_normalize_absolute(target, norm_target);
+    for (i = 0; i < WASM__WASI_MAX_FDS && !found; i++) {
+        const wasm__wasi_fd_entry_t* entry = &rt->wasi_state->fds[i];
+        char* norm_base;
+        size_t base_len;
+
+        if (!entry->used || !entry->is_preopen || !entry->host_path || entry->host_path[0] != '/') continue;
+        norm_base = (char*)wasm__malloc(&rt->allocator, strlen(entry->host_path) + 1u);
+        if (!norm_base) break;
+        wasm__wasi_normalize_absolute(entry->host_path, norm_base);
+        base_len = strlen(norm_base);
+        found = strncmp(norm_target, norm_base, base_len) == 0 &&
+                (norm_target[base_len] == 0 || norm_target[base_len] == '/');
+        wasm__free(&rt->allocator, norm_base);
+    }
+    wasm__free(&rt->allocator, norm_target);
+    return found;
+}
+#endif
+
 WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
                                             const wasm_value_t* args, uint32_t num_args,
                                             wasm_value_t* results, uint32_t num_results,
@@ -32635,7 +32691,12 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
         wasm__wasi_set_errno(results, num_results, path_errno);
         return WASM_OK;
     }
+#if WASM__PLATFORM_POSIX
+    if (old_path[0] == '/' ? !wasm__wasi_target_in_preopen(rt, old_path)
+                           : !wasm__wasi_symlink_target_contained(&mod->rt->allocator, old_path, new_path)) {
+#else
     if (!wasm__wasi_symlink_target_contained(&mod->rt->allocator, old_path, new_path)) {
+#endif
         wasm__free(&mod->rt->allocator, old_path);
         wasm__free(&mod->rt->allocator, new_path);
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOTCAPABLE);
