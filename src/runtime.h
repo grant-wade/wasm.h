@@ -135,6 +135,7 @@ struct wasm_runtime_t {
     wasm_valtype_t* validator_stack;
     wasm_reftype_t* validator_stack_reftypes;
     wasm__val_frame_t* validator_frames;
+    uint32_t validator_frame_capacity; /* frames validator_frames holds */
     uint64_t* validator_local_init_bits;
     uint64_t* validator_local_init_entry_bits;
     size_t validator_local_init_capacity;

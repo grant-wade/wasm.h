@@ -108,6 +108,8 @@ WASM_PRIVATE wasm_error_t wasm__validator_init(wasm__validator_t* v, wasm_module
     rt = mod->rt;
     stack_capacity = rt->main_stack.max_stack ? rt->main_stack.max_stack : 1u;
     frame_capacity = rt->max_labels ? rt->max_labels : 1u;
+    /* Each block, loop, if, try, or try_table opener takes at least two bytes of the body. */
+    if (frame_capacity > func->code_len / 2u + 2u) frame_capacity = func->code_len / 2u + 2u;
 
     if (!rt->validator_stack) {
         rt->validator_stack = (wasm_valtype_t*)wasm__malloc_array(&rt->allocator, (size_t)stack_capacity, sizeof(*rt->validator_stack));
@@ -128,12 +130,15 @@ WASM_PRIVATE wasm_error_t wasm__validator_init(wasm__validator_t* v, wasm_module
             (uint32_t*)wasm__malloc_array(&rt->allocator, (size_t)stack_capacity + 1u, sizeof(uint32_t));
         if (!rt->validator_stack_refs) return WASM_ERR_OOM;
     }
-    if (!rt->validator_frames) {
-        rt->validator_frames = (wasm__val_frame_t*)wasm__calloc(&rt->allocator, frame_capacity, sizeof(*rt->validator_frames));
-        if (!rt->validator_frames) return WASM_ERR_OOM;
-    } else {
-        memset(rt->validator_frames, 0, (size_t)frame_capacity * sizeof(*rt->validator_frames));
+    if (rt->validator_frame_capacity < frame_capacity) {
+        wasm__val_frame_t* frames = (wasm__val_frame_t*)wasm__realloc_array(&rt->allocator, rt->validator_frames,
+                                                                           frame_capacity, sizeof(*frames));
+
+        if (!frames) return WASM_ERR_OOM;
+        rt->validator_frames = frames;
+        rt->validator_frame_capacity = frame_capacity;
     }
+    memset(rt->validator_frames, 0, sizeof(*rt->validator_frames));
 
     v->stack = rt->validator_stack;
     v->stack_reftypes = rt->validator_stack_reftypes;
