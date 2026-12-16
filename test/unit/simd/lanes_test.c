@@ -763,7 +763,112 @@ TEST(test_simd_helper_ops) {
     }
 }
 
+static wasm__v128_t wasm_test_v128_from_u32x4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    wasm__v128_t value = wasm__v128_zero();
+
+    wasm__v128_set_u32(&value, 0, a);
+    wasm__v128_set_u32(&value, 1, b);
+    wasm__v128_set_u32(&value, 2, c);
+    wasm__v128_set_u32(&value, 3, d);
+    return value;
+}
+
+static wasm__v128_t wasm_test_v128_from_u64x2(uint64_t a, uint64_t b) {
+    wasm__v128_t value = wasm__v128_zero();
+
+    wasm__v128_set_u64(&value, 0, a);
+    wasm__v128_set_u64(&value, 1, b);
+    return value;
+}
+
+static void wasm_test_expect_u32x4(test_ctx* t, const wasm__v128_t* actual, const wasm__v128_t* expected,
+                                   const char* label) {
+    uint32_t lane;
+
+    for (lane = 0; lane < 4; lane++) {
+        CHECK_MSG(t, wasm__v128_get_u32(actual, lane) == wasm__v128_get_u32(expected, lane),
+                  "%s lane %u: expected %08x, got %08x", label, (unsigned)lane,
+                  (unsigned)wasm__v128_get_u32(expected, lane), (unsigned)wasm__v128_get_u32(actual, lane));
+    }
+}
+
+static void wasm_test_expect_u64x2(test_ctx* t, const wasm__v128_t* actual, const wasm__v128_t* expected,
+                                   const char* label) {
+    uint32_t lane;
+
+    for (lane = 0; lane < 2; lane++) {
+        CHECK_MSG(t, wasm__v128_get_u64(actual, lane) == wasm__v128_get_u64(expected, lane),
+                  "%s lane %u: expected %016llx, got %016llx", label, (unsigned)lane,
+                  (unsigned long long)wasm__v128_get_u64(expected, lane),
+                  (unsigned long long)wasm__v128_get_u64(actual, lane));
+    }
+}
+
+TEST(test_simd_float_nan_lanes_follow_one_model) {
+    wasm__v128_t a, b, r, expected;
+
+    a = wasm_test_v128_from_u32x4(0x7FC00000u, 0x7F800000u, 0x7FC00001u, 0x3F800000u);
+    b = wasm_test_v128_from_u32x4(0xFFC00000u, 0xFF800000u, 0x7FA00003u, 0xFF800004u);
+    r = wasm__simd_f32x4_binary(0xE4, &a, &b);
+    expected = wasm_test_v128_from_u32x4(0x7FC00000u, 0x7FC00000u, 0x7FC00001u, 0xFFC00004u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.add");
+    r = wasm__simd_f32x4_binary(0xE4, &b, &a);
+    expected = wasm_test_v128_from_u32x4(0xFFC00000u, 0x7FC00000u, 0x7FE00003u, 0xFFC00004u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.add swapped");
+
+    a = wasm_test_v128_from_u32x4(0x7F800000u, 0x00000000u, 0x00000000u, 0x7FA00005u);
+    b = wasm_test_v128_from_u32x4(0x7F800000u, 0xFF800000u, 0x80000000u, 0xFFC00008u);
+    r = wasm__simd_f32x4_binary(0xE5, &a, &b);
+    expected = wasm_test_v128_from_u32x4(0x7FC00000u, 0x7F800000u, 0x00000000u, 0x7FE00005u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.sub");
+    r = wasm__simd_f32x4_binary(0xE6, &a, &b);
+    expected = wasm_test_v128_from_u32x4(0x7F800000u, 0x7FC00000u, 0x80000000u, 0x7FE00005u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.mul");
+    r = wasm__simd_f32x4_binary(0xE7, &a, &b);
+    expected = wasm_test_v128_from_u32x4(0x7FC00000u, 0x80000000u, 0x7FC00000u, 0x7FE00005u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.div");
+
+    a = wasm_test_v128_from_u32x4(0xBF800000u, 0xFF800000u, 0xFFA00001u, 0x40800000u);
+    r = wasm__simd_f32x4_unary(0xE3, &a);
+    expected = wasm_test_v128_from_u32x4(0x7FC00000u, 0x7FC00000u, 0xFFE00001u, 0x40000000u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.sqrt");
+
+    a = wasm_test_v128_from_u64x2(UINT64_C(0x7FF0000000000000), UINT64_C(0x7FF8000000000001));
+    b = wasm_test_v128_from_u64x2(UINT64_C(0xFFF0000000000000), UINT64_C(0xFFF4000000000002));
+    r = wasm__simd_f64x2_binary(0xF0, &a, &b);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FF8000000000000), UINT64_C(0x7FF8000000000001));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.add");
+    r = wasm__simd_f64x2_binary(0xF0, &b, &a);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FF8000000000000), UINT64_C(0xFFFC000000000002));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.add swapped");
+    r = wasm__simd_f64x2_binary(0xF1, &a, &a);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FF8000000000000), UINT64_C(0x7FF8000000000001));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.sub");
+    a = wasm_test_v128_from_u64x2(UINT64_C(0x0000000000000000), UINT64_C(0x8000000000000000));
+    r = wasm__simd_f64x2_binary(0xF2, &a, &b);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FF8000000000000), UINT64_C(0xFFFC000000000002));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.mul");
+    r = wasm__simd_f64x2_binary(0xF3, &a, &a);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FF8000000000000), UINT64_C(0x7FF8000000000000));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.div");
+    a = wasm_test_v128_from_u64x2(UINT64_C(0xBFF0000000000000), UINT64_C(0x7FF4000000000003));
+    r = wasm__simd_f64x2_unary(0xEF, &a);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FF8000000000000), UINT64_C(0x7FFC000000000003));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.sqrt");
+
+    a = wasm_test_v128_from_u64x2(UINT64_C(0x7FF4000000000003), UINT64_C(0xFFF8123456789ABC));
+    r = wasm__simd_demote_f64x2_zero(&a);
+    expected = wasm_test_v128_from_u32x4(0x7FE00000u, 0xFFC091A2u, 0u, 0u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.demote_f64x2_zero");
+    a = wasm_test_v128_from_u32x4(0x7FA00003u, 0xFFC12345u, 0u, 0u);
+    r = wasm__simd_promote_low_f32x4(&a);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FFC000060000000), UINT64_C(0xFFF82468A0000000));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.promote_low_f32x4");
+}
+
 static const test_case simd_lanes_cases[] = {
     { "SIMD helpers: arithmetic, compare, shuffle, and conversions", test_simd_helper_ops },
+    { "SIMD float: NaN lanes take the first NaN operand made quiet, else the positive canonical NaN",
+      test_simd_float_nan_lanes_follow_one_model },
 };
 const test_suite simd_lanes_suite = { "simd.lanes", simd_lanes_cases, COUNTOF(simd_lanes_cases) };
