@@ -1,6 +1,7 @@
 #include "../support.h"
 
 #ifdef WASM_TEST_MODULAR
+#include "../../../src/platform/wasi_fd.h"
 #include "../../../src/platform/wasi_io.h"
 #include "../../../src/platform/wasi_state.h"
 #include "../../../src/portable.h"
@@ -12,6 +13,7 @@
 #define WASM_TEST_DUP2 _dup2
 #define WASM_TEST_CLOSE _close
 #define WASM_TEST_FILENO _fileno
+#define WASM_TEST_LSEEK _lseeki64
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +22,7 @@
 #define WASM_TEST_DUP2 dup2
 #define WASM_TEST_CLOSE close
 #define WASM_TEST_FILENO fileno
+#define WASM_TEST_LSEEK lseek
 #endif
 
 #if WASM_ENABLE_PLATFORM
@@ -128,6 +131,7 @@ TEST(test_public_wasi_stub_helpers) {
     uint8_t seek_offset_bytes[8];
     uint32_t nwritten = 0;
     uint64_t seek_offset = UINT64_MAX;
+    int64_t host_offset;
     char output[64];
     size_t output_len;
 
@@ -372,15 +376,18 @@ TEST(test_public_wasi_stub_helpers) {
     WASM_CHECK_OK(t, err);
     if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 0);
 
+    fflush(stdout);
+    host_offset = WASM_TEST_LSEEK(WASM_TEST_FILENO(stdout), 0, SEEK_CUR);
     err = wasm_call(m, "seek", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
-    if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 0);
-
-    err = wasm_memory_read(m, 0, 80, seek_offset_bytes, sizeof(seek_offset_bytes));
-    WASM_CHECK_OK(t, err);
     if (err == WASM_OK) {
+        WASM_CHECK_I32(t, result.of.i32, host_offset < 0 ? (int32_t)WASM__WASI_ERRNO_SPIPE : 0);
+        err = wasm_memory_read(m, 0, 80, seek_offset_bytes, sizeof(seek_offset_bytes));
+        WASM_CHECK_OK(t, err);
+    }
+    if (err == WASM_OK && host_offset >= 0) {
         seek_offset = wasm__load_le64(seek_offset_bytes);
-        WASM_CHECK_I64(t, (int64_t)seek_offset, 0);
+        WASM_CHECK_I64(t, (int64_t)seek_offset, (int64_t)host_offset);
     }
 
     err = wasm_call(m, "quit", NULL, 0, NULL, 0);
@@ -474,6 +481,86 @@ TEST(test_wasi_fd_write_to_opened_file) {
 
 #if WASM_ENABLE_PLATFORM
 #if WASM__PLATFORM_POSIX
+/* Calls fd_seek, or fd_tell when whence is negative, on fd; returns the WASI errno and sets *offset. */
+static uint32_t wasm_test_wasi_seek(wasm_module_t* m, uint32_t fd, int64_t delta, int32_t whence, uint64_t* offset) {
+    wasm_value_t args[4];
+    wasm_value_t result = wasm_i32(-1);
+    uint8_t bytes[8];
+    wasm_error_t err;
+
+    args[0] = wasm_i32((int32_t)fd);
+    if (whence < 0) {
+        args[1] = wasm_i32(64);
+        err = wasm__wasi_fd_tell(m, args, 2, &result, 1, NULL);
+    } else {
+        args[1] = wasm_i64(delta);
+        args[2] = wasm_i32(whence);
+        args[3] = wasm_i32(64);
+        err = wasm__wasi_fd_seek(m, args, 4, &result, 1, NULL);
+    }
+    if (err != WASM_OK || wasm_memory_read(m, 0, 64, bytes, sizeof(bytes)) != WASM_OK) return UINT32_MAX;
+    *offset = wasm__load_le64(bytes);
+    return (uint32_t)result.of.i32;
+}
+
+TEST(test_wasi_stdio_seeks_on_the_host) {
+    wasm_builder_t mod = { 0 };
+    wasm_builder_t sec = { 0 };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    char path[64];
+    int pipe_fds[2];
+    uint64_t offset = 0u;
+    int fd;
+
+    emit_header(&mod);
+    emit_leb128_u32(&sec, 1);
+    emit_memory_type(&sec, 0, 0, 1u, 0u);
+    emit_section(&mod, 5, sec.buf, sec.len);
+    sec.len = 0;
+    emit_leb128_u32(&sec, 1);
+    emit_export_kind(&sec, "memory", 0x02, 0);
+    emit_section(&mod, 7, sec.buf, sec.len);
+    wasm_init(&rt);
+    WASM_CHECK_OK(t, wasm_bind_wasi_stubs(&rt));
+    m = wasm_load(&rt, mod.buf, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    WASM_CHECK_OK(t, wasm__wasi_state_ensure(&rt));
+
+    snprintf(path, sizeof(path), "/tmp/wasm_test_wasi_stdin_%ld", (long)getpid());
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK_MSG(t, fd >= 0, "%s", "open failed");
+    if (fd >= 0) {
+        CHECK_MSG(t, write(fd, "hello", 5) == 5, "%s", "write failed");
+        wasm__wasi_fd_entry_init_stdio(&rt.wasi_state->fds[WASM__WASI_FD_STDIN], fd);
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_seek(m, WASM__WASI_FD_STDIN, 0, -1, &offset),
+                       (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        WASM_CHECK_I64(t, (int64_t)offset, 5);
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_seek(m, WASM__WASI_FD_STDIN, 1, WASM__WASI_WHENCE_SET, &offset),
+                       (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        WASM_CHECK_I64(t, (int64_t)offset, 1);
+        WASM_CHECK_I64(t, (int64_t)lseek(fd, 0, SEEK_CUR), 1);
+        close(fd);
+        (void)unlink(path);
+    }
+    CHECK_MSG(t, pipe(pipe_fds) == 0, "%s", "pipe failed");
+    wasm__wasi_fd_entry_init_stdio(&rt.wasi_state->fds[WASM__WASI_FD_STDIN], pipe_fds[0]);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_seek(m, WASM__WASI_FD_STDIN, 0, -1, &offset),
+                   (int32_t)WASM__WASI_ERRNO_SPIPE);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_seek(m, WASM__WASI_FD_STDIN, 0, WASM__WASI_WHENCE_CUR, &offset),
+                   (int32_t)WASM__WASI_ERRNO_SPIPE);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    wasm__wasi_fd_entry_init_stdio(&rt.wasi_state->fds[WASM__WASI_FD_STDIN], WASM_TEST_FILENO(stdin));
+
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 TEST(test_wasi_host_errors_keep_their_meaning) {
     static const struct {
         int host;
@@ -501,6 +588,7 @@ static const test_case platform_wasi_io_cases[] = {
 #if WASM__PLATFORM_POSIX
     { "WASI: fd_write writes to a file descriptor other than stdout and stderr", test_wasi_fd_write_to_opened_file },
     { "WASI: host errors map to the WASI errno of the same meaning", test_wasi_host_errors_keep_their_meaning },
+    { "WASI: fd_seek and fd_tell on stdio reach the host stream", test_wasi_stdio_seeks_on_the_host },
 #endif
 };
 const test_suite platform_wasi_io_suite = { "platform.wasi_io", platform_wasi_io_cases, COUNTOF(platform_wasi_io_cases) };

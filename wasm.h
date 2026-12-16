@@ -31463,12 +31463,6 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_seek(wasm_module_t* mod,
         return WASM_OK;
     }
 
-    if (wasm__wasi_is_stdio_fd(fd)) {
-        wasm__store_le64(memory->data + newoffset_ptr, 0u);
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
-        return WASM_OK;
-    }
-
     {
         int native_whence = SEEK_SET;
         uint64_t new_offset = 0u;
@@ -32149,11 +32143,6 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_tell(wasm_module_t* mod,
     }
     if (!wasm__range_in_bounds_u64((uint64_t)(uint32_t)args[1].of.i32, 8u, mem_size)) {
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_FAULT);
-        return WASM_OK;
-    }
-    if (wasm__wasi_is_stdio_fd((uint32_t)args[0].of.i32)) {
-        wasm__store_le64(memory->data + (uint32_t)args[1].of.i32, 0u);
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
         return WASM_OK;
     }
     entry = wasm__wasi_fd_entry(rt, (uint32_t)args[0].of.i32);

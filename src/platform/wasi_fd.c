@@ -226,11 +226,6 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_tell(wasm_module_t* mod,
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_FAULT);
         return WASM_OK;
     }
-    if (wasm__wasi_is_stdio_fd((uint32_t)args[0].of.i32)) {
-        wasm__store_le64(memory->data + (uint32_t)args[1].of.i32, 0u);
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
-        return WASM_OK;
-    }
     entry = wasm__wasi_fd_entry(rt, (uint32_t)args[0].of.i32);
     if (!entry || entry->host_fd < 0) {
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_BADF);

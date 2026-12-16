@@ -815,12 +815,6 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_seek(wasm_module_t* mod,
         return WASM_OK;
     }
 
-    if (wasm__wasi_is_stdio_fd(fd)) {
-        wasm__store_le64(memory->data + newoffset_ptr, 0u);
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
-        return WASM_OK;
-    }
-
     {
         int native_whence = SEEK_SET;
         uint64_t new_offset = 0u;
