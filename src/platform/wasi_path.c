@@ -23,6 +23,15 @@ static int wasm__wasi_dirflags_to_host(uint32_t flags) {
     return host_flags;
 }
 
+static int wasm__wasi_lookupflags_to_linkat(uint32_t flags) {
+#ifdef AT_SYMLINK_FOLLOW
+    if ((flags & 0x1u) != 0u) return AT_SYMLINK_FOLLOW;
+#else
+    (void)flags;
+#endif
+    return 0;
+}
+
 #endif
 
 static int wasm__wasi_oflags_to_host(uint32_t oflags, uint32_t fdflags, uint64_t rights) {
@@ -295,7 +304,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_link(wasm_module_t* mod,
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
     if (linkat(old_entry->host_fd, old_path, new_entry->host_fd, new_path,
-               wasm__wasi_dirflags_to_host((uint32_t)args[1].of.i32)) != 0)
+               wasm__wasi_lookupflags_to_linkat((uint32_t)args[1].of.i32)) != 0)
         wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
     else
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);

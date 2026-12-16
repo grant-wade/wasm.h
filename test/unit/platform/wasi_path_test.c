@@ -49,6 +49,121 @@ static uint32_t wasm_test_wasi_symlink(wasm_module_t* m, uint32_t dir_fd, const 
 }
 #endif
 
+#if WASM__PLATFORM_POSIX
+static uint32_t wasm_test_wasi_link(wasm_module_t* m, uint32_t dir_fd, uint32_t lookup_flags, const char* old_path,
+                                    const char* new_path) {
+    wasm_value_t args[7];
+    wasm_value_t result = wasm_i32(-1);
+    size_t old_len = strlen(old_path);
+    size_t new_len = strlen(new_path);
+
+    if (wasm_memory_write(m, 0, 256, old_path, old_len) != WASM_OK) return UINT32_MAX;
+    if (wasm_memory_write(m, 0, 512, new_path, new_len) != WASM_OK) return UINT32_MAX;
+    args[0] = wasm_i32((int32_t)dir_fd);
+    args[1] = wasm_i32((int32_t)lookup_flags);
+    args[2] = wasm_i32(256);
+    args[3] = wasm_i32((int32_t)old_len);
+    args[4] = wasm_i32((int32_t)dir_fd);
+    args[5] = wasm_i32(512);
+    args[6] = wasm_i32((int32_t)new_len);
+    if (wasm__wasi_path_link(m, args, 7, &result, 1, NULL) != WASM_OK) return UINT32_MAX;
+    return (uint32_t)result.of.i32;
+}
+
+static wasm_module_t* wasm_test_load_memory_module(test_ctx* t, wasm_runtime_t* rt) {
+    wasm_builder_t mod = { 0 };
+    wasm_builder_t sec = { 0 };
+    wasm_module_t* m;
+
+    emit_header(&mod);
+    emit_leb128_u32(&sec, 1);
+    emit_memory_type(&sec, 0, 0, 1u, 0u);
+    emit_section(&mod, 5, sec.buf, sec.len);
+    sec.len = 0;
+    emit_leb128_u32(&sec, 1);
+    emit_export_kind(&sec, "memory", 0x02, 0);
+    emit_section(&mod, 7, sec.buf, sec.len);
+    WASM_CHECK_OK(t, wasm_bind_wasi_stubs(rt));
+    m = wasm_load(rt, mod.buf, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", rt->error_msg);
+    if (m) WASM_CHECK_OK(t, wasm__wasi_state_ensure(rt));
+    return m;
+}
+
+/* Makes the directory root and preopens it; returns its WASI fd or UINT32_MAX. */
+static uint32_t wasm_test_wasi_sandbox(test_ctx* t, wasm_runtime_t* rt, char* root, size_t root_size, const char* name) {
+    uint32_t fd = UINT32_MAX;
+
+    snprintf(root, root_size, "/tmp/wasm_test_wasi_%s_%ld", name, (long)getpid());
+    CHECK_MSG(t, mkdir(root, 0700) == 0, "mkdir %s failed", root);
+    WASM_CHECK_OK(t, wasm__wasi_state_preopen_dir(rt, root, "/sandbox"));
+    for (fd = 3u; fd < WASM__WASI_MAX_FDS; fd++) {
+        wasm__wasi_fd_entry_t* entry = wasm__wasi_fd_entry(rt, fd);
+
+        if (entry && entry->is_preopen && entry->host_path && strcmp(entry->host_path, root) == 0) return fd;
+    }
+    return UINT32_MAX;
+}
+
+static void wasm_test_remove_in(const char* root, const char* name) {
+    char path[256];
+
+    snprintf(path, sizeof(path), "%s/%s", root, name);
+    (void)unlink(path);
+}
+
+TEST(test_wasi_path_link_follows_symlinks_only_when_asked) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    char root[128];
+    char path[256];
+    struct stat file_st;
+    struct stat st;
+    uint32_t root_fd;
+    uint32_t errno_value;
+    FILE* f;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    root_fd = wasm_test_wasi_sandbox(t, &rt, root, sizeof(root), "link");
+    snprintf(path, sizeof(path), "%s/file.txt", root);
+    f = fopen(path, "w");
+    CHECK_MSG(t, f != NULL, "%s", "fopen failed");
+    if (f) fclose(f);
+    CHECK_MSG(t, stat(path, &file_st) == 0, "%s", "stat failed");
+    snprintf(path, sizeof(path), "%s/sym", root);
+    CHECK_MSG(t, symlink("file.txt", path) == 0, "%s", "symlink failed");
+
+    errno_value = wasm_test_wasi_link(m, root_fd, 0u, "file.txt", "hard");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    snprintf(path, sizeof(path), "%s/hard", root);
+    CHECK_MSG(t, lstat(path, &st) == 0 && st.st_ino == file_st.st_ino, "%s", "hard is not a link to file.txt");
+
+    errno_value = wasm_test_wasi_link(m, root_fd, 1u, "sym", "followed");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    snprintf(path, sizeof(path), "%s/followed", root);
+    CHECK_MSG(t, lstat(path, &st) == 0 && st.st_ino == file_st.st_ino, "%s", "followed is not a link to file.txt");
+
+    errno_value = wasm_test_wasi_link(m, root_fd, 0u, "sym", "unfollowed");
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    snprintf(path, sizeof(path), "%s/unfollowed", root);
+    CHECK_MSG(t, lstat(path, &st) == 0 && S_ISLNK(st.st_mode), "%s", "unfollowed is not a link to the symlink");
+
+    wasm_test_remove_in(root, "unfollowed");
+    wasm_test_remove_in(root, "followed");
+    wasm_test_remove_in(root, "hard");
+    wasm_test_remove_in(root, "sym");
+    wasm_test_remove_in(root, "file.txt");
+    (void)rmdir(root);
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+#endif
+
 TEST(test_wasi_paths_stay_beneath_preopens) {
     wasm_builder_t mod = { 0 };
     wasm_runtime_t rt;
@@ -153,6 +268,9 @@ TEST(test_wasi_paths_stay_beneath_preopens) {
 #if WASM_ENABLE_PLATFORM
 static const test_case platform_wasi_path_cases[] = {
     { "WASI: path operations need a preopen and stay beneath it", test_wasi_paths_stay_beneath_preopens },
+#if WASM__PLATFORM_POSIX
+    { "WASI: path_link follows a symlink only with symlink_follow", test_wasi_path_link_follows_symlinks_only_when_asked },
+#endif
 };
 const test_suite platform_wasi_path_suite = { "platform.wasi_path", platform_wasi_path_cases, COUNTOF(platform_wasi_path_cases) };
 #else
