@@ -3655,6 +3655,13 @@ WASM_PRIVATE wasm_error_t wasm__trunc_i64_s(double value, int64_t* out_value);
 
 WASM_PRIVATE wasm_error_t wasm__trunc_i64_u(double value, uint64_t* out_value);
 
+/* Returns the bits of f32.demote_f64 of the f64 with bits bits; a NaN keeps its sign and the high bits of its
+ * payload, made quiet. */
+WASM_PRIVATE uint32_t wasm__f32_demote_bits(uint64_t bits);
+
+/* Returns the bits of f64.promote_f32 of the f32 with bits bits; a NaN keeps its sign and payload, made quiet. */
+WASM_PRIVATE uint64_t wasm__f64_promote_bits(uint32_t bits);
+
 WASM_PRIVATE float wasm__f32_min(float lhs, float rhs);
 
 WASM_PRIVATE float wasm__f32_max(float lhs, float rhs);
@@ -5300,6 +5307,49 @@ static double wasm__quiet_f64_nan(double value) {
     return value;
 }
 
+static float wasm__f32_canonical_nan(void) {
+    uint32_t bits = 0x7FC00000u;
+    float value;
+
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static double wasm__f64_canonical_nan(void) {
+    uint64_t bits = UINT64_C(0x7FF8000000000000);
+    double value;
+
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+WASM_PRIVATE uint32_t wasm__f32_demote_bits(uint64_t bits) {
+    double value;
+    float result;
+    uint32_t out;
+
+    if ((bits & UINT64_C(0x7FFFFFFFFFFFFFFF)) > UINT64_C(0x7FF0000000000000))
+        return ((uint32_t)(bits >> 32) & 0x80000000u) | 0x7FC00000u | ((uint32_t)(bits >> 29) & 0x003FFFFFu);
+    memcpy(&value, &bits, sizeof(value));
+    result = (float)value;
+    memcpy(&out, &result, sizeof(out));
+    return out;
+}
+
+WASM_PRIVATE uint64_t wasm__f64_promote_bits(uint32_t bits) {
+    float value;
+    double result;
+    uint64_t out;
+
+    if ((bits & 0x7FFFFFFFu) > 0x7F800000u)
+        return ((uint64_t)(bits & 0x80000000u) << 32) | UINT64_C(0x7FF8000000000000) |
+               ((uint64_t)(bits & 0x003FFFFFu) << 29);
+    memcpy(&value, &bits, sizeof(value));
+    result = (double)value;
+    memcpy(&out, &result, sizeof(out));
+    return out;
+}
+
 WASM_PRIVATE float wasm__f32_min(float lhs, float rhs) {
     if (wasm__f32_is_nan_bits(lhs)) return wasm__quiet_f32_nan(lhs);
     if (wasm__f32_is_nan_bits(rhs)) return wasm__quiet_f32_nan(rhs);
@@ -5358,6 +5408,7 @@ WASM_PRIVATE float wasm__nearest_f32(float value) {
 
 WASM_PRIVATE float wasm__sqrt_f32(float value) {
     if (wasm__f32_is_nan_bits(value)) return wasm__quiet_f32_nan(value);
+    if (value < 0.0f) return wasm__f32_canonical_nan();
 #if defined(WASM__SIMD_USE_SSE2) && (defined(__i386__) || defined(_M_IX86))
     /* The i386 libm ABI may return an extended-precision x87 square root.
      * Round in the Wasm format before crossing any floating return ABI. */
@@ -5385,6 +5436,7 @@ WASM_PRIVATE double wasm__nearest_f64(double value) {
 
 WASM_PRIVATE double wasm__sqrt_f64(double value) {
     if (wasm__f64_is_nan_bits(value)) return wasm__quiet_f64_nan(value);
+    if (value < 0.0) return wasm__f64_canonical_nan();
 #if defined(WASM__SIMD_USE_SSE2) && (defined(__i386__) || defined(_M_IX86))
     /* The i386 libm ABI may return an extended-precision x87 square root.
      * Round in the Wasm format before crossing any floating return ABI. */
@@ -26247,8 +26299,22 @@ WASM_INLINE uint64_t wasm__i64_binop(uint32_t op, uint64_t a, uint64_t b) {
     }
 }
 
-/* Returns the bits of r, an f64 result computed from operands with bits a and b; a NaN result
- * takes the payload of a if a is a NaN, else of b if b is one, made quiet. */
+/* Returns the bits of r, an f32 result computed from operands with bits a and b; a NaN result is a if a is a
+ * NaN, else b if b is one, made quiet, else the positive canonical NaN. */
+WASM_INLINE uint32_t wasm__f32_result_bits(float r, uint32_t a, uint32_t b) {
+    uint32_t bits;
+
+    if (r != r) {
+        if ((a & 0x7FFFFFFFu) > 0x7F800000u) return a | 0x00400000u;
+        if ((b & 0x7FFFFFFFu) > 0x7F800000u) return b | 0x00400000u;
+        return 0x7FC00000u;
+    }
+    memcpy(&bits, &r, sizeof(bits));
+    return bits;
+}
+
+/* Returns the bits of r, an f64 result computed from operands with bits a and b; a NaN result is a if a is a
+ * NaN, else b if b is one, made quiet, else the positive canonical NaN. */
 WASM_INLINE uint64_t wasm__f64_result_bits(double r, uint64_t a, uint64_t b) {
     uint64_t bits;
 
@@ -26257,6 +26323,7 @@ WASM_INLINE uint64_t wasm__f64_result_bits(double r, uint64_t a, uint64_t b) {
             return a | UINT64_C(0x0008000000000000);
         if ((b & UINT64_C(0x7FFFFFFFFFFFFFFF)) > UINT64_C(0x7FF0000000000000))
             return b | UINT64_C(0x0008000000000000);
+        return UINT64_C(0x7FF8000000000000);
     }
     memcpy(&bits, &r, sizeof(bits));
     return bits;
@@ -26613,6 +26680,16 @@ static wasm_error_t wasm__unwind_host_exception(wasm_runtime_t* rt, wasm__call_f
     do {                                         \
         type a = wasm__slot_##get(sp - 1);       \
         wasm__slot_set_##set(sp - 1, expr);      \
+    } while (0)
+/* Replaces the top two f32 slots, a below b, with expr, whose NaN results follow wasm__f32_result_bits. */
+#define WASM__F32_BINARY(expr)                                                              \
+    do {                                                                                    \
+        float b = wasm__slot_f32(sp - 1);                                                   \
+        float a = wasm__slot_f32(sp - 2);                                                   \
+        uint32_t bits_ = wasm__f32_result_bits(expr, wasm__slot_f32_bits(sp - 2),           \
+                                               wasm__slot_f32_bits(sp - 1));                \
+        sp--;                                                                               \
+        wasm__slot_set_f32_bits(sp - 1, bits_);                                             \
     } while (0)
 /* Replaces the top two f64 slots, a below b, with expr, whose NaN results follow wasm__f64_result_bits. */
 #define WASM__F64_BINARY(expr)                                                              \
@@ -27844,16 +27921,16 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
                 WASM__UNARY(float, f32, f32, wasm__sqrt_f32(a));
                 WASM__NEXT();
             WASM__CASE(0x92):
-                WASM__BINARY(float, f32, f32, a + b);
+                WASM__F32_BINARY(a + b);
                 WASM__NEXT();
             WASM__CASE(0x93):
-                WASM__BINARY(float, f32, f32, a - b);
+                WASM__F32_BINARY(a - b);
                 WASM__NEXT();
             WASM__CASE(0x94):
-                WASM__BINARY(float, f32, f32, a * b);
+                WASM__F32_BINARY(a * b);
                 WASM__NEXT();
             WASM__CASE(0x95):
-                WASM__BINARY(float, f32, f32, a / b);
+                WASM__F32_BINARY(a / b);
                 WASM__NEXT();
             WASM__CASE(0x96):
                 WASM__BINARY(float, f32, f32, wasm__f32_min(a, b));
@@ -27996,7 +28073,7 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
                 WASM__UNARY(uint64_t, u64, f32, (float)a);
                 WASM__NEXT();
             WASM__CASE(0xB6):
-                WASM__UNARY(double, f64, f32, (float)a);
+                WASM__UNARY(uint64_t, f64_bits, f32_bits, wasm__f32_demote_bits(a));
                 WASM__NEXT();
             WASM__CASE(0xB7):
                 WASM__UNARY(int32_t, i32, f64, (double)a);
@@ -28011,7 +28088,7 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
                 WASM__UNARY(uint64_t, u64, f64, (double)a);
                 WASM__NEXT();
             WASM__CASE(0xBB):
-                WASM__UNARY(float, f32, f64, (double)a);
+                WASM__UNARY(uint32_t, f32_bits, f64_bits, wasm__f64_promote_bits(a));
                 WASM__NEXT();
 
             /* Sign extension */
@@ -28700,6 +28777,7 @@ cleanup:
 
 #undef WASM__BINARY
 #undef WASM__F64_BINARY
+#undef WASM__F32_BINARY
 #undef WASM__UNARY
 #undef WASM__CALL_OUT
 #undef WASM__CHECK_GC_OPERAND

@@ -116,6 +116,13 @@ WASM_PRIVATE wasm_error_t wasm__trunc_i64_s(double value, int64_t* out_value);
 
 WASM_PRIVATE wasm_error_t wasm__trunc_i64_u(double value, uint64_t* out_value);
 
+/* Returns the bits of f32.demote_f64 of the f64 with bits bits; a NaN keeps its sign and the high bits of its
+ * payload, made quiet. */
+WASM_PRIVATE uint32_t wasm__f32_demote_bits(uint64_t bits);
+
+/* Returns the bits of f64.promote_f32 of the f32 with bits bits; a NaN keeps its sign and payload, made quiet. */
+WASM_PRIVATE uint64_t wasm__f64_promote_bits(uint32_t bits);
+
 WASM_PRIVATE float wasm__f32_min(float lhs, float rhs);
 
 WASM_PRIVATE float wasm__f32_max(float lhs, float rhs);

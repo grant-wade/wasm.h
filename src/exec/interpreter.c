@@ -312,8 +312,22 @@ WASM_INLINE uint64_t wasm__i64_binop(uint32_t op, uint64_t a, uint64_t b) {
     }
 }
 
-/* Returns the bits of r, an f64 result computed from operands with bits a and b; a NaN result
- * takes the payload of a if a is a NaN, else of b if b is one, made quiet. */
+/* Returns the bits of r, an f32 result computed from operands with bits a and b; a NaN result is a if a is a
+ * NaN, else b if b is one, made quiet, else the positive canonical NaN. */
+WASM_INLINE uint32_t wasm__f32_result_bits(float r, uint32_t a, uint32_t b) {
+    uint32_t bits;
+
+    if (r != r) {
+        if ((a & 0x7FFFFFFFu) > 0x7F800000u) return a | 0x00400000u;
+        if ((b & 0x7FFFFFFFu) > 0x7F800000u) return b | 0x00400000u;
+        return 0x7FC00000u;
+    }
+    memcpy(&bits, &r, sizeof(bits));
+    return bits;
+}
+
+/* Returns the bits of r, an f64 result computed from operands with bits a and b; a NaN result is a if a is a
+ * NaN, else b if b is one, made quiet, else the positive canonical NaN. */
 WASM_INLINE uint64_t wasm__f64_result_bits(double r, uint64_t a, uint64_t b) {
     uint64_t bits;
 
@@ -322,6 +336,7 @@ WASM_INLINE uint64_t wasm__f64_result_bits(double r, uint64_t a, uint64_t b) {
             return a | UINT64_C(0x0008000000000000);
         if ((b & UINT64_C(0x7FFFFFFFFFFFFFFF)) > UINT64_C(0x7FF0000000000000))
             return b | UINT64_C(0x0008000000000000);
+        return UINT64_C(0x7FF8000000000000);
     }
     memcpy(&bits, &r, sizeof(bits));
     return bits;
@@ -678,6 +693,16 @@ static wasm_error_t wasm__unwind_host_exception(wasm_runtime_t* rt, wasm__call_f
     do {                                         \
         type a = wasm__slot_##get(sp - 1);       \
         wasm__slot_set_##set(sp - 1, expr);      \
+    } while (0)
+/* Replaces the top two f32 slots, a below b, with expr, whose NaN results follow wasm__f32_result_bits. */
+#define WASM__F32_BINARY(expr)                                                              \
+    do {                                                                                    \
+        float b = wasm__slot_f32(sp - 1);                                                   \
+        float a = wasm__slot_f32(sp - 2);                                                   \
+        uint32_t bits_ = wasm__f32_result_bits(expr, wasm__slot_f32_bits(sp - 2),           \
+                                               wasm__slot_f32_bits(sp - 1));                \
+        sp--;                                                                               \
+        wasm__slot_set_f32_bits(sp - 1, bits_);                                             \
     } while (0)
 /* Replaces the top two f64 slots, a below b, with expr, whose NaN results follow wasm__f64_result_bits. */
 #define WASM__F64_BINARY(expr)                                                              \
@@ -1909,16 +1934,16 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
                 WASM__UNARY(float, f32, f32, wasm__sqrt_f32(a));
                 WASM__NEXT();
             WASM__CASE(0x92):
-                WASM__BINARY(float, f32, f32, a + b);
+                WASM__F32_BINARY(a + b);
                 WASM__NEXT();
             WASM__CASE(0x93):
-                WASM__BINARY(float, f32, f32, a - b);
+                WASM__F32_BINARY(a - b);
                 WASM__NEXT();
             WASM__CASE(0x94):
-                WASM__BINARY(float, f32, f32, a * b);
+                WASM__F32_BINARY(a * b);
                 WASM__NEXT();
             WASM__CASE(0x95):
-                WASM__BINARY(float, f32, f32, a / b);
+                WASM__F32_BINARY(a / b);
                 WASM__NEXT();
             WASM__CASE(0x96):
                 WASM__BINARY(float, f32, f32, wasm__f32_min(a, b));
@@ -2061,7 +2086,7 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
                 WASM__UNARY(uint64_t, u64, f32, (float)a);
                 WASM__NEXT();
             WASM__CASE(0xB6):
-                WASM__UNARY(double, f64, f32, (float)a);
+                WASM__UNARY(uint64_t, f64_bits, f32_bits, wasm__f32_demote_bits(a));
                 WASM__NEXT();
             WASM__CASE(0xB7):
                 WASM__UNARY(int32_t, i32, f64, (double)a);
@@ -2076,7 +2101,7 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
                 WASM__UNARY(uint64_t, u64, f64, (double)a);
                 WASM__NEXT();
             WASM__CASE(0xBB):
-                WASM__UNARY(float, f32, f64, (double)a);
+                WASM__UNARY(uint32_t, f32_bits, f64_bits, wasm__f64_promote_bits(a));
                 WASM__NEXT();
 
             /* Sign extension */
@@ -2765,6 +2790,7 @@ cleanup:
 
 #undef WASM__BINARY
 #undef WASM__F64_BINARY
+#undef WASM__F32_BINARY
 #undef WASM__UNARY
 #undef WASM__CALL_OUT
 #undef WASM__CHECK_GC_OPERAND

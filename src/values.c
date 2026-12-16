@@ -563,6 +563,49 @@ static double wasm__quiet_f64_nan(double value) {
     return value;
 }
 
+static float wasm__f32_canonical_nan(void) {
+    uint32_t bits = 0x7FC00000u;
+    float value;
+
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static double wasm__f64_canonical_nan(void) {
+    uint64_t bits = UINT64_C(0x7FF8000000000000);
+    double value;
+
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+WASM_PRIVATE uint32_t wasm__f32_demote_bits(uint64_t bits) {
+    double value;
+    float result;
+    uint32_t out;
+
+    if ((bits & UINT64_C(0x7FFFFFFFFFFFFFFF)) > UINT64_C(0x7FF0000000000000))
+        return ((uint32_t)(bits >> 32) & 0x80000000u) | 0x7FC00000u | ((uint32_t)(bits >> 29) & 0x003FFFFFu);
+    memcpy(&value, &bits, sizeof(value));
+    result = (float)value;
+    memcpy(&out, &result, sizeof(out));
+    return out;
+}
+
+WASM_PRIVATE uint64_t wasm__f64_promote_bits(uint32_t bits) {
+    float value;
+    double result;
+    uint64_t out;
+
+    if ((bits & 0x7FFFFFFFu) > 0x7F800000u)
+        return ((uint64_t)(bits & 0x80000000u) << 32) | UINT64_C(0x7FF8000000000000) |
+               ((uint64_t)(bits & 0x003FFFFFu) << 29);
+    memcpy(&value, &bits, sizeof(value));
+    result = (double)value;
+    memcpy(&out, &result, sizeof(out));
+    return out;
+}
+
 WASM_PRIVATE float wasm__f32_min(float lhs, float rhs) {
     if (wasm__f32_is_nan_bits(lhs)) return wasm__quiet_f32_nan(lhs);
     if (wasm__f32_is_nan_bits(rhs)) return wasm__quiet_f32_nan(rhs);
@@ -621,6 +664,7 @@ WASM_PRIVATE float wasm__nearest_f32(float value) {
 
 WASM_PRIVATE float wasm__sqrt_f32(float value) {
     if (wasm__f32_is_nan_bits(value)) return wasm__quiet_f32_nan(value);
+    if (value < 0.0f) return wasm__f32_canonical_nan();
 #if defined(WASM__SIMD_USE_SSE2) && (defined(__i386__) || defined(_M_IX86))
     /* The i386 libm ABI may return an extended-precision x87 square root.
      * Round in the Wasm format before crossing any floating return ABI. */
@@ -648,6 +692,7 @@ WASM_PRIVATE double wasm__nearest_f64(double value) {
 
 WASM_PRIVATE double wasm__sqrt_f64(double value) {
     if (wasm__f64_is_nan_bits(value)) return wasm__quiet_f64_nan(value);
+    if (value < 0.0) return wasm__f64_canonical_nan();
 #if defined(WASM__SIMD_USE_SSE2) && (defined(__i386__) || defined(_M_IX86))
     /* The i386 libm ABI may return an extended-precision x87 square root.
      * Round in the Wasm format before crossing any floating return ABI. */

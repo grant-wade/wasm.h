@@ -1004,6 +1004,186 @@ TEST(test_f64_arithmetic_propagates_the_first_nan_operand) {
     wasm_destroy(&rt);
 }
 
+typedef struct wasm_test_float_op {
+    const char* name;
+    uint8_t opcode;
+    uint8_t is_f64;  /* operands are f64, else f32 */
+    uint8_t arity;   /* 1 or 2; conversions take one operand of the other width */
+    uint8_t convert; /* f32.demote_f64 or f64.promote_f32 */
+} wasm_test_float_op;
+
+static int wasm_test_is_nan_bits(uint64_t bits, int is_f64) {
+    return is_f64 ? (bits & UINT64_C(0x7FFFFFFFFFFFFFFF)) > UINT64_C(0x7FF0000000000000)
+                  : (bits & 0x7FFFFFFFu) > 0x7F800000u;
+}
+
+static uint64_t wasm_test_quiet_bits(uint64_t bits, int is_f64) {
+    return bits | (is_f64 ? UINT64_C(0x0008000000000000) : 0x00400000u);
+}
+
+/* Returns whether op gives a NaN for operands a and b, computed on the host. */
+static int wasm_test_host_gives_nan(const wasm_test_float_op* op, uint64_t a, uint64_t b) {
+    if (op->is_f64) {
+        double x, y;
+        volatile double r;
+
+        memcpy(&x, &a, sizeof(x));
+        memcpy(&y, &b, sizeof(y));
+        switch (op->opcode) {
+            case 0xA0: r = x + y; break;
+            case 0xA1: r = x - y; break;
+            case 0xA2: r = x * y; break;
+            case 0xA3: r = x / y; break;
+            case 0x9F: r = sqrt(x); break;
+            default: r = x != x || y != y ? x + y : 0.0; break;
+        }
+        return r != r;
+    } else {
+        float x, y;
+        volatile float r;
+        uint32_t a32 = (uint32_t)a;
+        uint32_t b32 = (uint32_t)b;
+
+        memcpy(&x, &a32, sizeof(x));
+        memcpy(&y, &b32, sizeof(y));
+        switch (op->opcode) {
+            case 0x92: r = x + y; break;
+            case 0x93: r = x - y; break;
+            case 0x94: r = x * y; break;
+            case 0x95: r = x / y; break;
+            case 0x91: r = sqrtf(x); break;
+            default: r = x != x || y != y ? x + y : 0.0f; break;
+        }
+        return r != r;
+    }
+}
+
+TEST(test_float_nan_results_follow_one_model) {
+    static const wasm_test_float_op ops[] = {
+        { "f32.ceil", 0x8D, 0, 1, 0 },  { "f32.floor", 0x8E, 0, 1, 0 }, { "f32.trunc", 0x8F, 0, 1, 0 },
+        { "f32.nearest", 0x90, 0, 1, 0 }, { "f32.sqrt", 0x91, 0, 1, 0 }, { "f32.add", 0x92, 0, 2, 0 },
+        { "f32.sub", 0x93, 0, 2, 0 },   { "f32.mul", 0x94, 0, 2, 0 },   { "f32.div", 0x95, 0, 2, 0 },
+        { "f32.min", 0x96, 0, 2, 0 },   { "f32.max", 0x97, 0, 2, 0 },   { "f64.ceil", 0x9B, 1, 1, 0 },
+        { "f64.floor", 0x9C, 1, 1, 0 }, { "f64.trunc", 0x9D, 1, 1, 0 }, { "f64.nearest", 0x9E, 1, 1, 0 },
+        { "f64.sqrt", 0x9F, 1, 1, 0 },  { "f64.add", 0xA0, 1, 2, 0 },   { "f64.sub", 0xA1, 1, 2, 0 },
+        { "f64.mul", 0xA2, 1, 2, 0 },   { "f64.div", 0xA3, 1, 2, 0 },   { "f64.min", 0xA4, 1, 2, 0 },
+        { "f64.max", 0xA5, 1, 2, 0 },   { "f32.demote_f64", 0xB6, 1, 1, 1 }, { "f64.promote_f32", 0xBB, 0, 1, 1 },
+    };
+    static const uint32_t f32_inputs[] = {
+        0x7FC00000u, 0xFFC00000u, 0x7FC00001u, 0xFFC12345u, 0x7FA00003u, 0xFF800004u,
+        0x3F800000u, 0xBF800000u, 0x7F800000u, 0xFF800000u, 0x00000000u, 0x80000000u,
+    };
+    static const uint64_t f64_inputs[] = {
+        UINT64_C(0x7FF8000000000000), UINT64_C(0xFFF8000000000000), UINT64_C(0x7FF8000000000001),
+        UINT64_C(0xFFF8123456789ABC), UINT64_C(0x7FF4000000000003), UINT64_C(0xFFF0000020000000),
+        UINT64_C(0x3FF0000000000000), UINT64_C(0xBFF0000000000000), UINT64_C(0x7FF0000000000000),
+        UINT64_C(0xFFF0000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x8000000000000000),
+    };
+    uint32_t op_count = (uint32_t)(sizeof(ops) / sizeof(ops[0]));
+    uint32_t input_count = (uint32_t)(sizeof(f32_inputs) / sizeof(f32_inputs[0]));
+    wasm_builder_t mod = { 0 };
+    wasm_builder_t sec = { 0 };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    uint32_t i;
+    uint32_t j;
+    uint32_t k;
+
+    emit_header(&mod);
+    emit(&sec, 1);
+    emit(&sec, 0x60);
+    emit(&sec, 2);
+    emit(&sec, 0x7E);
+    emit(&sec, 0x7E);
+    emit(&sec, 1);
+    emit(&sec, 0x7E);
+    emit_section(&mod, 1, sec.buf, sec.len);
+    sec.len = 0;
+    emit_leb128_u32(&sec, op_count);
+    for (i = 0; i < op_count; i++) emit(&sec, 0);
+    emit_section(&mod, 3, sec.buf, sec.len);
+    sec.len = 0;
+    emit_leb128_u32(&sec, op_count);
+    for (i = 0; i < op_count; i++) emit_export_func(&sec, ops[i].name, i);
+    emit_section(&mod, 7, sec.buf, sec.len);
+    sec.len = 0;
+    emit_leb128_u32(&sec, op_count);
+    for (i = 0; i < op_count; i++) {
+        wasm_builder_t body = { 0 };
+        uint32_t operand;
+        int result_f64 = ops[i].convert ? !ops[i].is_f64 : ops[i].is_f64;
+
+        emit(&body, 0);
+        for (operand = 0; operand < ops[i].arity; operand++) {
+            emit(&body, 0x20);
+            emit(&body, (uint8_t)operand);
+            if (ops[i].is_f64) {
+                emit(&body, 0xBF);
+            } else {
+                emit(&body, 0xA7);
+                emit(&body, 0xBE);
+            }
+        }
+        emit(&body, ops[i].opcode);
+        if (result_f64) {
+            emit(&body, 0xBD);
+        } else {
+            emit(&body, 0xBC);
+            emit(&body, 0xAD);
+        }
+        emit(&body, 0x0B);
+        emit_leb128_u32(&sec, body.len);
+        emit_bytes(&sec, body.buf, body.len);
+    }
+    emit_section(&mod, 10, sec.buf, sec.len);
+
+    wasm_init(&rt);
+    m = wasm_load(&rt, mod.buf, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    for (i = 0; i < op_count; i++) {
+        const wasm_test_float_op* op = &ops[i];
+        int is_f64 = op->is_f64;
+
+        for (j = 0; j < input_count; j++) {
+            for (k = 0; k < (op->arity == 2 ? input_count : 1u); k++) {
+                uint64_t a = is_f64 ? f64_inputs[j] : f32_inputs[j];
+                uint64_t b = is_f64 ? f64_inputs[k] : f32_inputs[k];
+                uint64_t expected;
+                wasm_value_t args[2];
+                wasm_value_t result = wasm_i64(0);
+
+                if (op->arity == 1) b = 0u;
+                if (op->convert) {
+                    if (!wasm_test_is_nan_bits(a, is_f64)) continue;
+                    expected = is_f64 ? (((a >> 32) & 0x80000000u) | 0x7FC00000u | ((a >> 29) & 0x003FFFFFu))
+                                      : (((a & 0x80000000u) << 32) | UINT64_C(0x7FF8000000000000) |
+                                         ((a & 0x003FFFFFu) << 29));
+                } else if (wasm_test_is_nan_bits(a, is_f64)) {
+                    expected = wasm_test_quiet_bits(a, is_f64);
+                } else if (op->arity == 2 && wasm_test_is_nan_bits(b, is_f64)) {
+                    expected = wasm_test_quiet_bits(b, is_f64);
+                } else if (wasm_test_host_gives_nan(op, a, b)) {
+                    expected = is_f64 ? UINT64_C(0x7FF8000000000000) : 0x7FC00000u;
+                } else {
+                    continue;
+                }
+                args[0] = wasm_i64((int64_t)a);
+                args[1] = wasm_i64((int64_t)b);
+                WASM_CHECK_OK(t, wasm_call(m, op->name, args, 2, &result, 1));
+                CHECK_MSG(t, (uint64_t)result.of.i64 == expected, "%s of %llx and %llx gave %llx, expected %llx",
+                          op->name, (unsigned long long)a, (unsigned long long)b,
+                          (unsigned long long)result.of.i64, (unsigned long long)expected);
+            }
+        }
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 TEST(test_div_by_zero) {
     wasm_builder_t mod = { 0 };
     emit_header(&mod);
@@ -1513,6 +1693,8 @@ static const test_case exec_interpreter_cases[] = {
     { "wide arithmetic: rejected when disabled, 128-bit products when enabled", test_wide_arithmetic_feature_gate },
     { "host import: results must match the declared type", test_host_results_must_match_the_import_type },
     { "f64 arithmetic: a NaN result takes the first NaN operand's payload", test_f64_arithmetic_propagates_the_first_nan_operand },
+    { "float NaN results: the first NaN operand made quiet, else the positive canonical NaN",
+      test_float_nan_results_follow_one_model },
     { "trap on i32.div_s by zero", test_div_by_zero },
     { "saturating truncations: NaNs, infinities, and out-of-range values saturate", test_trunc_sat_saturates_every_edge_value },
     { "ref.func: returns one reference per function, cached or not", test_ref_func_returns_one_reference_per_function },
