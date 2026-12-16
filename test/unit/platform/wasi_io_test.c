@@ -13,6 +13,7 @@
 #define WASM_TEST_CLOSE _close
 #define WASM_TEST_FILENO _fileno
 #else
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #define WASM_TEST_DUP dup
@@ -472,10 +473,34 @@ TEST(test_wasi_fd_write_to_opened_file) {
 #endif
 
 #if WASM_ENABLE_PLATFORM
+#if WASM__PLATFORM_POSIX
+TEST(test_wasi_host_errors_keep_their_meaning) {
+    static const struct {
+        int host;
+        uint32_t wasi;
+    } cases[] = {
+        { ELOOP, WASM__WASI_ERRNO_LOOP },        { EXDEV, WASM__WASI_ERRNO_XDEV },
+        { ENAMETOOLONG, WASM__WASI_ERRNO_NAMETOOLONG }, { EROFS, WASM__WASI_ERRNO_ROFS },
+        { EBUSY, WASM__WASI_ERRNO_BUSY },        { EMFILE, WASM__WASI_ERRNO_MFILE },
+        { EINTR, WASM__WASI_ERRNO_INTR },        { ENOTTY, WASM__WASI_ERRNO_NOTTY },
+        { ETXTBSY, WASM__WASI_ERRNO_TXTBSY },    { EMLINK, WASM__WASI_ERRNO_MLINK },
+        { EOVERFLOW, WASM__WASI_ERRNO_OVERFLOW }, { EIO, WASM__WASI_ERRNO_IO },
+        { EWOULDBLOCK, WASM__WASI_ERRNO_AGAIN },  { EOPNOTSUPP, WASM__WASI_ERRNO_NOTSUP },
+    };
+    uint32_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        CHECK_MSG(t, wasm__wasi_errno_from_host(cases[i].host) == cases[i].wasi, "host errno %d gave %u, expected %u",
+                  cases[i].host, (unsigned)wasm__wasi_errno_from_host(cases[i].host), (unsigned)cases[i].wasi);
+    }
+}
+#endif
+
 static const test_case platform_wasi_io_cases[] = {
     { "public api: WASI stubs bind fd_write, environ_get, and proc_exit", test_public_wasi_stub_helpers },
 #if WASM__PLATFORM_POSIX
     { "WASI: fd_write writes to a file descriptor other than stdout and stderr", test_wasi_fd_write_to_opened_file },
+    { "WASI: host errors map to the WASI errno of the same meaning", test_wasi_host_errors_keep_their_meaning },
 #endif
 };
 const test_suite platform_wasi_io_suite = { "platform.wasi_io", platform_wasi_io_cases, COUNTOF(platform_wasi_io_cases) };

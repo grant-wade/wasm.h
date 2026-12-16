@@ -12415,6 +12415,63 @@ WASM_PRIVATE void wasm__gc_free_retired_types(wasm_runtime_t* rt);
 #define WASM__WASI_ERRNO_PIPE 64u
 #define WASM__WASI_ERRNO_SPIPE 70u
 #define WASM__WASI_ERRNO_NOTCAPABLE 76u
+#define WASM__WASI_ERRNO_2BIG 1u
+#define WASM__WASI_ERRNO_ADDRINUSE 3u
+#define WASM__WASI_ERRNO_ADDRNOTAVAIL 4u
+#define WASM__WASI_ERRNO_AFNOSUPPORT 5u
+#define WASM__WASI_ERRNO_ALREADY 7u
+#define WASM__WASI_ERRNO_BADMSG 9u
+#define WASM__WASI_ERRNO_BUSY 10u
+#define WASM__WASI_ERRNO_CANCELED 11u
+#define WASM__WASI_ERRNO_CHILD 12u
+#define WASM__WASI_ERRNO_CONNABORTED 13u
+#define WASM__WASI_ERRNO_CONNREFUSED 14u
+#define WASM__WASI_ERRNO_CONNRESET 15u
+#define WASM__WASI_ERRNO_DEADLK 16u
+#define WASM__WASI_ERRNO_DESTADDRREQ 17u
+#define WASM__WASI_ERRNO_DOM 18u
+#define WASM__WASI_ERRNO_DQUOT 19u
+#define WASM__WASI_ERRNO_FBIG 22u
+#define WASM__WASI_ERRNO_HOSTUNREACH 23u
+#define WASM__WASI_ERRNO_IDRM 24u
+#define WASM__WASI_ERRNO_ILSEQ 25u
+#define WASM__WASI_ERRNO_INPROGRESS 26u
+#define WASM__WASI_ERRNO_INTR 27u
+#define WASM__WASI_ERRNO_ISCONN 30u
+#define WASM__WASI_ERRNO_LOOP 32u
+#define WASM__WASI_ERRNO_MFILE 33u
+#define WASM__WASI_ERRNO_MLINK 34u
+#define WASM__WASI_ERRNO_MSGSIZE 35u
+#define WASM__WASI_ERRNO_MULTIHOP 36u
+#define WASM__WASI_ERRNO_NAMETOOLONG 37u
+#define WASM__WASI_ERRNO_NETDOWN 38u
+#define WASM__WASI_ERRNO_NETRESET 39u
+#define WASM__WASI_ERRNO_NETUNREACH 40u
+#define WASM__WASI_ERRNO_NFILE 41u
+#define WASM__WASI_ERRNO_NOBUFS 42u
+#define WASM__WASI_ERRNO_NODEV 43u
+#define WASM__WASI_ERRNO_NOEXEC 45u
+#define WASM__WASI_ERRNO_NOLCK 46u
+#define WASM__WASI_ERRNO_NOLINK 47u
+#define WASM__WASI_ERRNO_NOMSG 49u
+#define WASM__WASI_ERRNO_NOPROTOOPT 50u
+#define WASM__WASI_ERRNO_NOTCONN 53u
+#define WASM__WASI_ERRNO_NOTRECOVERABLE 56u
+#define WASM__WASI_ERRNO_NOTSOCK 57u
+#define WASM__WASI_ERRNO_NOTTY 59u
+#define WASM__WASI_ERRNO_NXIO 60u
+#define WASM__WASI_ERRNO_OVERFLOW 61u
+#define WASM__WASI_ERRNO_OWNERDEAD 62u
+#define WASM__WASI_ERRNO_PROTO 65u
+#define WASM__WASI_ERRNO_PROTONOSUPPORT 66u
+#define WASM__WASI_ERRNO_PROTOTYPE 67u
+#define WASM__WASI_ERRNO_RANGE 68u
+#define WASM__WASI_ERRNO_ROFS 69u
+#define WASM__WASI_ERRNO_SRCH 71u
+#define WASM__WASI_ERRNO_STALE 72u
+#define WASM__WASI_ERRNO_TIMEDOUT 73u
+#define WASM__WASI_ERRNO_TXTBSY 74u
+#define WASM__WASI_ERRNO_XDEV 75u
 #define WASM__WASI_FILETYPE_UNKNOWN 0u
 #define WASM__WASI_FILETYPE_BLOCK_DEVICE 1u
 #define WASM__WASI_FILETYPE_DIRECTORY 3u
@@ -30608,17 +30665,85 @@ WASM_PRIVATE uint32_t wasm__wasi_errno_from_host(int err_code) {
     switch (err_code) {
         case 0:
             return WASM__WASI_ERRNO_SUCCESS;
+#ifdef E2BIG
+        case E2BIG:
+            return WASM__WASI_ERRNO_2BIG;
+#endif
 #ifdef EACCES
         case EACCES:
             return WASM__WASI_ERRNO_ACCES;
+#endif
+#ifdef EADDRINUSE
+        case EADDRINUSE:
+            return WASM__WASI_ERRNO_ADDRINUSE;
+#endif
+#ifdef EADDRNOTAVAIL
+        case EADDRNOTAVAIL:
+            return WASM__WASI_ERRNO_ADDRNOTAVAIL;
+#endif
+#ifdef EAFNOSUPPORT
+        case EAFNOSUPPORT:
+            return WASM__WASI_ERRNO_AFNOSUPPORT;
 #endif
 #ifdef EAGAIN
         case EAGAIN:
             return WASM__WASI_ERRNO_AGAIN;
 #endif
+#if defined(EWOULDBLOCK) && (!defined(EAGAIN) || EWOULDBLOCK != EAGAIN)
+        case EWOULDBLOCK:
+            return WASM__WASI_ERRNO_AGAIN;
+#endif
+#ifdef EALREADY
+        case EALREADY:
+            return WASM__WASI_ERRNO_ALREADY;
+#endif
 #ifdef EBADF
         case EBADF:
             return WASM__WASI_ERRNO_BADF;
+#endif
+#ifdef EBADMSG
+        case EBADMSG:
+            return WASM__WASI_ERRNO_BADMSG;
+#endif
+#ifdef EBUSY
+        case EBUSY:
+            return WASM__WASI_ERRNO_BUSY;
+#endif
+#ifdef ECANCELED
+        case ECANCELED:
+            return WASM__WASI_ERRNO_CANCELED;
+#endif
+#ifdef ECHILD
+        case ECHILD:
+            return WASM__WASI_ERRNO_CHILD;
+#endif
+#ifdef ECONNABORTED
+        case ECONNABORTED:
+            return WASM__WASI_ERRNO_CONNABORTED;
+#endif
+#ifdef ECONNREFUSED
+        case ECONNREFUSED:
+            return WASM__WASI_ERRNO_CONNREFUSED;
+#endif
+#ifdef ECONNRESET
+        case ECONNRESET:
+            return WASM__WASI_ERRNO_CONNRESET;
+#endif
+#ifdef EDEADLK
+        case EDEADLK:
+            return WASM__WASI_ERRNO_DEADLK;
+#endif
+#ifdef EDESTADDRREQ
+        case EDESTADDRREQ:
+            return WASM__WASI_ERRNO_DESTADDRREQ;
+#endif
+#ifdef EDOM
+        case EDOM:
+            return WASM__WASI_ERRNO_DOM;
+#endif
+#ifdef EDQUOT
+        case EDQUOT:
+            return WASM__WASI_ERRNO_DQUOT;
 #endif
 #ifdef EEXIST
         case EEXIST:
@@ -30628,21 +30753,121 @@ WASM_PRIVATE uint32_t wasm__wasi_errno_from_host(int err_code) {
         case EFAULT:
             return WASM__WASI_ERRNO_FAULT;
 #endif
+#ifdef EFBIG
+        case EFBIG:
+            return WASM__WASI_ERRNO_FBIG;
+#endif
+#ifdef EHOSTUNREACH
+        case EHOSTUNREACH:
+            return WASM__WASI_ERRNO_HOSTUNREACH;
+#endif
+#ifdef EIDRM
+        case EIDRM:
+            return WASM__WASI_ERRNO_IDRM;
+#endif
+#ifdef EILSEQ
+        case EILSEQ:
+            return WASM__WASI_ERRNO_ILSEQ;
+#endif
+#ifdef EINPROGRESS
+        case EINPROGRESS:
+            return WASM__WASI_ERRNO_INPROGRESS;
+#endif
+#ifdef EINTR
+        case EINTR:
+            return WASM__WASI_ERRNO_INTR;
+#endif
 #ifdef EINVAL
         case EINVAL:
             return WASM__WASI_ERRNO_INVAL;
+#endif
+#ifdef EIO
+        case EIO:
+            return WASM__WASI_ERRNO_IO;
+#endif
+#ifdef EISCONN
+        case EISCONN:
+            return WASM__WASI_ERRNO_ISCONN;
 #endif
 #ifdef EISDIR
         case EISDIR:
             return WASM__WASI_ERRNO_ISDIR;
 #endif
+#ifdef ELOOP
+        case ELOOP:
+            return WASM__WASI_ERRNO_LOOP;
+#endif
+#ifdef EMFILE
+        case EMFILE:
+            return WASM__WASI_ERRNO_MFILE;
+#endif
+#ifdef EMLINK
+        case EMLINK:
+            return WASM__WASI_ERRNO_MLINK;
+#endif
+#ifdef EMSGSIZE
+        case EMSGSIZE:
+            return WASM__WASI_ERRNO_MSGSIZE;
+#endif
+#ifdef EMULTIHOP
+        case EMULTIHOP:
+            return WASM__WASI_ERRNO_MULTIHOP;
+#endif
+#ifdef ENAMETOOLONG
+        case ENAMETOOLONG:
+            return WASM__WASI_ERRNO_NAMETOOLONG;
+#endif
+#ifdef ENETDOWN
+        case ENETDOWN:
+            return WASM__WASI_ERRNO_NETDOWN;
+#endif
+#ifdef ENETRESET
+        case ENETRESET:
+            return WASM__WASI_ERRNO_NETRESET;
+#endif
+#ifdef ENETUNREACH
+        case ENETUNREACH:
+            return WASM__WASI_ERRNO_NETUNREACH;
+#endif
+#ifdef ENFILE
+        case ENFILE:
+            return WASM__WASI_ERRNO_NFILE;
+#endif
+#ifdef ENOBUFS
+        case ENOBUFS:
+            return WASM__WASI_ERRNO_NOBUFS;
+#endif
+#ifdef ENODEV
+        case ENODEV:
+            return WASM__WASI_ERRNO_NODEV;
+#endif
 #ifdef ENOENT
         case ENOENT:
             return WASM__WASI_ERRNO_NOENT;
 #endif
+#ifdef ENOEXEC
+        case ENOEXEC:
+            return WASM__WASI_ERRNO_NOEXEC;
+#endif
+#ifdef ENOLCK
+        case ENOLCK:
+            return WASM__WASI_ERRNO_NOLCK;
+#endif
+#ifdef ENOLINK
+        case ENOLINK:
+            return WASM__WASI_ERRNO_NOLINK;
+#endif
 #ifdef ENOMEM
         case ENOMEM:
             return WASM__WASI_ERRNO_NOMEM;
+#endif
+#ifdef ENOMSG
+        case ENOMSG:
+            return WASM__WASI_ERRNO_NOMSG;
+#endif
+#ifdef ENOPROTOOPT
+        case ENOPROTOOPT:
+            return WASM__WASI_ERRNO_NOPROTOOPT;
 #endif
 #ifdef ENOSPC
         case ENOSPC:
@@ -30652,6 +30877,10 @@ WASM_PRIVATE uint32_t wasm__wasi_errno_from_host(int err_code) {
         case ENOSYS:
             return WASM__WASI_ERRNO_NOSYS;
 #endif
+#ifdef ENOTCONN
+        case ENOTCONN:
+            return WASM__WASI_ERRNO_NOTCONN;
+#endif
 #ifdef ENOTDIR
         case ENOTDIR:
             return WASM__WASI_ERRNO_NOTDIR;
@@ -30659,6 +30888,14 @@ WASM_PRIVATE uint32_t wasm__wasi_errno_from_host(int err_code) {
 #ifdef ENOTEMPTY
         case ENOTEMPTY:
             return WASM__WASI_ERRNO_NOTEMPTY;
+#endif
+#ifdef ENOTRECOVERABLE
+        case ENOTRECOVERABLE:
+            return WASM__WASI_ERRNO_NOTRECOVERABLE;
+#endif
+#ifdef ENOTSOCK
+        case ENOTSOCK:
+            return WASM__WASI_ERRNO_NOTSOCK;
 #endif
 #ifdef ENOTSUP
         case ENOTSUP:
@@ -30668,6 +30905,22 @@ WASM_PRIVATE uint32_t wasm__wasi_errno_from_host(int err_code) {
         case EOPNOTSUPP:
             return WASM__WASI_ERRNO_NOTSUP;
 #endif
+#ifdef ENOTTY
+        case ENOTTY:
+            return WASM__WASI_ERRNO_NOTTY;
+#endif
+#ifdef ENXIO
+        case ENXIO:
+            return WASM__WASI_ERRNO_NXIO;
+#endif
+#ifdef EOVERFLOW
+        case EOVERFLOW:
+            return WASM__WASI_ERRNO_OVERFLOW;
+#endif
+#ifdef EOWNERDEAD
+        case EOWNERDEAD:
+            return WASM__WASI_ERRNO_OWNERDEAD;
+#endif
 #ifdef EPERM
         case EPERM:
             return WASM__WASI_ERRNO_PERM;
@@ -30676,9 +30929,49 @@ WASM_PRIVATE uint32_t wasm__wasi_errno_from_host(int err_code) {
         case EPIPE:
             return WASM__WASI_ERRNO_PIPE;
 #endif
+#ifdef EPROTO
+        case EPROTO:
+            return WASM__WASI_ERRNO_PROTO;
+#endif
+#ifdef EPROTONOSUPPORT
+        case EPROTONOSUPPORT:
+            return WASM__WASI_ERRNO_PROTONOSUPPORT;
+#endif
+#ifdef EPROTOTYPE
+        case EPROTOTYPE:
+            return WASM__WASI_ERRNO_PROTOTYPE;
+#endif
+#ifdef ERANGE
+        case ERANGE:
+            return WASM__WASI_ERRNO_RANGE;
+#endif
+#ifdef EROFS
+        case EROFS:
+            return WASM__WASI_ERRNO_ROFS;
+#endif
 #ifdef ESPIPE
         case ESPIPE:
             return WASM__WASI_ERRNO_SPIPE;
+#endif
+#ifdef ESRCH
+        case ESRCH:
+            return WASM__WASI_ERRNO_SRCH;
+#endif
+#ifdef ESTALE
+        case ESTALE:
+            return WASM__WASI_ERRNO_STALE;
+#endif
+#ifdef ETIMEDOUT
+        case ETIMEDOUT:
+            return WASM__WASI_ERRNO_TIMEDOUT;
+#endif
+#ifdef ETXTBSY
+        case ETXTBSY:
+            return WASM__WASI_ERRNO_TXTBSY;
+#endif
+#ifdef EXDEV
+        case EXDEV:
+            return WASM__WASI_ERRNO_XDEV;
 #endif
         default:
             return WASM__WASI_ERRNO_IO;
