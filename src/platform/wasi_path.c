@@ -500,16 +500,12 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_readlink(wasm_module_t* mod,
         char* full_path = NULL;
         char* target_path = NULL;
         size_t target_len;
+        uint32_t link_errno = WASM__WASI_ERRNO_SUCCESS;
 
         if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, path, &full_path))
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
-        else if (!wasm__wasi_windows_readlink_path(&mod->rt->allocator, full_path, &target_path)) {
-            DWORD last_error = GetLastError();
-
-            if (last_error != ERROR_SUCCESS)
-                wasm__wasi_set_errno(results, num_results, wasm__wasi_windows_error_to_wasi(last_error));
-            else
-                wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
+        else if ((link_errno = wasm__wasi_windows_readlink_path(rt, full_path, &target_path)) != WASM__WASI_ERRNO_SUCCESS) {
+            wasm__wasi_set_errno(results, num_results, link_errno);
         } else {
             target_len = strlen(target_path);
             if (target_len > (size_t)(uint32_t)args[4].of.i32) target_len = (size_t)(uint32_t)args[4].of.i32;

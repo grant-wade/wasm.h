@@ -136,7 +136,18 @@ struct wasm__wasi_state_t {
 };
 
 #if defined(_WIN32)
-typedef struct __stat64 wasm__wasi_host_stat_t;
+/* What the host reports of a file: `_stat64`'s fields, with the volume serial number and file index of
+ * GetFileInformationByHandle as device and inode. */
+typedef struct wasm__wasi_host_stat_t {
+    uint64_t st_dev;
+    uint64_t st_ino;
+    int st_mode;
+    uint64_t st_nlink;
+    int64_t st_size;
+    int64_t st_atime;
+    int64_t st_mtime;
+    int64_t st_ctime;
+} wasm__wasi_host_stat_t;
 #else
 typedef struct stat wasm__wasi_host_stat_t;
 #endif
@@ -242,7 +253,10 @@ WASM_PRIVATE int wasm__wasi_windows_resolve_path(const wasm_allocator_t* a, cons
 
 WASM_PRIVATE uint8_t wasm__wasi_windows_filetype_from_attributes(DWORD attributes);
 
-WASM_PRIVATE int wasm__wasi_windows_readlink_path(const wasm_allocator_t* a, const char* path, char** out_target);
+/* Sets *out_target to the target of the symbolic link or junction at the host path `path`: a relative target with `/`
+ * separators, or an absolute one as the guest of rt sees it through its preopens. Returns a WASI errno, INVAL when
+ * `path` is neither. */
+WASM_PRIVATE uint32_t wasm__wasi_windows_readlink_path(wasm_runtime_t* rt, const char* path, char** out_target);
 
 #endif
 

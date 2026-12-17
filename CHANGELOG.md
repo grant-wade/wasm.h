@@ -40,6 +40,8 @@ All notable changes are documented here. This project follows Semantic Versionin
 - Collections, and modules importing its exports, read freed memory after a module registered with `wasm_register_module` was freed.
 - Call arguments, host results, and global and table setters accepted forged, collected, and foreign `exnref` handles.
 - A host function that called back into Wasm could leave its caller running on a stack that had moved.
+- On Windows, WASI `path_readlink` gave the resolved path of any file instead of a link's target and `INVAL` for a file that is not a link.
+- On Windows, WASI file stats gave every file inode 0.
 
 ## [2.0.0] - 2026-10-19
 
