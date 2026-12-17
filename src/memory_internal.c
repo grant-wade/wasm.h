@@ -34,7 +34,7 @@ WASM_PRIVATE void wasm__free_table(wasm_table_t* table) {
 
 WASM_PRIVATE void wasm__free_memory(wasm_memory_t* memory) {
     if (!memory->is_import) {
-        if (memory->is_shared)
+        if (memory->is_shared || memory->is_reserved)
             wasm__platform_shared_release(memory->data, memory->reserved_bytes);
         else
             wasm__free_sized(&memory->allocator, memory->data, (size_t)wasm__memory_byte_size(memory), WASM__BLOCK_ALIGN);
@@ -210,6 +210,44 @@ WASM_PRIVATE uint64_t wasm__runtime_memory_bytes(const wasm_runtime_t* rt) {
     return total;
 }
 
+/* The bytes a memory that uses a reservation reserves at least. */
+#define WASM__MEMORY_RESERVATION (UINT64_C(1) << 30)
+
+WASM_PRIVATE int wasm__memory_uses_reservation(const wasm_memory_t* memory) {
+    return !memory->is_shared && wasm__platform_reserves_memory() &&
+           memory->allocator.alloc == wasm_libc_allocator()->alloc;
+}
+
+WASM_PRIVATE int wasm__reserved_memory_fit(wasm_memory_t* memory, size_t old_size, size_t new_size) {
+    uint64_t page_size = wasm__memory_page_size(memory);
+    uint64_t max_bytes = memory->max_pages * page_size;
+    uint64_t want;
+    uint64_t reserved = 0;
+    uint8_t* data;
+
+    if (memory->is_reserved && new_size <= memory->reserved_bytes)
+        return wasm__platform_shared_commit(memory->data, new_size);
+    if (memory->max_pages != 0 && max_bytes / memory->max_pages != page_size) max_bytes = UINT64_MAX;
+    want = memory->is_reserved ? memory->reserved_bytes * 2u : WASM__MEMORY_RESERVATION;
+    if (want < new_size) want = new_size;
+    if (want > max_bytes) want = max_bytes > new_size ? max_bytes : new_size;
+    data = wasm__platform_shared_reserve(new_size, want, &reserved);
+    if (!data) return 0;
+    if (!wasm__platform_shared_commit(data, new_size)) {
+        wasm__platform_shared_release(data, reserved);
+        return 0;
+    }
+    if (old_size != 0) memcpy(data, memory->data, old_size);
+    if (memory->is_reserved)
+        wasm__platform_shared_release(memory->data, memory->reserved_bytes);
+    else if (memory->data)
+        wasm__free_sized(&memory->allocator, memory->data, old_size, WASM__BLOCK_ALIGN);
+    memory->data = data;
+    memory->reserved_bytes = reserved;
+    memory->is_reserved = 1;
+    return 1;
+}
+
 WASM_PRIVATE wasm_error_t wasm__init_memory_storage(wasm_memory_t* memory, uint64_t limit_bytes) {
     size_t byte_size;
 
@@ -234,6 +272,8 @@ WASM_PRIVATE wasm_error_t wasm__init_memory_storage(wasm_memory_t* memory, uint6
     }
     if (memory->pages == 0) return WASM_OK;
     if (!wasm__memory_byte_size_fits_host(memory, &byte_size)) return WASM_ERR_OOM;
+    if (wasm__memory_uses_reservation(memory))
+        return wasm__reserved_memory_fit(memory, 0, byte_size) ? WASM_OK : WASM_ERR_OOM;
 
     memory->data = (uint8_t*)wasm__alloc_zeroed_sized(&memory->allocator, byte_size, WASM__BLOCK_ALIGN);
     if (!memory->data) return WASM_ERR_OOM;

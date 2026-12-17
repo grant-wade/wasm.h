@@ -53,6 +53,13 @@ WASM_PRIVATE int wasm__memory_effective_addr(const wasm_memory_t* memory,
  * limit_bytes beyond its initial size when limit_bytes is nonzero. */
 WASM_PRIVATE wasm_error_t wasm__init_memory_storage(wasm_memory_t* memory, uint64_t limit_bytes);
 
+/* Whether the memory, which is not shared, keeps its data in a reservation of the platform. */
+WASM_PRIVATE int wasm__memory_uses_reservation(const wasm_memory_t* memory);
+
+/* Makes `new_size` bytes of the data of a memory that uses a reservation usable, with the `old_size` bytes it holds
+   kept and the rest zero, moving the data to a larger reservation when needed; returns 0 when that fails. */
+WASM_PRIVATE int wasm__reserved_memory_fit(wasm_memory_t* memory, size_t old_size, size_t new_size);
+
 /* Grows table by delta elements set to init, within its maximum and rt's element limit. Returns
  * the previous size, or UINT64_MAX when the table cannot grow. init must match the table's type. */
 WASM_PRIVATE uint64_t wasm__table_grow(const wasm_runtime_t* rt, wasm_table_t* table, uint64_t delta,

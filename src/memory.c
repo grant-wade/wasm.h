@@ -194,6 +194,11 @@ int64_t wasm_memory_grow(wasm_module_t* mod, uint32_t memory_index, uint64_t del
     }
     memory->pages = old;
     if (new_size == old_size) return (int64_t)old;
+    if (wasm__memory_uses_reservation(memory)) {
+        if (!wasm__reserved_memory_fit(memory, old_size, new_size)) return -1;
+        memory->pages = np;
+        return (int64_t)old;
+    }
     nd = (uint8_t*)wasm__resize_sized(&memory->allocator, memory->data, old_size, new_size, WASM__BLOCK_ALIGN);
     if (!nd) return -1;
     if (new_size > old_size) memset(nd + old_size, 0, new_size - old_size);

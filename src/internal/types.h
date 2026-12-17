@@ -123,7 +123,8 @@ struct wasm_memory_t {
     struct wasm_memory_t* import_memory;
     uint32_t page_size; /* bytes per page, 1 or WASM_PAGE_SIZE; 0 means WASM_PAGE_SIZE */
     int is_shared;          /* shared memories never move and may be used by runtimes on other threads */
-    uint64_t reserved_bytes; /* shared memories: size of the fixed reservation backing data */
+    int is_reserved;         /* a memory that is not shared whose data is a reservation that grows by committing */
+    uint64_t reserved_bytes; /* shared and reserved memories: size of the reservation backing data */
     size_t shared_size;      /* shared memories: current size in bytes, read atomically while others grow it */
     wasm_allocator_t allocator; /* source of data for memories that are not shared */
 };

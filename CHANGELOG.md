@@ -12,6 +12,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 - `ref.test`, `ref.cast`, `br_on_cast`, `br_on_cast_fail`, and the custom descriptor casts run inside the interpreter loop, and casts to struct and array types up to 63 levels deep take constant time.
 - `suspend`, `resume`, `cont.bind`, and `switch` run without allocating, and only unconsumed continuations count toward collections.
 - The continuation stack pool keeps as many released stacks as are in use, and at least 16.
+- On Windows, a memory that is not shared and uses `wasm_libc_allocator` grows by committing pages of a reservation, without copying its data.
 - The host may pass a consumed continuation as any continuation type.
 - A runtime holds up to 134,217,728 unconsumed continuations, or 262,144 on 32-bit hosts.
 - A host table from `wasm_table_new` must outlive every runtime it is registered with.
