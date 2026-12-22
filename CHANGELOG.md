@@ -24,6 +24,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 - Continuation stacks start at `cont_initial_stack_values` slots and `cont_initial_call_depth` frames (64 and 8 by default) and grow up to `cont_stack_values` and `cont_call_depth`.
 - The main stack starts at `initial_stack_values` slots and `initial_call_depth` frames and grows up to `max_stack_values` and `max_call_depth`.
 - WASI calls fail with `NOTCAPABLE` when their descriptor lacks the right they need, and opened files get at most their directory's inheriting rights.
+- WASI paths follow symbolic links, including links the host made, only to files beneath the directory they start from or, for absolute links, beneath a preopen with the same rights.
 - WASI path operations on a descriptor that is not a directory fail with `NOTDIR`, and file operations on a directory with `ISDIR`.
 - Frame arena blocks start at 1 KiB and double up to `frame_arena_size` or `cont_frame_arena_size`, and pooled continuation stacks shrink to their initial size.
 
@@ -47,6 +48,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 - A host function that called back into Wasm could leave its caller running on a stack that had moved.
 - On Windows, WASI `path_readlink` gave the resolved path of any file instead of a link's target and `INVAL` for a file that is not a link.
 - On Windows, WASI file stats gave every file inode 0.
+- WASI guests could reach files outside their preopened directories through symbolic links followed by `..` and through renamed links.
 - WASI file stats dropped the fractions of a second from timestamps.
 - WASI `fd_readdir` gave entries an unknown file type in builds with strict POSIX feature macros.
 - WASI `fd_fdstat_get` always reported no descriptor flags.

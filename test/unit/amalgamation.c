@@ -30,6 +30,7 @@
 #include "platform/wasi_bind_test.c"
 #include "platform/wasi_io_test.c"
 #include "platform/wasi_path_test.c"
+#include "platform/wasi_resolve_test.c"
 #include "platform/wasi_state_test.c"
 #include "simd/lanes_test.c"
 #include "types/canonical_test.c"

@@ -60,6 +60,7 @@
 #include "platform/wasi_state.c"
 #include "platform/wasi_io.c"
 #include "platform/wasi_fd.c"
+#include "platform/wasi_resolve.c"
 #include "platform/wasi_path.c"
 #include "platform/wasi_bind.c"
 #include "platform/emscripten.c"

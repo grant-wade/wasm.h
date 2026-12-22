@@ -50,6 +50,7 @@ static const char* const wasm_runtime_sources[] = {
     "src/platform/wasi_fd.c",
     "src/platform/wasi_io.c",
     "src/platform/wasi_path.c",
+    "src/platform/wasi_resolve.c",
     "src/platform/wasi_state.c",
     "src/portable.c",
     "src/reader.c",

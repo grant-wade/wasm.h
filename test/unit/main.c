@@ -28,6 +28,7 @@ static const test_suite* const suites[] = {
     &platform_wasi_bind_suite,
     &platform_wasi_io_suite,
     &platform_wasi_path_suite,
+    &platform_wasi_resolve_suite,
     &platform_wasi_state_suite,
     &simd_lanes_suite,
     &types_canonical_suite,

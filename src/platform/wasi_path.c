@@ -5,6 +5,7 @@
 #include "../internal/alloc.h"
 #include "../portable.h"
 #include "wasi_state.h"
+#include "wasi_resolve.h"
 #include "wasi_io.h"
 #include "../memory_internal.h"
 #include <errno.h>
@@ -12,26 +13,14 @@
 
 #if WASM_ENABLE_PLATFORM
 #if WASM__PLATFORM_POSIX
-static int wasm__wasi_dirflags_to_host(uint32_t flags) {
-    int host_flags = 0;
+/* The WASI errno for making a file that is not a directory at target, whose path must not end in a slash. */
+static uint32_t wasm__wasi_new_name_errno(const wasm__wasi_target_t* target) {
+    uint32_t result;
 
-#ifdef AT_SYMLINK_NOFOLLOW
-    if ((flags & 0x1u) == 0u) host_flags |= AT_SYMLINK_NOFOLLOW;
-#else
-    (void)flags;
-#endif
-    return host_flags;
+    if (!target->must_be_dir) return WASM__WASI_ERRNO_SUCCESS;
+    result = wasm__wasi_target_check_dir(target);
+    return result == WASM__WASI_ERRNO_SUCCESS ? WASM__WASI_ERRNO_EXIST : result;
 }
-
-static int wasm__wasi_lookupflags_to_linkat(uint32_t flags) {
-#ifdef AT_SYMLINK_FOLLOW
-    if ((flags & 0x1u) != 0u) return AT_SYMLINK_FOLLOW;
-#else
-    (void)flags;
-#endif
-    return 0;
-}
-
 #endif
 
 static int wasm__wasi_oflags_to_host(uint32_t oflags, uint32_t fdflags, uint64_t rights) {
@@ -182,17 +171,22 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_create_directory(wasm_module_t* mod,
         return WASM_OK;
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
-    if (mkdirat(entry->host_fd, path, 0777) != 0)
-        wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-    else
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+    {
+        wasm__wasi_target_t target;
+        uint32_t result = wasm__wasi_resolve(rt, entry, path, 0, &target);
+
+        if (result == WASM__WASI_ERRNO_SUCCESS && mkdirat(target.dir_fd, target.name, 0777) != 0)
+            result = wasm__wasi_errno_from_host(errno);
+        wasm__wasi_target_release(rt, &target);
+        wasm__wasi_set_errno(results, num_results, result);
+    }
 #elif defined(_WIN32)
     {
         char* full_path = NULL;
         wchar_t* wide_path = NULL;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, path, &full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, entry, path, 0, &full_path)) != WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else if (!wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, full_path, &wide_path))
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
         else if (_wmkdir(wide_path) != 0)
@@ -245,22 +239,24 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_filestat_get(wasm_module_t* mod,
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
     {
+        wasm__wasi_target_t target;
         struct stat st;
+        uint32_t result = wasm__wasi_resolve(rt, entry, path, ((uint32_t)args[1].of.i32 & 0x1u) != 0u, &target);
 
-        if (fstatat(entry->host_fd, path, &st, wasm__wasi_dirflags_to_host((uint32_t)args[1].of.i32)) != 0)
-            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-        else {
-            wasm__wasi_store_filestat(memory->data + out_ptr, &st);
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
-        }
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_target_check_dir(&target);
+        if (result == WASM__WASI_ERRNO_SUCCESS && fstatat(target.dir_fd, target.name, &st, AT_SYMLINK_NOFOLLOW) != 0)
+            result = wasm__wasi_errno_from_host(errno);
+        if (result == WASM__WASI_ERRNO_SUCCESS) wasm__wasi_store_filestat(memory->data + out_ptr, &st);
+        wasm__wasi_target_release(rt, &target);
+        wasm__wasi_set_errno(results, num_results, result);
     }
 #elif defined(_WIN32)
     {
         char* full_path = NULL;
         wasm__wasi_host_stat_t st;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, path, &full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, entry, path, 1, &full_path)) != WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else if (!wasm__wasi_windows_stat_path(&mod->rt->allocator, full_path, &st))
             wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
         else {
@@ -310,21 +306,24 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_filestat_set_times(wasm_module_t* mod,
     }
 #if WASM__PLATFORM_POSIX
     {
+        wasm__wasi_target_t target;
         struct timespec times[2];
 
         wasm__wasi_timespecs(times, atim, mtim, flags);
-        if (utimensat(entry->host_fd, path, times, wasm__wasi_dirflags_to_host((uint32_t)args[1].of.i32)) != 0)
+        result = wasm__wasi_resolve(rt, entry, path, ((uint32_t)args[1].of.i32 & 0x1u) != 0u, &target);
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_target_check_dir(&target);
+        if (result == WASM__WASI_ERRNO_SUCCESS && utimensat(target.dir_fd, target.name, times, AT_SYMLINK_NOFOLLOW) != 0)
             result = wasm__wasi_errno_from_host(errno);
+        wasm__wasi_target_release(rt, &target);
     }
 #elif WASM__PLATFORM_WINDOWS
     {
         char* full_path = NULL;
+        int follow = ((uint32_t)args[1].of.i32 & 0x1u) != 0u;
 
-        if (!wasm__wasi_windows_resolve_path(&rt->allocator, entry, path, &full_path))
-            result = WASM__WASI_ERRNO_INVAL;
-        else
-            result = wasm__wasi_windows_set_path_times(&rt->allocator, full_path, ((uint32_t)args[1].of.i32 & 0x1u) != 0u,
-                                                       atim, mtim, flags);
+        result = wasm__wasi_windows_resolve_path(rt, entry, path, follow, &full_path);
+        if (result == WASM__WASI_ERRNO_SUCCESS)
+            result = wasm__wasi_windows_set_path_times(&rt->allocator, full_path, follow, atim, mtim, flags);
         wasm__free(&rt->allocator, full_path);
     }
 #else
@@ -372,11 +371,22 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_link(wasm_module_t* mod,
         return WASM_OK;
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
-    if (linkat(old_entry->host_fd, old_path, new_entry->host_fd, new_path,
-               wasm__wasi_lookupflags_to_linkat((uint32_t)args[1].of.i32)) != 0)
-        wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-    else
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+    {
+        wasm__wasi_target_t old_target;
+        wasm__wasi_target_t new_target;
+        uint32_t result = wasm__wasi_resolve(rt, old_entry, old_path, ((uint32_t)args[1].of.i32 & 0x1u) != 0u, &old_target);
+        uint32_t new_result = wasm__wasi_resolve(rt, new_entry, new_path, 0, &new_target);
+
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = new_result;
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_target_check_dir(&old_target);
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_new_name_errno(&new_target);
+        if (result == WASM__WASI_ERRNO_SUCCESS &&
+            linkat(old_target.dir_fd, old_target.name, new_target.dir_fd, new_target.name, 0) != 0)
+            result = wasm__wasi_errno_from_host(errno);
+        wasm__wasi_target_release(rt, &old_target);
+        wasm__wasi_target_release(rt, &new_target);
+        wasm__wasi_set_errno(results, num_results, result);
+    }
 #elif defined(_WIN32)
     {
         char* old_full_path = NULL;
@@ -384,9 +394,11 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_link(wasm_module_t* mod,
         wchar_t* old_wide_path = NULL;
         wchar_t* new_wide_path = NULL;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, old_entry, old_path, &old_full_path) ||
-            !wasm__wasi_windows_resolve_path(&mod->rt->allocator, new_entry, new_path, &new_full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, old_entry, old_path, 0, &old_full_path)) !=
+                WASM__WASI_ERRNO_SUCCESS ||
+            (path_errno = wasm__wasi_windows_resolve_path(rt, new_entry, new_path, 0, &new_full_path)) !=
+                WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else if (!wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, old_full_path, &old_wide_path) ||
                  !wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, new_full_path, &new_wide_path))
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
@@ -450,16 +462,26 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_open(wasm_module_t* mod,
     {
         int host_flags = wasm__wasi_oflags_to_host((uint32_t)args[4].of.i32, (uint32_t)args[7].of.i32,
                                                    base);
-        int host_fd;
+        int follow = ((uint32_t)args[1].of.i32 & 0x1u) != 0u &&
+                     ((uint32_t)args[4].of.i32 & (0x1u | 0x4u)) != (0x1u | 0x4u);
+        wasm__wasi_target_t target;
+        uint32_t result = wasm__wasi_resolve(rt, entry, path, follow, &target);
+        int host_fd = -1;
 
-#ifdef O_NOFOLLOW
-        if (((uint32_t)args[1].of.i32 & 0x1u) == 0u) host_flags |= O_NOFOLLOW;
-#endif
-        host_fd = openat(entry->host_fd, path, host_flags, 0666);
-
-        /* FreeBSD reports a symlink opened with O_NOFOLLOW as EMLINK. */
+        if (result == WASM__WASI_ERRNO_SUCCESS && target.must_be_dir) {
+            if ((host_flags & O_CREAT) != 0)
+                result = WASM__WASI_ERRNO_ISDIR;
+            else
+                host_flags |= O_DIRECTORY;
+        }
+        if (result == WASM__WASI_ERRNO_SUCCESS) {
+            host_fd = openat(target.dir_fd, target.name, host_flags | O_NOFOLLOW, 0666);
+            /* FreeBSD reports a symlink opened with O_NOFOLLOW as EMLINK. */
+            if (host_fd < 0) result = wasm__wasi_errno_from_host(errno == EMLINK ? ELOOP : errno);
+        }
+        wasm__wasi_target_release(rt, &target);
         if (host_fd < 0)
-            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno == EMLINK ? ELOOP : errno));
+            wasm__wasi_set_errno(results, num_results, result);
         else {
             struct stat st;
             uint8_t filetype;
@@ -487,8 +509,8 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_open(wasm_module_t* mod,
         wasm__wasi_host_stat_t st;
         uint8_t filetype = WASM__WASI_FILETYPE_UNKNOWN;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, path, &full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, entry, path, 1, &full_path)) != WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else if ((oflags & 0x2u) != 0u) {
             if (!wasm__wasi_windows_stat_path(&mod->rt->allocator, full_path, &st))
                 wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
@@ -498,8 +520,19 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_open(wasm_module_t* mod,
                                              base & wasm__wasi_filetype_rights(WASM__WASI_FILETYPE_DIRECTORY),
                                              inheriting, full_path, NULL, &new_fd) != WASM_OK)
                 wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
-            else
-                wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+            else {
+                wasm__wasi_fd_entry_t* opened = &rt->wasi_state->fds[new_fd];
+
+                opened->root_path = wasm__wasi_strdup(&rt->allocator, entry->root_path ? entry->root_path
+                                                                                       : wasm__wasi_entry_host_path(entry));
+                if (!opened->root_path) {
+                    wasm__wasi_fd_entry_reset(&rt->allocator, opened);
+                    new_fd = 0u;
+                    wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
+                } else {
+                    wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+                }
+            }
         } else {
             int host_fd = wasm__wasi_windows_open_path(&mod->rt->allocator, full_path, host_flags);
 
@@ -563,14 +596,21 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_readlink(wasm_module_t* mod,
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
     {
-        ssize_t rc = readlinkat(entry->host_fd, path, (char*)memory->data + (uint32_t)args[3].of.i32,
-                                (size_t)(uint32_t)args[4].of.i32);
-        if (rc < 0)
-            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-        else {
-            wasm__store_le32(memory->data + (uint32_t)args[5].of.i32, (uint32_t)rc);
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+        wasm__wasi_target_t target;
+        uint32_t result = wasm__wasi_resolve(rt, entry, path, 0, &target);
+
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_target_check_dir(&target);
+        if (result == WASM__WASI_ERRNO_SUCCESS) {
+            ssize_t rc = readlinkat(target.dir_fd, target.name, (char*)memory->data + (uint32_t)args[3].of.i32,
+                                    (size_t)(uint32_t)args[4].of.i32);
+
+            if (rc < 0)
+                result = wasm__wasi_errno_from_host(errno);
+            else
+                wasm__store_le32(memory->data + (uint32_t)args[5].of.i32, (uint32_t)rc);
         }
+        wasm__wasi_target_release(rt, &target);
+        wasm__wasi_set_errno(results, num_results, result);
     }
 #elif defined(_WIN32)
     {
@@ -579,8 +619,8 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_readlink(wasm_module_t* mod,
         size_t target_len;
         uint32_t link_errno = WASM__WASI_ERRNO_SUCCESS;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, path, &full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((link_errno = wasm__wasi_windows_resolve_path(rt, entry, path, 0, &full_path)) != WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, link_errno);
         else if ((link_errno = wasm__wasi_windows_readlink_path(rt, full_path, &target_path)) != WASM__WASI_ERRNO_SUCCESS) {
             wasm__wasi_set_errno(results, num_results, link_errno);
         } else {
@@ -628,24 +668,22 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_remove_directory(wasm_module_t* mod,
         return WASM_OK;
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
-#ifdef AT_REMOVEDIR
-    if (unlinkat(entry->host_fd, path, AT_REMOVEDIR) != 0)
-        wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-    else
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
-#else
-    if (rmdir(path) != 0)
-        wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-    else
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
-#endif
+    {
+        wasm__wasi_target_t target;
+        uint32_t result = wasm__wasi_resolve(rt, entry, path, 0, &target);
+
+        if (result == WASM__WASI_ERRNO_SUCCESS && unlinkat(target.dir_fd, target.name, AT_REMOVEDIR) != 0)
+            result = wasm__wasi_errno_from_host(errno);
+        wasm__wasi_target_release(rt, &target);
+        wasm__wasi_set_errno(results, num_results, result);
+    }
 #elif defined(_WIN32)
     {
         char* full_path = NULL;
         wchar_t* wide_path = NULL;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, path, &full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, entry, path, 0, &full_path)) != WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else if (!wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, full_path, &wide_path))
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
         else if (_wrmdir(wide_path) != 0)
@@ -697,10 +735,25 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_rename(wasm_module_t* mod,
         return WASM_OK;
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
-    if (renameat(old_entry->host_fd, old_path, new_entry->host_fd, new_path) != 0)
-        wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-    else
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+    {
+        wasm__wasi_target_t old_target;
+        wasm__wasi_target_t new_target;
+        uint32_t result = wasm__wasi_resolve(rt, old_entry, old_path, 0, &old_target);
+        uint32_t new_result = wasm__wasi_resolve(rt, new_entry, new_path, 0, &new_target);
+
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = new_result;
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_target_check_dir(&old_target);
+        if (result == WASM__WASI_ERRNO_SUCCESS && new_target.must_be_dir) {
+            old_target.must_be_dir = 1;
+            result = wasm__wasi_target_check_dir(&old_target);
+        }
+        if (result == WASM__WASI_ERRNO_SUCCESS &&
+            renameat(old_target.dir_fd, old_target.name, new_target.dir_fd, new_target.name) != 0)
+            result = wasm__wasi_errno_from_host(errno);
+        wasm__wasi_target_release(rt, &old_target);
+        wasm__wasi_target_release(rt, &new_target);
+        wasm__wasi_set_errno(results, num_results, result);
+    }
 #elif defined(_WIN32)
     {
         char* old_full_path = NULL;
@@ -708,9 +761,11 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_rename(wasm_module_t* mod,
         wchar_t* old_wide_path = NULL;
         wchar_t* new_wide_path = NULL;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, old_entry, old_path, &old_full_path) ||
-            !wasm__wasi_windows_resolve_path(&mod->rt->allocator, new_entry, new_path, &new_full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, old_entry, old_path, 0, &old_full_path)) !=
+                WASM__WASI_ERRNO_SUCCESS ||
+            (path_errno = wasm__wasi_windows_resolve_path(rt, new_entry, new_path, 0, &new_full_path)) !=
+                WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else if (!wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, old_full_path, &old_wide_path) ||
                  !wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, new_full_path, &new_wide_path))
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
@@ -752,62 +807,6 @@ static int wasm__wasi_symlink_target_contained(const wasm_allocator_t* a, const 
     return ok;
 }
 
-#if WASM__PLATFORM_POSIX
-/* Writes absolute path to out, which holds strlen(path) + 1 bytes, with "." and ".." resolved lexically and
- * no trailing "/"; the root becomes "". */
-static void wasm__wasi_normalize_absolute(const char* path, char* out) {
-    const char* p = path;
-    size_t len = 0u;
-
-    while (*p) {
-        const char* start;
-        size_t n;
-
-        while (*p == '/') p++;
-        start = p;
-        while (*p && *p != '/') p++;
-        n = (size_t)(p - start);
-        if (n == 0u || (n == 1u && start[0] == '.')) continue;
-        if (n == 2u && start[0] == '.' && start[1] == '.') {
-            while (len > 0u && out[len - 1u] != '/') len--;
-            if (len > 0u) len--;
-            continue;
-        }
-        out[len++] = '/';
-        memcpy(out + len, start, n);
-        len += n;
-    }
-    out[len] = 0;
-}
-
-/* Returns whether target, an absolute host path, lies beneath the host directory of one of rt's preopens. */
-static int wasm__wasi_target_in_preopen(wasm_runtime_t* rt, const char* target) {
-    char* norm_target;
-    int found = 0;
-    uint32_t i;
-
-    norm_target = (char*)wasm__malloc(&rt->allocator, strlen(target) + 1u);
-    if (!norm_target) return 0;
-    wasm__wasi_normalize_absolute(target, norm_target);
-    for (i = 0; i < WASM__WASI_MAX_FDS && !found; i++) {
-        const wasm__wasi_fd_entry_t* entry = &rt->wasi_state->fds[i];
-        char* norm_base;
-        size_t base_len;
-
-        if (!entry->used || !entry->is_preopen || !entry->host_path || entry->host_path[0] != '/') continue;
-        norm_base = (char*)wasm__malloc(&rt->allocator, strlen(entry->host_path) + 1u);
-        if (!norm_base) break;
-        wasm__wasi_normalize_absolute(entry->host_path, norm_base);
-        base_len = strlen(norm_base);
-        found = strncmp(norm_target, norm_base, base_len) == 0 &&
-                (norm_target[base_len] == 0 || norm_target[base_len] == '/');
-        wasm__free(&rt->allocator, norm_base);
-    }
-    wasm__free(&rt->allocator, norm_target);
-    return found;
-}
-#endif
-
 WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
                                             const wasm_value_t* args, uint32_t num_args,
                                             wasm_value_t* results, uint32_t num_results,
@@ -841,7 +840,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
         return WASM_OK;
     }
 #if WASM__PLATFORM_POSIX
-    if (old_path[0] == '/' ? !wasm__wasi_target_in_preopen(rt, old_path)
+    if (old_path[0] == '/' ? !wasm__wasi_path_in_preopen(rt, old_path)
                            : !wasm__wasi_symlink_target_contained(&mod->rt->allocator, old_path, new_path)) {
 #else
     if (!wasm__wasi_symlink_target_contained(&mod->rt->allocator, old_path, new_path)) {
@@ -852,10 +851,16 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
         return WASM_OK;
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
-    if (symlinkat(old_path, entry->host_fd, new_path) != 0)
-        wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-    else
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+    {
+        wasm__wasi_target_t target;
+        uint32_t result = wasm__wasi_resolve(rt, entry, new_path, 0, &target);
+
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_new_name_errno(&target);
+        if (result == WASM__WASI_ERRNO_SUCCESS && symlinkat(old_path, target.dir_fd, target.name) != 0)
+            result = wasm__wasi_errno_from_host(errno);
+        wasm__wasi_target_release(rt, &target);
+        wasm__wasi_set_errno(results, num_results, result);
+    }
 #elif defined(_WIN32)
     {
         char* new_full_path = NULL;
@@ -868,13 +873,14 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
 #ifdef SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE
         flags |= SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
 #endif
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, new_path, &new_full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, entry, new_path, 0, &new_full_path)) !=
+            WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else {
             if (wasm__wasi_windows_path_is_absolute(old_path))
                 old_target_probe = wasm__wasi_strdup(&mod->rt->allocator, old_path);
             else
-                (void)wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, old_path, &old_target_probe);
+                (void)wasm__wasi_windows_resolve_path(rt, entry, old_path, 1, &old_target_probe);
             if (old_target_probe && wasm__wasi_windows_stat_path(&mod->rt->allocator, old_target_probe, &st) &&
                 wasm__wasi_filetype_from_mode(st.st_mode) == WASM__WASI_FILETYPE_DIRECTORY)
                 flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
@@ -927,17 +933,23 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_unlink_file(wasm_module_t* mod,
         return WASM_OK;
     }
 #if defined(__unix__) || defined(__unix) || defined(__APPLE__) || defined(__linux__)
-    if (unlinkat(entry->host_fd, path, 0) != 0)
-        wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
-    else
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+    {
+        wasm__wasi_target_t target;
+        uint32_t result = wasm__wasi_resolve(rt, entry, path, 0, &target);
+
+        if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_target_check_dir(&target);
+        if (result == WASM__WASI_ERRNO_SUCCESS && unlinkat(target.dir_fd, target.name, 0) != 0)
+            result = wasm__wasi_errno_from_host(errno);
+        wasm__wasi_target_release(rt, &target);
+        wasm__wasi_set_errno(results, num_results, result);
+    }
 #elif defined(_WIN32)
     {
         char* full_path = NULL;
         wchar_t* wide_path = NULL;
 
-        if (!wasm__wasi_windows_resolve_path(&mod->rt->allocator, entry, path, &full_path))
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
+        if ((path_errno = wasm__wasi_windows_resolve_path(rt, entry, path, 0, &full_path)) != WASM__WASI_ERRNO_SUCCESS)
+            wasm__wasi_set_errno(results, num_results, path_errno);
         else if (!wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, full_path, &wide_path))
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
         else if (_wunlink(wide_path) != 0)
@@ -1221,7 +1233,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_readdir(wasm_module_t* mod,
             if (filetype == WASM__WASI_FILETYPE_UNKNOWN) {
                 struct stat st;
 
-                if (fstatat(entry->host_fd, host_ent->d_name, &st, wasm__wasi_dirflags_to_host(0u)) == 0)
+                if (fstatat(entry->host_fd, host_ent->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0)
                     filetype = wasm__wasi_filetype_from_mode(st.st_mode);
             }
             wasm__wasi_put_dirent(memory->data + buf_ptr, buf_len, &used, index, ino, filetype, host_ent->d_name,
@@ -1246,7 +1258,12 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_readdir(wasm_module_t* mod,
         uint64_t index = 0u;
         uint32_t used = 0u;
         int done = 0;
+        uint32_t entry_errno = wasm__wasi_windows_check_entry(&mod->rt->allocator, entry);
 
+        if (entry_errno != WASM__WASI_ERRNO_SUCCESS) {
+            wasm__wasi_set_errno(results, num_results, entry_errno);
+            return WASM_OK;
+        }
         if (!base_path || !wasm__wasi_windows_join_path(&mod->rt->allocator, base_path, "*", &glob_path)) {
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
             return WASM_OK;

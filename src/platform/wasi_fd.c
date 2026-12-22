@@ -248,8 +248,10 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_filestat_set_times(wasm_module_t* mod,
     }
 #elif WASM__PLATFORM_WINDOWS
     if (entry->host_fd < 0) {
-        fd_errno = wasm__wasi_windows_set_path_times(&mod->rt->allocator, wasm__wasi_entry_host_path(entry), 1, atim,
-                                                     mtim, flags);
+        fd_errno = wasm__wasi_windows_check_entry(&mod->rt->allocator, entry);
+        if (fd_errno == WASM__WASI_ERRNO_SUCCESS)
+            fd_errno = wasm__wasi_windows_set_path_times(&mod->rt->allocator, wasm__wasi_entry_host_path(entry), 1,
+                                                         atim, mtim, flags);
     } else {
         HANDLE handle = ReOpenFile((HANDLE)_get_osfhandle(entry->host_fd), FILE_WRITE_ATTRIBUTES,
                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0u);

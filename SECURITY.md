@@ -19,6 +19,7 @@ Host imports define the guest's capabilities:
 - No host imports are bound automatically by the embedding API.
 - The `wasm` CLI also binds no host imports by default.
 - `wasm_bind_wasi_stubs()` exposes standard I/O and metadata helpers but does not preopen a host directory. Path operations therefore have no ambient filesystem capability.
+- `wasm_wasi_preopen_dir()` grants the files beneath one host directory. Symbolic links and `..` do not lead out of it. On Windows this is checked before each operation, not atomically with it, so a program that changes the directory at the same time can redirect a path.
 - `wasm_bind_emscripten_stubs()` forwards some filesystem operations to the host. It is intended only for trusted, toolchain-produced modules.
 - Application-defined host callbacks must validate guest pointers and lengths before accessing linear memory.
 

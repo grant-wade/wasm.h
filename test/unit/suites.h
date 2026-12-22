@@ -30,6 +30,7 @@ extern const test_suite platform_threads_suite;
 extern const test_suite platform_wasi_bind_suite;
 extern const test_suite platform_wasi_io_suite;
 extern const test_suite platform_wasi_path_suite;
+extern const test_suite platform_wasi_resolve_suite;
 extern const test_suite platform_wasi_state_suite;
 extern const test_suite simd_lanes_suite;
 extern const test_suite types_canonical_suite;

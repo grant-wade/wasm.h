@@ -156,6 +156,7 @@ typedef struct wasm__wasi_fd_entry_t {
     uint64_t rights_inheriting;
     char* host_path;
     char* preopen_path;
+    char* root_path; /* on Windows, the host path of the preopen a directory was reached from, or NULL for a preopen */
 } wasm__wasi_fd_entry_t;
 
 /* Strings a guest reads through args_get or environ_get. Until the host sets a list, the
@@ -315,9 +316,16 @@ WASM_PRIVATE uint32_t wasm__wasi_windows_set_handle_times(HANDLE handle, uint64_
 WASM_PRIVATE uint32_t wasm__wasi_windows_set_path_times(const wasm_allocator_t* a, const char* path, int follow,
                                                         uint64_t atim, uint64_t mtim, uint32_t flags);
 
-WASM_PRIVATE int wasm__wasi_windows_resolve_path(const wasm_allocator_t* a, const wasm__wasi_fd_entry_t* entry,
-                                           const char* path,
-                                           char** out_path);
+/* Returns NOTCAPABLE when path, with links followed, does not lie beneath the directory root, or a WASI errno when either
+ * cannot be opened. */
+WASM_PRIVATE uint32_t wasm__wasi_windows_check_beneath(const wasm_allocator_t* a, const char* root, const char* path);
+
+/* Whether path is a symbolic link, junction, or other reparse point. */
+WASM_PRIVATE int wasm__wasi_windows_is_link(const wasm_allocator_t* a, const char* path);
+
+/* Returns NOTCAPABLE when entry, a directory without a host descriptor, has been replaced by a link out of its preopen,
+ * or a WASI errno when it cannot be opened. */
+WASM_PRIVATE uint32_t wasm__wasi_windows_check_entry(const wasm_allocator_t* a, const wasm__wasi_fd_entry_t* entry);
 
 WASM_PRIVATE uint8_t wasm__wasi_windows_filetype_from_attributes(DWORD attributes);
 

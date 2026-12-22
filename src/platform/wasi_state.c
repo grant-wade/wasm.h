@@ -74,6 +74,7 @@ WASM_PRIVATE void wasm__wasi_fd_entry_reset(const wasm_allocator_t* a, wasm__was
     if (entry->owns_host_fd && entry->host_fd >= 0) (void)wasm__wasi_host_close(entry->host_fd);
     wasm__free(a, entry->host_path);
     wasm__free(a, entry->preopen_path);
+    wasm__free(a, entry->root_path);
     memset(entry, 0, sizeof(*entry));
     entry->host_fd = -1;
 }
@@ -827,13 +828,73 @@ WASM_PRIVATE uint32_t wasm__wasi_windows_set_path_times(const wasm_allocator_t* 
     return result;
 }
 
-WASM_PRIVATE int wasm__wasi_windows_resolve_path(const wasm_allocator_t* a, const wasm__wasi_fd_entry_t* entry,
-                                           const char* path,
-                                           char** out_path) {
-    const char* base_path = wasm__wasi_entry_host_path(entry);
+/* Sets *out_final to path with every link followed; returns a WASI errno. */
+static uint32_t wasm__wasi_windows_final_path(const wasm_allocator_t* a, const char* path, wchar_t** out_final) {
+    wchar_t* wide = NULL;
+    wchar_t* final_path = NULL;
+    HANDLE handle;
+    DWORD size;
+    DWORD len;
+    uint32_t result;
 
-    if (!entry || !path || !out_path || !base_path) return 0;
-    return wasm__wasi_windows_join_path(a, base_path, path, out_path);
+    *out_final = NULL;
+    if (!wasm__wasi_windows_utf8_to_wide(a, path, &wide)) return WASM__WASI_ERRNO_NOMEM;
+    handle = CreateFileW(wide, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                         FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    wasm__free(a, wide);
+    if (handle == INVALID_HANDLE_VALUE) return wasm__wasi_windows_error_to_wasi(GetLastError());
+    size = GetFinalPathNameByHandleW(handle, NULL, 0u, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (size == 0u) {
+        result = wasm__wasi_windows_error_to_wasi(GetLastError());
+        CloseHandle(handle);
+        return result;
+    }
+    final_path = (wchar_t*)wasm__malloc_array(a, (size_t)size + 1u, sizeof(wchar_t));
+    if (!final_path) {
+        CloseHandle(handle);
+        return WASM__WASI_ERRNO_NOMEM;
+    }
+    len = GetFinalPathNameByHandleW(handle, final_path, size + 1u, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(handle);
+    if (len == 0u || len > size) {
+        wasm__free(a, final_path);
+        return WASM__WASI_ERRNO_IO;
+    }
+    *out_final = final_path;
+    return WASM__WASI_ERRNO_SUCCESS;
+}
+
+WASM_PRIVATE uint32_t wasm__wasi_windows_check_beneath(const wasm_allocator_t* a, const char* root, const char* path) {
+    wchar_t* final_root = NULL;
+    wchar_t* final_path = NULL;
+    size_t len;
+    uint32_t result = wasm__wasi_windows_final_path(a, root, &final_root);
+
+    if (result == WASM__WASI_ERRNO_SUCCESS) result = wasm__wasi_windows_final_path(a, path, &final_path);
+    if (result == WASM__WASI_ERRNO_SUCCESS) {
+        len = wcslen(final_root);
+        while (len > 0u && final_root[len - 1u] == L'\\') len--;
+        if (wcsncmp(final_path, final_root, len) != 0 || (final_path[len] != L'\0' && final_path[len] != L'\\'))
+            result = WASM__WASI_ERRNO_NOTCAPABLE;
+    }
+    wasm__free(a, final_root);
+    wasm__free(a, final_path);
+    return result;
+}
+
+WASM_PRIVATE int wasm__wasi_windows_is_link(const wasm_allocator_t* a, const char* path) {
+    wchar_t* wide = NULL;
+    DWORD attributes;
+
+    if (!wasm__wasi_windows_utf8_to_wide(a, path, &wide)) return 0;
+    attributes = GetFileAttributesW(wide);
+    wasm__free(a, wide);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;
+}
+
+WASM_PRIVATE uint32_t wasm__wasi_windows_check_entry(const wasm_allocator_t* a, const wasm__wasi_fd_entry_t* entry) {
+    if (!entry->root_path || !entry->host_path) return WASM__WASI_ERRNO_SUCCESS;
+    return wasm__wasi_windows_check_beneath(a, entry->root_path, entry->host_path);
 }
 
 WASM_PRIVATE uint8_t wasm__wasi_windows_filetype_from_attributes(DWORD attributes) {
@@ -1037,6 +1098,10 @@ WASM_PRIVATE int wasm__wasi_entry_stat(const wasm_allocator_t* a, const wasm__wa
         const char* host_path = wasm__wasi_entry_host_path(entry);
 
         if (!host_path) return 0;
+        if (wasm__wasi_windows_check_entry(a, entry) != WASM__WASI_ERRNO_SUCCESS) {
+            errno = EACCES;
+            return 0;
+        }
         return wasm__wasi_windows_stat_path(a, host_path, st);
     }
 #else
