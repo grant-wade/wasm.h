@@ -97,11 +97,22 @@ int32_t wasm_test_gc_i31_get_s(uintptr_t bits);
         CHECK_MSG((t), wasm_check_ok_err_ == WASM_OK, "%s", wasm_error_string(wasm_check_ok_err_)); \
     } while (0)
 
-#define WASM_CHECK_I32(t, actual, expected) \
-    CHECK_MSG((t), (actual) == (expected), "expected %d, got %d", (expected), (actual))
+#define WASM_CHECK_I32(t, actual, expected)                                                                        \
+    do {                                                                                                           \
+        int wasm_check_actual_ = (int)(actual);                                                                    \
+        int wasm_check_expected_ = (int)(expected);                                                                \
+        (void)test_check((t), wasm_check_actual_ == wasm_check_expected_, __FILE__, __LINE__,                      \
+                         #actual " == " #expected, "expected %d, got %d", wasm_check_expected_, wasm_check_actual_); \
+    } while (0)
 
-#define WASM_CHECK_I64(t, actual, expected) \
-    CHECK_MSG((t), (actual) == (expected), "expected %lld, got %lld", (long long)(expected), (long long)(actual))
+#define WASM_CHECK_I64(t, actual, expected)                                                                 \
+    do {                                                                                                    \
+        long long wasm_check_actual_ = (long long)(actual);                                                 \
+        long long wasm_check_expected_ = (long long)(expected);                                             \
+        (void)test_check((t), wasm_check_actual_ == wasm_check_expected_, __FILE__, __LINE__,               \
+                         #actual " == " #expected, "expected %lld, got %lld", wasm_check_expected_,         \
+                         wasm_check_actual_);                                                               \
+    } while (0)
 
 /* ── Helper: build minimal wasm module ──────────────────────────── */
 
