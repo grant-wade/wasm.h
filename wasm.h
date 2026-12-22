@@ -5077,19 +5077,8 @@ WASM_PRIVATE int wasm__gc_array_data_element_size(const wasm_arraytype_t* type, 
 }
 
 WASM_PRIVATE int wasm__is_gc_ref_type(wasm_valtype_t type) {
-    switch (type) {
-        case WASM_TYPE_NOFUNC:
-        case WASM_TYPE_NOEXTERN:
-        case WASM_TYPE_NONE:
-        case WASM_TYPE_ANYREF:
-        case WASM_TYPE_EQREF:
-        case WASM_TYPE_I31REF:
-        case WASM_TYPE_STRUCTREF:
-        case WASM_TYPE_ARRAYREF:
-            return 1;
-        default:
-            return 0;
-    }
+    return (type >= WASM_TYPE_NOFUNC && type <= WASM_TYPE_NONE) ||
+           (type >= WASM_TYPE_ANYREF && type <= WASM_TYPE_ARRAYREF);
 }
 
 WASM_PRIVATE int wasm__is_ref_type(wasm_valtype_t type) {
