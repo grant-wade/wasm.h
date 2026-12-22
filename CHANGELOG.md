@@ -2,20 +2,30 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
-## [Unreleased]
+## [2.1.0] - 2026-12-21
+
+### Security
+
+- In 2.0.0, WASI guests could reach files outside their preopened directories through symbolic links followed by `..` and through renamed links.
+
+### Breaking
+
+- WASI calls fail with `NOTCAPABLE` when their descriptor lacks the right they need, and opened files get at most their directory's inheriting rights.
+- WASI paths follow symbolic links, including links the host made, only to files beneath the directory they start from or, for absolute links, beneath a preopen with the same rights.
+- WASI path operations on a descriptor that is not a directory fail with `NOTDIR`, and file operations on a directory with `ISDIR`.
+- References stored through `wasm_module_global` or `wasm_global_import_t.value` must have the global's type.
+- A host table from `wasm_table_new` must outlive every runtime it is registered with.
 
 ### Changed
 
 - Struct and array layouts are computed once per type, and collections trace only fields and elements that can hold references.
 - `struct.get`, `struct.set`, `array.get`, `array.set`, `array.len`, the i31 instructions, `ref.func`, and saturating truncations run inside the interpreter loop.
-- References stored through `wasm_module_global` or `wasm_global_import_t.value` must have the global's type.
 - `ref.test`, `ref.cast`, `br_on_cast`, `br_on_cast_fail`, and the custom descriptor casts run inside the interpreter loop, and casts to struct and array types up to 63 levels deep take constant time.
 - `suspend`, `resume`, `cont.bind`, and `switch` run without allocating, and only unconsumed continuations count toward collections.
 - The continuation stack pool keeps as many released stacks as are in use, and at least 16.
 - On 64-bit Windows, a memory that is not shared and uses `wasm_libc_allocator` grows by committing pages of a reservation, without copying its data.
 - The host may pass a consumed continuation as any continuation type.
 - A runtime holds up to 134,217,728 unconsumed continuations, or 262,144 on 32-bit hosts.
-- A host table from `wasm_table_new` must outlive every runtime it is registered with.
 - SIMD instructions run from the interpreter loop with their immediates decoded once, and v128 locals copy without calls to `memcpy`.
 - GC struct fields and array elements are stored at their natural width, with references in 8 bytes.
 - `array.copy`, `array.fill`, `array.new_data`, and `array.init_data` copy element bytes in bulk.
@@ -23,14 +33,12 @@ All notable changes are documented here. This project follows Semantic Versionin
 - `catch_ref`, `catch_all_ref`, and `throw_ref` reuse pooled exception objects that the collector reclaims, and `exnref` values trigger collections by memory use.
 - Continuation stacks start at `cont_initial_stack_values` slots and `cont_initial_call_depth` frames (64 and 8 by default) and grow up to `cont_stack_values` and `cont_call_depth`.
 - The main stack starts at `initial_stack_values` slots and `initial_call_depth` frames and grows up to `max_stack_values` and `max_call_depth`.
-- WASI calls fail with `NOTCAPABLE` when their descriptor lacks the right they need, and opened files get at most their directory's inheriting rights.
-- WASI paths follow symbolic links, including links the host made, only to files beneath the directory they start from or, for absolute links, beneath a preopen with the same rights.
-- WASI path operations on a descriptor that is not a directory fail with `NOTDIR`, and file operations on a directory with `ISDIR`.
 - Frame arena blocks start at 1 KiB and double up to `frame_arena_size` or `cont_frame_arena_size`, and pooled continuation stacks shrink to their initial size.
 
 ### Added
 
 - WASI `fd_filestat_set_times` and `path_filestat_set_times`.
+- WASI `path_symlink` takes absolute targets beneath a preopened host directory, except on Windows.
 - `./cbuild --test` runs the preview 1 tests of the WASI testsuite.
 - `./cbuild --stack-stress` builds with stacks that move on every push that could grow them.
 
@@ -46,11 +54,16 @@ All notable changes are documented here. This project follows Semantic Versionin
 - Collections, and modules importing its exports, read freed memory after a module registered with `wasm_register_module` was freed.
 - Call arguments, host results, and global and table setters accepted forged, collected, and foreign `exnref` handles.
 - A host function that called back into Wasm could leave its caller running on a stack that had moved.
+- Float and SIMD float operations gave NaN results with different bits on different hosts.
+- WASI `fd_write` failed with `BADF` for opened files.
+- WASI `fd_readdir` could miss entries when a directory was read more than once, and left out a last entry that did not fit instead of cutting it short.
+- WASI `path_open` followed a final symbolic link without `symlink_follow`, and `path_link` did not honor that flag.
+- WASI reported stdin, stdout, and stderr as character devices with every right, whatever they were.
+- WASI `fd_seek` and `fd_tell` on stdin, stdout, and stderr always gave offset 0.
+- WASI reported many host errors as `IO`.
 - On Windows, WASI `path_readlink` gave the resolved path of any file instead of a link's target and `INVAL` for a file that is not a link.
 - On Windows, WASI file stats gave every file inode 0.
 - On Windows, WASI `path_symlink` made links to directories unusable when the link was not in the directory its descriptor names.
-- On Windows, WASI reported standard streams redirected to `NUL` as terminals.
-- WASI guests could reach files outside their preopened directories through symbolic links followed by `..` and through renamed links.
 - WASI file stats dropped the fractions of a second from timestamps.
 - WASI `fd_readdir` gave entries an unknown file type in builds with strict POSIX feature macros.
 - WASI `fd_fdstat_get` always reported no descriptor flags.
