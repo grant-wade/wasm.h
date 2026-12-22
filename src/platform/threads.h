@@ -24,7 +24,7 @@ WASM_PRIVATE int wasm__platform_shared_commit(uint8_t* base, uint64_t bytes);
 
 WASM_PRIVATE void wasm__platform_shared_release(uint8_t* base, uint64_t reserved_bytes);
 
-/* Whether memories that are not shared grow by committing a reservation, as on Windows, rather than by resizing. */
+/* Whether memories that are not shared grow by committing a reservation, as on 64-bit Windows, rather than by resizing. */
 WASM_PRIVATE int wasm__platform_reserves_memory(void);
 
 /* Serializes growth of shared memories across threads. */

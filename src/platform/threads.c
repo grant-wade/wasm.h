@@ -300,7 +300,7 @@ WASM_PRIVATE int wasm__platform_shared_commit(uint8_t* base, uint64_t bytes) {
 }
 
 WASM_PRIVATE int wasm__platform_reserves_memory(void) {
-#if defined(WASM__THREADS_WINDOWS)
+#if defined(WASM__THREADS_WINDOWS) && defined(_WIN64)
     return 1;
 #else
     return 0;
