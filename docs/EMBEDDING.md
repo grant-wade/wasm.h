@@ -214,7 +214,7 @@ wasm_wasi_set_env(rt, 1, env);
 wasm_wasi_preopen_dir(rt, "./data", "/data");
 ```
 
-These bindings are partial. Without a preopen, path operations return `BADF`. `path_symlink` takes a relative target that stays beneath the directory it is resolved from, or an absolute target beneath the host directory of a preopen, and returns `NOTCAPABLE` for any other. `poll_oneoff` sleeps for clock subscriptions and reports file descriptor subscriptions ready at once. `proc_raise`, the socket calls, and the timestamp setters return `NOSYS`. Arguments and environment default to the `WASM_WASI_ARG_COUNT`, `WASM_WASI_ARG_AT`, `WASM_WASI_ENV_COUNT`, and `WASM_WASI_ENV_AT` macros, which return none unless defined. Emscripten forwards some filesystem operations to the host: bind it only for trusted modules.
+These bindings are partial. Without a preopen, path operations return `BADF`. Each call needs the preview 1 rights of its descriptor, and a file opened beneath a directory gets at most that directory's inheriting rights. `path_symlink` takes a relative target that stays beneath the directory it is resolved from, or an absolute target beneath the host directory of a preopen, and returns `NOTCAPABLE` for any other. `poll_oneoff` sleeps for clock subscriptions and reports file descriptor subscriptions ready at once. `proc_raise` returns `NOSYS`, and so do the socket calls on a socket. Arguments and environment default to the `WASM_WASI_ARG_COUNT`, `WASM_WASI_ARG_AT`, `WASM_WASI_ENV_COUNT`, and `WASM_WASI_ENV_AT` macros, which return none unless defined. Emscripten forwards some filesystem operations to the host: bind it only for trusted modules.
 
 Strict C99 POSIX builds may need `_POSIX_C_SOURCE=200809L`; the repository build supplies it automatically.
 

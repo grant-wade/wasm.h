@@ -24,6 +24,11 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_filestat_get(wasm_module_t* mod,
                                                  wasm_value_t* results, uint32_t num_results,
                                                  void* userdata);
 
+WASM_PRIVATE wasm_error_t wasm__wasi_path_filestat_set_times(wasm_module_t* mod,
+                                                       const wasm_value_t* args, uint32_t num_args,
+                                                       wasm_value_t* results, uint32_t num_results,
+                                                       void* userdata);
+
 WASM_PRIVATE wasm_error_t wasm__wasi_path_link(wasm_module_t* mod,
                                          const wasm_value_t* args, uint32_t num_args,
                                          wasm_value_t* results, uint32_t num_results,

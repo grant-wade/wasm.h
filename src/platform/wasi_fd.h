@@ -29,6 +29,11 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_filestat_set_size(wasm_module_t* mod,
                                                     wasm_value_t* results, uint32_t num_results,
                                                     void* userdata);
 
+WASM_PRIVATE wasm_error_t wasm__wasi_fd_filestat_set_times(wasm_module_t* mod,
+                                                     const wasm_value_t* args, uint32_t num_args,
+                                                     wasm_value_t* results, uint32_t num_results,
+                                                     void* userdata);
+
 WASM_PRIVATE wasm_error_t wasm__wasi_fd_tell(wasm_module_t* mod,
                                        const wasm_value_t* args, uint32_t num_args,
                                        wasm_value_t* results, uint32_t num_results,
@@ -48,6 +53,12 @@ WASM_PRIVATE wasm_error_t wasm__wasi_sched_yield(wasm_module_t* mod,
                                            const wasm_value_t* args, uint32_t num_args,
                                            wasm_value_t* results, uint32_t num_results,
                                            void* userdata);
+
+/* Fails with BADF for a descriptor that is not open, NOTSOCK for one that is not a socket, and NOSYS for a socket. */
+WASM_PRIVATE wasm_error_t wasm__wasi_sock_stub(wasm_module_t* mod,
+                                         const wasm_value_t* args, uint32_t num_args,
+                                         wasm_value_t* results, uint32_t num_results,
+                                         void* userdata);
 
 WASM_PRIVATE wasm_error_t wasm__wasi_errno_stub(wasm_module_t* mod,
                                           const wasm_value_t* args, uint32_t num_args,

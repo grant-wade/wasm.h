@@ -102,9 +102,46 @@
 #define WASM__WASI_FILETYPE_SOCKET_STREAM 6u
 #define WASM__WASI_FILETYPE_SYMBOLIC_LINK 7u
 #define WASM__WASI_PREOPENTYPE_DIR 0u
-#define WASM__WASI_RIGHTS_ALL UINT64_MAX
+#define WASM__WASI_RIGHT_FD_DATASYNC (UINT64_C(1) << 0)
+#define WASM__WASI_RIGHT_FD_READ (UINT64_C(1) << 1)
 #define WASM__WASI_RIGHT_FD_SEEK (UINT64_C(1) << 2)
+#define WASM__WASI_RIGHT_FD_FDSTAT_SET_FLAGS (UINT64_C(1) << 3)
+#define WASM__WASI_RIGHT_FD_SYNC (UINT64_C(1) << 4)
 #define WASM__WASI_RIGHT_FD_TELL (UINT64_C(1) << 5)
+#define WASM__WASI_RIGHT_FD_WRITE (UINT64_C(1) << 6)
+#define WASM__WASI_RIGHT_FD_ADVISE (UINT64_C(1) << 7)
+#define WASM__WASI_RIGHT_FD_ALLOCATE (UINT64_C(1) << 8)
+#define WASM__WASI_RIGHT_PATH_CREATE_DIRECTORY (UINT64_C(1) << 9)
+#define WASM__WASI_RIGHT_PATH_CREATE_FILE (UINT64_C(1) << 10)
+#define WASM__WASI_RIGHT_PATH_LINK_SOURCE (UINT64_C(1) << 11)
+#define WASM__WASI_RIGHT_PATH_LINK_TARGET (UINT64_C(1) << 12)
+#define WASM__WASI_RIGHT_PATH_OPEN (UINT64_C(1) << 13)
+#define WASM__WASI_RIGHT_FD_READDIR (UINT64_C(1) << 14)
+#define WASM__WASI_RIGHT_PATH_READLINK (UINT64_C(1) << 15)
+#define WASM__WASI_RIGHT_PATH_RENAME_SOURCE (UINT64_C(1) << 16)
+#define WASM__WASI_RIGHT_PATH_RENAME_TARGET (UINT64_C(1) << 17)
+#define WASM__WASI_RIGHT_PATH_FILESTAT_GET (UINT64_C(1) << 18)
+#define WASM__WASI_RIGHT_PATH_FILESTAT_SET_SIZE (UINT64_C(1) << 19)
+#define WASM__WASI_RIGHT_PATH_FILESTAT_SET_TIMES (UINT64_C(1) << 20)
+#define WASM__WASI_RIGHT_FD_FILESTAT_GET (UINT64_C(1) << 21)
+#define WASM__WASI_RIGHT_FD_FILESTAT_SET_SIZE (UINT64_C(1) << 22)
+#define WASM__WASI_RIGHT_FD_FILESTAT_SET_TIMES (UINT64_C(1) << 23)
+#define WASM__WASI_RIGHT_PATH_SYMLINK (UINT64_C(1) << 24)
+#define WASM__WASI_RIGHT_PATH_REMOVE_DIRECTORY (UINT64_C(1) << 25)
+#define WASM__WASI_RIGHT_PATH_UNLINK_FILE (UINT64_C(1) << 26)
+#define WASM__WASI_RIGHT_POLL_FD_READWRITE (UINT64_C(1) << 27)
+#define WASM__WASI_RIGHT_SOCK_SHUTDOWN (UINT64_C(1) << 28)
+#define WASM__WASI_RIGHT_SOCK_ACCEPT (UINT64_C(1) << 29)
+#define WASM__WASI_RIGHTS_ALL ((UINT64_C(1) << 30) - 1u)
+#define WASM__WASI_FDFLAG_APPEND 0x1u
+#define WASM__WASI_FDFLAG_DSYNC 0x2u
+#define WASM__WASI_FDFLAG_NONBLOCK 0x4u
+#define WASM__WASI_FDFLAG_RSYNC 0x8u
+#define WASM__WASI_FDFLAG_SYNC 0x10u
+#define WASM__WASI_FSTFLAG_ATIM 0x1u
+#define WASM__WASI_FSTFLAG_ATIM_NOW 0x2u
+#define WASM__WASI_FSTFLAG_MTIM 0x4u
+#define WASM__WASI_FSTFLAG_MTIM_NOW 0x8u
 #define WASM__WASI_MAX_FDS 64u
 
 typedef struct wasm__wasi_fd_entry_t {
@@ -137,7 +174,7 @@ struct wasm__wasi_state_t {
 
 #if defined(_WIN32)
 /* What the host reports of a file: `_stat64`'s fields, with the volume serial number and file index of
- * GetFileInformationByHandle as device and inode. */
+ * GetFileInformationByHandle as device and inode, and times in nanoseconds since 1970. */
 typedef struct wasm__wasi_host_stat_t {
     uint64_t st_dev;
     uint64_t st_ino;
@@ -172,6 +209,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_strings_set(const wasm_allocator_t* a, wasm
 
 WASM_PRIVATE void wasm__wasi_state_destroy(wasm_runtime_t* rt);
 
+/* Takes ownership of host_fd when owns_host_fd is set, and closes it on failure. */
 WASM_PRIVATE wasm_error_t wasm__wasi_state_add_fd(wasm_runtime_t* rt,
                                             int host_fd,
                                             int owns_host_fd,
@@ -190,6 +228,21 @@ WASM_PRIVATE wasm_error_t wasm__wasi_state_preopen_dir(wasm_runtime_t* rt, const
 WASM_PRIVATE wasm_error_t wasm__wasi_state_ensure(wasm_runtime_t* rt);
 
 WASM_PRIVATE wasm__wasi_fd_entry_t* wasm__wasi_fd_entry(wasm_runtime_t* rt, uint32_t fd);
+
+/* The rights that apply to a file of type filetype. */
+WASM_PRIVATE uint64_t wasm__wasi_filetype_rights(uint8_t filetype);
+
+/* Sets *out_entry to guest descriptor fd when it is open and has all of rights; returns a WASI errno. */
+WASM_PRIVATE uint32_t wasm__wasi_fd_lookup(wasm_runtime_t* rt, uint32_t fd, uint64_t rights,
+                                           wasm__wasi_fd_entry_t** out_entry);
+
+/* As wasm__wasi_fd_lookup, for a descriptor with a host descriptor. */
+WASM_PRIVATE uint32_t wasm__wasi_host_fd_lookup(wasm_runtime_t* rt, uint32_t fd, uint64_t rights,
+                                                wasm__wasi_fd_entry_t** out_entry);
+
+/* As wasm__wasi_fd_lookup, for a directory that accepts path operations. */
+WASM_PRIVATE uint32_t wasm__wasi_dir_lookup(wasm_runtime_t* rt, uint32_t fd, uint64_t rights,
+                                            wasm__wasi_fd_entry_t** out_entry);
 
 WASM_PRIVATE int wasm__wasi_read_guest_string(const wasm_allocator_t* a, wasm_memory_t* memory,
                                         uint64_t mem_size,
@@ -228,6 +281,14 @@ WASM_PRIVATE int wasm__wasi_host_fstat(int fd, wasm__wasi_host_stat_t* st);
 
 WASM_PRIVATE int wasm__wasi_host_ftruncate(int fd, uint64_t size);
 
+/* Whether flags is a valid set of FSTFLAG bits. */
+WASM_PRIVATE int wasm__wasi_fstflags_valid(uint32_t flags);
+
+#if WASM__PLATFORM_POSIX
+/* Sets times to the access and modification times that flags asks for, for futimens or utimensat. */
+WASM_PRIVATE void wasm__wasi_timespecs(struct timespec times[2], uint64_t atim, uint64_t mtim, uint32_t flags);
+#endif
+
 WASM_PRIVATE int wasm__wasi_host_pread(int fd, void* buf, size_t len, uint64_t offset, size_t* out_count);
 
 WASM_PRIVATE int wasm__wasi_host_pwrite(int fd, const void* buf, size_t len, uint64_t offset, size_t* out_count);
@@ -246,6 +307,13 @@ WASM_PRIVATE int wasm__wasi_windows_stat_path(const wasm_allocator_t* a, const c
 WASM_PRIVATE int wasm__wasi_windows_open_path(const wasm_allocator_t* a, const char* path, int oflags);
 
 WASM_PRIVATE uint32_t wasm__wasi_windows_error_to_wasi(DWORD error_code);
+
+/* Sets the times that flags asks for on handle, which needs FILE_WRITE_ATTRIBUTES access; returns a WASI errno. */
+WASM_PRIVATE uint32_t wasm__wasi_windows_set_handle_times(HANDLE handle, uint64_t atim, uint64_t mtim, uint32_t flags);
+
+/* As wasm__wasi_windows_set_handle_times, for the file at path, or the final link itself without follow. */
+WASM_PRIVATE uint32_t wasm__wasi_windows_set_path_times(const wasm_allocator_t* a, const char* path, int follow,
+                                                        uint64_t atim, uint64_t mtim, uint32_t flags);
 
 WASM_PRIVATE int wasm__wasi_windows_resolve_path(const wasm_allocator_t* a, const wasm__wasi_fd_entry_t* entry,
                                            const char* path,

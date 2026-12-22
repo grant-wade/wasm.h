@@ -551,6 +551,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_write(wasm_module_t* mod,
     wasm_memory_t* memory;
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* entry;
+    uint32_t fd_errno;
     FILE* stream;
     uint64_t mem_size;
     uint64_t total_written = 0;
@@ -580,9 +581,9 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_write(wasm_module_t* mod,
     iovs_len = (uint32_t)args[2].of.i32;
     nwritten_ptr = (uint32_t)args[3].of.i32;
 
-    entry = wasm__wasi_fd_entry(rt, fd);
-    if (!entry || entry->host_fd < 0) {
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_BADF);
+    fd_errno = wasm__wasi_host_fd_lookup(rt, fd, WASM__WASI_RIGHT_FD_WRITE, &entry);
+    if (fd_errno != WASM__WASI_ERRNO_SUCCESS) {
+        wasm__wasi_set_errno(results, num_results, fd_errno);
         return WASM_OK;
     }
 
@@ -650,6 +651,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_read(wasm_module_t* mod,
     wasm_memory_t* memory;
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* entry;
+    uint32_t fd_errno;
     uint64_t mem_size;
     uint64_t total_read = 0;
     uint32_t fd;
@@ -678,9 +680,9 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_read(wasm_module_t* mod,
     iovs_len = (uint32_t)args[2].of.i32;
     nread_ptr = (uint32_t)args[3].of.i32;
 
-    entry = wasm__wasi_fd_entry(rt, fd);
-    if (!entry || entry->host_fd < 0) {
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_BADF);
+    fd_errno = wasm__wasi_host_fd_lookup(rt, fd, WASM__WASI_RIGHT_FD_READ, &entry);
+    if (fd_errno != WASM__WASI_ERRNO_SUCCESS) {
+        wasm__wasi_set_errno(results, num_results, fd_errno);
         return WASM_OK;
     }
 
@@ -781,6 +783,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_seek(wasm_module_t* mod,
     wasm_memory_t* memory;
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* entry;
+    uint32_t fd_errno;
     uint64_t mem_size;
     uint32_t fd;
     uint32_t whence;
@@ -804,7 +807,6 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_seek(wasm_module_t* mod,
     fd = (uint32_t)args[0].of.i32;
     whence = (uint32_t)args[2].of.i32;
     newoffset_ptr = (uint32_t)args[3].of.i32;
-    entry = wasm__wasi_fd_entry(rt, fd);
 
     if (whence != WASM__WASI_WHENCE_SET && whence != WASM__WASI_WHENCE_CUR && whence != WASM__WASI_WHENCE_END) {
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_INVAL);
@@ -819,8 +821,11 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_seek(wasm_module_t* mod,
         int native_whence = SEEK_SET;
         uint64_t new_offset = 0u;
 
-        if (!entry || entry->host_fd < 0) {
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_BADF);
+        fd_errno = wasm__wasi_host_fd_lookup(rt, fd, WASM__WASI_RIGHT_FD_SEEK, &entry);
+        if (fd_errno != WASM__WASI_ERRNO_SUCCESS && whence == WASM__WASI_WHENCE_CUR && args[1].of.i64 == 0)
+            fd_errno = wasm__wasi_host_fd_lookup(rt, fd, WASM__WASI_RIGHT_FD_TELL, &entry);
+        if (fd_errno != WASM__WASI_ERRNO_SUCCESS) {
+            wasm__wasi_set_errno(results, num_results, fd_errno);
             return WASM_OK;
         }
 
@@ -846,6 +851,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_sync(wasm_module_t* mod,
                                        void* userdata) {
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* entry;
+    uint32_t fd_errno;
     uint32_t fd;
 
     (void)mod;
@@ -860,7 +866,11 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_sync(wasm_module_t* mod,
     }
 
     fd = (uint32_t)args[0].of.i32;
-    entry = wasm__wasi_fd_entry(rt, fd);
+    fd_errno = wasm__wasi_host_fd_lookup(rt, fd, WASM__WASI_RIGHT_FD_SYNC, &entry);
+    if (fd_errno != WASM__WASI_ERRNO_SUCCESS) {
+        wasm__wasi_set_errno(results, num_results, fd_errno);
+        return WASM_OK;
+    }
     if (fd == WASM__WASI_FD_STDOUT) fflush(stdout);
     if (fd == WASM__WASI_FD_STDERR) fflush(stderr);
     if (fd == WASM__WASI_FD_STDIN || fd == WASM__WASI_FD_STDOUT || fd == WASM__WASI_FD_STDERR) {
@@ -868,9 +878,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_sync(wasm_module_t* mod,
         return WASM_OK;
     }
 
-    if (!entry || entry->host_fd < 0)
-        wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_BADF);
-    else if (wasm__wasi_host_sync(entry->host_fd))
+    if (wasm__wasi_host_sync(entry->host_fd))
         wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
     else
         wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
@@ -936,7 +944,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_fd_fdstat_get(wasm_module_t* mod,
     }
 
     memory->data[stat_ptr + 1u] = 0u;
-    wasm__store_le16(memory->data + stat_ptr + 2u, 0u);
+    wasm__store_le16(memory->data + stat_ptr + 2u, entry->fdflags);
     memset(memory->data + stat_ptr + 4u, 0, 4u);
 
     if (wasm__wasi_is_stdio_fd(fd)) {

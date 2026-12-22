@@ -33,8 +33,7 @@ wasm_error_t wasm_bind_wasi_stubs(wasm_runtime_t* rt) {
     WASM__BIND_WASI("fd_fdstat_set_rights", "iII(i)", wasm__wasi_fd_fdstat_set_rights, NULL);
     WASM__BIND_WASI("fd_filestat_get", "ii(i)", wasm__wasi_fd_filestat_get, NULL);
     WASM__BIND_WASI("fd_filestat_set_size", "iI(i)", wasm__wasi_fd_filestat_set_size, NULL);
-    WASM__BIND_WASI("fd_filestat_set_times", "iIIi(i)", wasm__wasi_errno_stub,
-                    (void*)(uintptr_t)WASM__WASI_ERRNO_NOSYS);
+    WASM__BIND_WASI("fd_filestat_set_times", "iIIi(i)", wasm__wasi_fd_filestat_set_times, NULL);
     WASM__BIND_WASI("fd_pread", "iiiIi(i)", wasm__wasi_fd_pread, NULL);
     WASM__BIND_WASI("fd_prestat_get", "ii(i)", wasm__wasi_fd_prestat_get, NULL);
     WASM__BIND_WASI("fd_prestat_dir_name", "iii(i)", wasm__wasi_fd_prestat_dir_name, NULL);
@@ -48,8 +47,7 @@ wasm_error_t wasm_bind_wasi_stubs(wasm_runtime_t* rt) {
     WASM__BIND_WASI("fd_write", "iiii(i)", wasm__wasi_fd_write, NULL);
     WASM__BIND_WASI("path_create_directory", "iii(i)", wasm__wasi_path_create_directory, NULL);
     WASM__BIND_WASI("path_filestat_get", "iiiii(i)", wasm__wasi_path_filestat_get, NULL);
-    WASM__BIND_WASI("path_filestat_set_times", "iiiiIIi(i)", wasm__wasi_errno_stub,
-                    (void*)(uintptr_t)WASM__WASI_ERRNO_NOSYS);
+    WASM__BIND_WASI("path_filestat_set_times", "iiiiIIi(i)", wasm__wasi_path_filestat_set_times, NULL);
     WASM__BIND_WASI("path_link", "iiiiiii(i)", wasm__wasi_path_link, NULL);
     WASM__BIND_WASI("path_open", "iiiiiIIii(i)", wasm__wasi_path_open, NULL);
     WASM__BIND_WASI("path_readlink", "iiiiii(i)", wasm__wasi_path_readlink, NULL);
@@ -64,14 +62,10 @@ wasm_error_t wasm_bind_wasi_stubs(wasm_runtime_t* rt) {
                     (void*)(uintptr_t)WASM__WASI_ERRNO_NOSYS);
     WASM__BIND_WASI("sched_yield", "(i)", wasm__wasi_sched_yield, NULL);
     WASM__BIND_WASI("random_get", "ii(i)", wasm__wasi_random_get, NULL);
-    WASM__BIND_WASI("sock_accept", "iii(i)", wasm__wasi_errno_stub,
-                    (void*)(uintptr_t)WASM__WASI_ERRNO_NOSYS);
-    WASM__BIND_WASI("sock_recv", "iiiiii(i)", wasm__wasi_errno_stub,
-                    (void*)(uintptr_t)WASM__WASI_ERRNO_NOSYS);
-    WASM__BIND_WASI("sock_send", "iiiii(i)", wasm__wasi_errno_stub,
-                    (void*)(uintptr_t)WASM__WASI_ERRNO_NOSYS);
-    WASM__BIND_WASI("sock_shutdown", "ii(i)", wasm__wasi_errno_stub,
-                    (void*)(uintptr_t)WASM__WASI_ERRNO_NOSYS);
+    WASM__BIND_WASI("sock_accept", "iii(i)", wasm__wasi_sock_stub, NULL);
+    WASM__BIND_WASI("sock_recv", "iiiiii(i)", wasm__wasi_sock_stub, NULL);
+    WASM__BIND_WASI("sock_send", "iiiii(i)", wasm__wasi_sock_stub, NULL);
+    WASM__BIND_WASI("sock_shutdown", "ii(i)", wasm__wasi_sock_stub, NULL);
 
 #undef WASM__BIND_WASI
 

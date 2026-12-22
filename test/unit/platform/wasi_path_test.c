@@ -20,7 +20,7 @@ static uint32_t wasm_test_wasi_path_open(wasm_module_t* m, uint32_t dir_fd, cons
     args[2] = wasm_i32(256);
     args[3] = wasm_i32((int32_t)len);
     args[4] = wasm_i32((int32_t)oflags);
-    args[5] = wasm_i64(-1);
+    args[5] = wasm_i64((oflags & 0x2u) != 0u ? ~(int64_t)WASM__WASI_RIGHT_FD_WRITE : -1);
     args[6] = wasm_i64(-1);
     args[7] = wasm_i32(0);
     args[8] = wasm_i32(128);
@@ -319,6 +319,39 @@ TEST(test_wasi_path_open_follows_a_final_symlink_only_when_asked) {
     wasm_destroy(&rt);
 }
 
+TEST(test_wasi_opened_files_get_no_rights_their_directory_lacks) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm__wasi_fd_entry_t* entry = NULL;
+    char root[128];
+    uint32_t root_fd;
+    uint32_t errno_value;
+    uint32_t fd = 0u;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    root_fd = wasm_test_wasi_sandbox(t, &rt, root, sizeof(root), "rights");
+    entry = wasm__wasi_fd_entry(&rt, root_fd);
+    CHECK_MSG(t, entry != NULL, "%s", "no preopen");
+    if (entry) {
+        entry->rights_inheriting &= ~WASM__WASI_RIGHT_FD_WRITE;
+        errno_value = wasm_test_wasi_path_open(m, root_fd, "file.txt", 0x1u, &fd);
+        WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        errno_value = wasm__wasi_fd_lookup(&rt, fd, WASM__WASI_RIGHT_FD_WRITE, &entry);
+        WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
+        errno_value = wasm__wasi_fd_lookup(&rt, fd, WASM__WASI_RIGHT_FD_READ, &entry);
+        WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    }
+    wasm_test_remove_in(root, "file.txt");
+    (void)rmdir(root);
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 TEST(test_wasi_path_link_follows_symlinks_only_when_asked) {
     wasm_runtime_t rt;
     wasm_module_t* m;
@@ -404,8 +437,10 @@ TEST(test_wasi_paths_stay_beneath_preopens) {
     WASM_CHECK_OK(t, wasm__wasi_state_ensure(&rt));
 
     errno_value = wasm_test_wasi_path_open(m, WASM__WASI_FD_STDIN, "/etc/hosts", 0u, NULL);
-    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_BADF);
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_NOTDIR);
     errno_value = wasm_test_wasi_path_open(m, WASM__WASI_FD_STDOUT, "hosts", 0u, NULL);
+    WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_NOTDIR);
+    errno_value = wasm_test_wasi_path_open(m, 3u, "hosts", 0u, NULL);
     WASM_CHECK_I32(t, (int32_t)errno_value, (int32_t)WASM__WASI_ERRNO_BADF);
 
 #if WASM__PLATFORM_POSIX
@@ -476,6 +511,7 @@ TEST(test_wasi_paths_stay_beneath_preopens) {
 static const test_case platform_wasi_path_cases[] = {
     { "WASI: path operations need a preopen and stay beneath it", test_wasi_paths_stay_beneath_preopens },
 #if WASM__PLATFORM_POSIX
+    { "WASI: an opened file gets no rights its directory lacks", test_wasi_opened_files_get_no_rights_their_directory_lacks },
     { "WASI: path_link follows a symlink only with symlink_follow", test_wasi_path_link_follows_symlinks_only_when_asked },
     { "WASI: fd_readdir resumes from its cookie and fills the buffer", test_wasi_fd_readdir_resumes_from_the_cookie },
     { "WASI: path_symlink takes an absolute target inside a preopen", test_wasi_symlink_takes_absolute_targets_inside_preopens },
