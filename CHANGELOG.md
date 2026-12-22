@@ -48,6 +48,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 - A host function that called back into Wasm could leave its caller running on a stack that had moved.
 - On Windows, WASI `path_readlink` gave the resolved path of any file instead of a link's target and `INVAL` for a file that is not a link.
 - On Windows, WASI file stats gave every file inode 0.
+- On Windows, WASI `path_symlink` made links to directories unusable when the link was not in the directory its descriptor names.
 - On Windows, WASI reported standard streams redirected to `NUL` as terminals.
 - WASI guests could reach files outside their preopened directories through symbolic links followed by `..` and through renamed links.
 - WASI file stats dropped the fractions of a second from timestamps.

@@ -864,7 +864,9 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
 #elif defined(_WIN32)
     {
         char* new_full_path = NULL;
+        char* target_path = NULL;
         char* old_target_probe = NULL;
+        size_t parent_len = strlen(new_path);
         wchar_t* old_wide_path = NULL;
         wchar_t* new_wide_path = NULL;
         wasm__wasi_host_stat_t st;
@@ -877,10 +879,13 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
             WASM__WASI_ERRNO_SUCCESS)
             wasm__wasi_set_errno(results, num_results, path_errno);
         else {
-            if (wasm__wasi_windows_path_is_absolute(old_path))
-                old_target_probe = wasm__wasi_strdup(&mod->rt->allocator, old_path);
-            else
-                (void)wasm__wasi_windows_resolve_path(rt, entry, old_path, 1, &old_target_probe);
+            while (parent_len > 0u && new_path[parent_len - 1u] != '/' && new_path[parent_len - 1u] != '\\') parent_len--;
+            target_path = (char*)wasm__malloc(&rt->allocator, parent_len + strlen(old_path) + 1u);
+            if (target_path) {
+                memcpy(target_path, new_path, parent_len);
+                memcpy(target_path + parent_len, old_path, strlen(old_path) + 1u);
+                (void)wasm__wasi_windows_resolve_path(rt, entry, target_path, 1, &old_target_probe);
+            }
             if (old_target_probe && wasm__wasi_windows_stat_path(&mod->rt->allocator, old_target_probe, &st) &&
                 wasm__wasi_filetype_from_mode(st.st_mode) == WASM__WASI_FILETYPE_DIRECTORY)
                 flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
@@ -893,6 +898,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_symlink(wasm_module_t* mod,
                 wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
         }
         wasm__free(&mod->rt->allocator, new_full_path);
+        wasm__free(&mod->rt->allocator, target_path);
         wasm__free(&mod->rt->allocator, old_target_probe);
         wasm__free(&mod->rt->allocator, old_wide_path);
         wasm__free(&mod->rt->allocator, new_wide_path);

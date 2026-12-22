@@ -30,7 +30,6 @@ static uint32_t wasm_test_wasi_path_open(wasm_module_t* m, uint32_t dir_fd, cons
     return (uint32_t)result.of.i32;
 }
 
-#if WASM__PLATFORM_POSIX
 static uint32_t wasm_test_wasi_symlink(wasm_module_t* m, uint32_t dir_fd, const char* target, const char* link) {
     wasm_value_t args[5];
     wasm_value_t result = wasm_i32(-1);
@@ -46,6 +45,244 @@ static uint32_t wasm_test_wasi_symlink(wasm_module_t* m, uint32_t dir_fd, const 
     args[4] = wasm_i32((int32_t)link_len);
     if (wasm__wasi_path_symlink(m, args, 5, &result, 1, NULL) != WASM_OK) return UINT32_MAX;
     return (uint32_t)result.of.i32;
+}
+
+static wasm_module_t* wasm_test_load_memory_module(test_ctx* t, wasm_runtime_t* rt) {
+    wasm_builder_t mod = { 0 };
+    wasm_builder_t sec = { 0 };
+    wasm_module_t* m;
+
+    emit_header(&mod);
+    emit_leb128_u32(&sec, 1);
+    emit_memory_type(&sec, 0, 0, 1u, 0u);
+    emit_section(&mod, 5, sec.buf, sec.len);
+    sec.len = 0;
+    emit_leb128_u32(&sec, 1);
+    emit_export_kind(&sec, "memory", 0x02, 0);
+    emit_section(&mod, 7, sec.buf, sec.len);
+    WASM_CHECK_OK(t, wasm_bind_wasi_stubs(rt));
+    m = wasm_load(rt, mod.buf, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", rt->error_msg);
+    if (m) WASM_CHECK_OK(t, wasm__wasi_state_ensure(rt));
+    return m;
+}
+
+#if WASM__PLATFORM_WINDOWS
+#define WASM_TEST_MKDIR(path) _mkdir(path)
+#else
+#define WASM_TEST_MKDIR(path) mkdir(path, 0700)
+#endif
+
+/* A directory "box" preopened as fd 3 inside "outer", which also holds "secret.txt". */
+typedef struct wasm_test_wasi_jail_t {
+    char outer[512];
+    char box[540];
+} wasm_test_wasi_jail_t;
+
+static void wasm_test_wasi_jail_make(test_ctx* t, wasm_runtime_t* rt, wasm_test_wasi_jail_t* jail, const char* name) {
+    char path[600];
+    FILE* f;
+#if WASM__PLATFORM_WINDOWS
+    char temp[MAX_PATH + 1];
+    DWORD len = GetTempPathA((DWORD)sizeof(temp), temp);
+
+    CHECK_MSG(t, len > 0u && len < sizeof(temp), "%s", "GetTempPath failed");
+    snprintf(jail->outer, sizeof(jail->outer), "%swasm_test_jail_%s_%lu", temp, name, (unsigned long)GetCurrentProcessId());
+#else
+    snprintf(jail->outer, sizeof(jail->outer), "/tmp/wasm_test_jail_%s_%ld", name, (long)getpid());
+#endif
+    snprintf(jail->box, sizeof(jail->box), "%s/box", jail->outer);
+    CHECK_MSG(t, WASM_TEST_MKDIR(jail->outer) == 0, "mkdir %s failed", jail->outer);
+    CHECK_MSG(t, WASM_TEST_MKDIR(jail->box) == 0, "mkdir %s failed", jail->box);
+    snprintf(path, sizeof(path), "%s/secret.txt", jail->outer);
+    f = fopen(path, "w");
+    CHECK_MSG(t, f != NULL, "fopen %s failed", path);
+    if (f) fclose(f);
+    WASM_CHECK_OK(t, wasm__wasi_state_preopen_dir(rt, jail->box, "/"));
+}
+
+static void wasm_test_wasi_jail_remove(test_ctx* t, const wasm_test_wasi_jail_t* jail) {
+    char command[600];
+
+#if WASM__PLATFORM_WINDOWS
+    snprintf(command, sizeof(command), "rmdir /s /q \"%s\"", jail->outer);
+#else
+    snprintf(command, sizeof(command), "rm -rf '%s'", jail->outer);
+#endif
+    CHECK_MSG(t, system(command) == 0, "%s", command);
+}
+
+/* Whether the host can open the file `name` of the directory `base`. */
+static int wasm_test_host_opens(const char* base, const char* name) {
+    char path[640];
+    FILE* f;
+
+    snprintf(path, sizeof(path), "%s/%s", base, name);
+    f = fopen(path, "r");
+    if (f) fclose(f);
+    return f != NULL;
+}
+
+/* Calls a WASI function that takes a directory descriptor and a path. */
+static uint32_t wasm_test_wasi_path_op(wasm_module_t* m, wasm_host_func_t fn, uint32_t dir_fd, const char* path) {
+    wasm_value_t args[3];
+    wasm_value_t result = wasm_i32(-1);
+    size_t len = strlen(path);
+
+    if (wasm_memory_write(m, 0, 256, path, len) != WASM_OK) return UINT32_MAX;
+    args[0] = wasm_i32((int32_t)dir_fd);
+    args[1] = wasm_i32(256);
+    args[2] = wasm_i32((int32_t)len);
+    if (fn(m, args, 3, &result, 1, NULL) != WASM_OK) return UINT32_MAX;
+    return (uint32_t)result.of.i32;
+}
+
+static uint32_t wasm_test_wasi_path_stat(wasm_module_t* m, uint32_t dir_fd, const char* path) {
+    wasm_value_t args[5];
+    wasm_value_t result = wasm_i32(-1);
+    size_t len = strlen(path);
+
+    if (wasm_memory_write(m, 0, 256, path, len) != WASM_OK) return UINT32_MAX;
+    args[0] = wasm_i32((int32_t)dir_fd);
+    args[1] = wasm_i32(1);
+    args[2] = wasm_i32(256);
+    args[3] = wasm_i32((int32_t)len);
+    args[4] = wasm_i32(1024);
+    if (wasm__wasi_path_filestat_get(m, args, 5, &result, 1, NULL) != WASM_OK) return UINT32_MAX;
+    return (uint32_t)result.of.i32;
+}
+
+static uint32_t wasm_test_wasi_rename(wasm_module_t* m, uint32_t dir_fd, const char* old_path, const char* new_path) {
+    wasm_value_t args[6];
+    wasm_value_t result = wasm_i32(-1);
+    size_t old_len = strlen(old_path);
+    size_t new_len = strlen(new_path);
+
+    if (wasm_memory_write(m, 0, 256, old_path, old_len) != WASM_OK) return UINT32_MAX;
+    if (wasm_memory_write(m, 0, 512, new_path, new_len) != WASM_OK) return UINT32_MAX;
+    args[0] = wasm_i32((int32_t)dir_fd);
+    args[1] = wasm_i32(256);
+    args[2] = wasm_i32((int32_t)old_len);
+    args[3] = wasm_i32((int32_t)dir_fd);
+    args[4] = wasm_i32(512);
+    args[5] = wasm_i32((int32_t)new_len);
+    if (wasm__wasi_path_rename(m, args, 6, &result, 1, NULL) != WASM_OK) return UINT32_MAX;
+    return (uint32_t)result.of.i32;
+}
+
+/* Checks that no operation through `link`, which leads to the jail's outer directory, gets there. */
+static void wasm_test_wasi_check_jailed(test_ctx* t, wasm_module_t* m, const wasm_test_wasi_jail_t* jail,
+                                        const char* link) {
+    const int32_t denied = (int32_t)WASM__WASI_ERRNO_NOTCAPABLE;
+    char secret[64];
+    char made[64];
+
+    snprintf(secret, sizeof(secret), "%s/secret.txt", link);
+    snprintf(made, sizeof(made), "%s/made", link);
+    CHECK_MSG(t, wasm_test_host_opens(jail->box, secret), "%s does not lead out for the host", secret);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, secret, 0u, NULL), denied);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, made, 0x1u, NULL), denied);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, link, 0x2u, NULL), denied);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_stat(m, 3u, secret), denied);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_op(m, wasm__wasi_path_create_directory, 3u, made), denied);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_op(m, wasm__wasi_path_unlink_file, 3u, secret), denied);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, secret, "stolen"), denied);
+    CHECK_MSG(t, wasm_test_host_opens(jail->outer, "secret.txt"), "%s", "the outer file is gone");
+    CHECK_MSG(t, !wasm_test_host_opens(jail->outer, "made"), "%s", "a file was made outside");
+}
+
+/* Whether result is the failure of a Windows user without the right to make symbolic links; CI has it. */
+static int wasm_test_cannot_symlink(test_ctx* t, uint32_t result) {
+#if WASM__PLATFORM_WINDOWS
+    if (result == WASM__WASI_ERRNO_PERM) {
+        CHECK_MSG(t, getenv("CI") == NULL, "%s", "cannot make symbolic links");
+        return 1;
+    }
+#endif
+    WASM_CHECK_I32(t, (int32_t)result, (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    return result != WASM__WASI_ERRNO_SUCCESS;
+}
+
+TEST(test_wasi_links_a_guest_makes_and_moves_stay_beneath_the_preopen) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm_test_wasi_jail_t jail;
+    uint32_t result;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    wasm_test_wasi_jail_make(t, &rt, &jail, "moved");
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_op(m, wasm__wasi_path_create_directory, 3u, "d"),
+                   (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, "top.txt", 0x1u, NULL), (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    if (!wasm_test_cannot_symlink(t, wasm_test_wasi_symlink(m, 3u, "..", "d/l"))) {
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, "d/l/top.txt", 0u, NULL),
+                       (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        result = wasm_test_wasi_path_open(m, 3u, "d/l/../secret.txt", 0u, NULL);
+        CHECK_MSG(t, result != WASM__WASI_ERRNO_SUCCESS, "%s", "opened a file through a link and ..");
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "d/l", "l"), (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        wasm_test_wasi_check_jailed(t, m, &jail, "l");
+
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_symlink(m, 3u, "../missing", "d/dangle"),
+                       (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "d/dangle", "dangle"), (int32_t)WASM__WASI_ERRNO_SUCCESS);
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, "dangle", 0x1u, NULL),
+                       (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
+        CHECK_MSG(t, !wasm_test_host_opens(jail.outer, "missing"), "%s", "a file was made through a dangling link");
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+    wasm_test_wasi_jail_remove(t, &jail);
+}
+
+#if WASM__PLATFORM_WINDOWS
+static void wasm_test_make_junction(test_ctx* t, const wasm_test_wasi_jail_t* jail, const char* name) {
+    char command[1400];
+
+    snprintf(command, sizeof(command), "cd /d \"%s\" && mklink /J \"%s\" \"%s\" >nul", jail->box, name, jail->outer);
+    CHECK_MSG(t, system(command) == 0, "%s", command);
+}
+
+TEST(test_wasi_junctions_do_not_lead_out_of_the_preopen) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm_test_wasi_jail_t jail;
+    wasm_value_t args[5];
+    wasm_value_t result = wasm_i32(-1);
+    uint32_t dir_fd = 0u;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    wasm_test_wasi_jail_make(t, &rt, &jail, "junction");
+    wasm_test_make_junction(t, &jail, "j");
+    wasm_test_wasi_check_jailed(t, m, &jail, "j");
+
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_op(m, wasm__wasi_path_create_directory, 3u, "d"),
+                   (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, "d", 0x2u, &dir_fd), (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "d", "old"), (int32_t)WASM__WASI_ERRNO_SUCCESS);
+    wasm_test_make_junction(t, &jail, "d");
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, dir_fd, "secret.txt", 0u, NULL),
+                   (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
+    args[0] = wasm_i32((int32_t)dir_fd);
+    args[1] = wasm_i32(1024);
+    args[2] = wasm_i32(512);
+    args[3] = wasm_i64(0);
+    args[4] = wasm_i32(128);
+    WASM_CHECK_OK(t, wasm__wasi_fd_readdir(m, args, 5, &result, 1, NULL));
+    WASM_CHECK_I32(t, result.of.i32, (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
+
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+    wasm_test_wasi_jail_remove(t, &jail);
 }
 #endif
 
@@ -68,26 +305,6 @@ static uint32_t wasm_test_wasi_link(wasm_module_t* m, uint32_t dir_fd, uint32_t 
     args[6] = wasm_i32((int32_t)new_len);
     if (wasm__wasi_path_link(m, args, 7, &result, 1, NULL) != WASM_OK) return UINT32_MAX;
     return (uint32_t)result.of.i32;
-}
-
-static wasm_module_t* wasm_test_load_memory_module(test_ctx* t, wasm_runtime_t* rt) {
-    wasm_builder_t mod = { 0 };
-    wasm_builder_t sec = { 0 };
-    wasm_module_t* m;
-
-    emit_header(&mod);
-    emit_leb128_u32(&sec, 1);
-    emit_memory_type(&sec, 0, 0, 1u, 0u);
-    emit_section(&mod, 5, sec.buf, sec.len);
-    sec.len = 0;
-    emit_leb128_u32(&sec, 1);
-    emit_export_kind(&sec, "memory", 0x02, 0);
-    emit_section(&mod, 7, sec.buf, sec.len);
-    WASM_CHECK_OK(t, wasm_bind_wasi_stubs(rt));
-    m = wasm_load(rt, mod.buf, mod.len);
-    CHECK_MSG(t, m != NULL, "%s", rt->error_msg);
-    if (m) WASM_CHECK_OK(t, wasm__wasi_state_ensure(rt));
-    return m;
 }
 
 /* Makes the directory root and preopens it; returns its WASI fd or UINT32_MAX. */
@@ -510,6 +727,11 @@ TEST(test_wasi_paths_stay_beneath_preopens) {
 #if WASM_ENABLE_PLATFORM
 static const test_case platform_wasi_path_cases[] = {
     { "WASI: path operations need a preopen and stay beneath it", test_wasi_paths_stay_beneath_preopens },
+    { "WASI: links a guest makes and moves stay beneath the preopen",
+      test_wasi_links_a_guest_makes_and_moves_stay_beneath_the_preopen },
+#if WASM__PLATFORM_WINDOWS
+    { "WASI: junctions do not lead out of the preopen", test_wasi_junctions_do_not_lead_out_of_the_preopen },
+#endif
 #if WASM__PLATFORM_POSIX
     { "WASI: an opened file gets no rights its directory lacks", test_wasi_opened_files_get_no_rights_their_directory_lacks },
     { "WASI: path_link follows a symlink only with symlink_follow", test_wasi_path_link_follows_symlinks_only_when_asked },
