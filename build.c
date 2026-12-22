@@ -819,6 +819,44 @@ static void spectests(target_t* runner, target_t* modular_runner) {
     }
 }
 
+#ifndef _WIN32
+/* Registers the WASI preview 1 tests of the wasi-testsuite submodule. */
+static void wasi_testsuite(target_t* header, target_t* runtime) {
+    static const char* const languages[] = { "assemblyscript", "c", "rust" };
+
+    if (!cbuild_dir_exists("test/wasi-testsuite/tests")) {
+        if (opt.announce) printf("test/wasi-testsuite is not checked out; skipping the WASI testsuite.\n");
+        return;
+    }
+    target_t* runner = native_executable("wasi_testsuite_runner", "test/wasi_testsuite_runner.c", header);
+    target_t* modular_runner =
+        native_executable("wasi_testsuite_modular_runner", "test/wasi_testsuite_runner.c", header);
+    cbuild_add_define(ctx, modular_runner, "WASM_TEST_MODULAR=1");
+    cbuild_add_link_target(ctx, modular_runner, runtime);
+
+    for (int l = 0; l < COUNT(languages); ++l) {
+        char** wasms = NULL;
+        int wasm_count = 0;
+        cbuild_expand_wildcard(fmt("test/wasi-testsuite/tests/%s/testsuite/wasm32-wasip1/*.wasm", languages[l]),
+                               &wasms, &wasm_count);
+        for (int i = 0; i < wasm_count; ++i) {
+            const char* base = strrchr(wasms[i], '/') + 1;
+            char* stem = fmt("%.*s", (int)(strlen(base) - strlen(".wasm")), base);
+            char* name = fmt("wasi.%s.%s", languages[l], stem);
+            char* modular_name = fmt("wasi.modular.%s.%s", languages[l], stem);
+            const char* args[] = { wasms[i], out_path(name) };
+            const char* modular_args[] = { wasms[i], out_path(modular_name) };
+            add_test(name, runner, args, 2, "wasi", NULL);
+            add_test(modular_name, modular_runner, modular_args, 2, "wasi", "modular");
+            free(stem);
+            free(name);
+            free(modular_name);
+        }
+        free(wasms);
+    }
+}
+#endif
+
 static char* find_emcc(void) {
     static const char* const names[] = { "emcc" };
     const char* emsdk = getenv("EMSDK");
@@ -1125,6 +1163,9 @@ int main(int argc, char** argv) {
 
     spectests(spectest_runner, spectest_modular_runner);
     fuzz_corpus_replay(header);
+#ifndef _WIN32
+    if (opt.platform) wasi_testsuite(header, runtime);
+#endif
 
     session_math_example(wasm2api, header);
     char* emcc = find_emcc();

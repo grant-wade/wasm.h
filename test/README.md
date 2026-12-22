@@ -9,6 +9,8 @@ See the [build guide](../docs/BUILDING.md) for setup and test commands.
 | `spec/` | Official WebAssembly testsuite submodule. |
 | `proposals/` | Proposal suites vendored from their repositories; each `SOURCE` names the repository and commit. |
 | `wast/` | This runtime's own `.wast` suites, one directory per entry of `wast_suites` in `build.c`. |
+| `wasi-testsuite/` | Official WASI testsuite submodule, at its `prod/testsuite-base` branch of precompiled tests. |
+| `wasi_testsuite_runner.c` | Runs one WASI testsuite module against its JSON specification. |
 | `spectest_runner.c` | Replays `wasm-tools json-from-wast` commands. |
 | `spectest_support.wat`, `spectest_support_extra.wat` | Shared specification-test imports. |
 | `fixtures/*.c`, `fixture_runner.c` | Emscripten fixtures and native runner. |
@@ -19,6 +21,10 @@ See the [build guide](../docs/BUILDING.md) for setup and test commands.
 The build requires `wasm-tools` on `PATH` with both `json-from-wast` and `parse`. Each top-level `.wast` file registers `spectest.<name>` and `spectest.modular.<name>` tests (label `spectest`). `./cbuild --test` converts the files it needs before running them, and reconverts only when a `.wast` changes.
 
 Failed `.wast` conversions are recorded as skipped tests; runtime failures fail `./cbuild --test`.
+
+## WASI testsuite
+
+Each preview 1 module of `wasi-testsuite/` registers `wasi.<language>.<test>` and `wasi.modular.<language>.<test>` tests (label `wasi`). A test runs on a copy of its root directory under `build/<config>/`, which stays there when the test fails.
 
 ## Adding an Emscripten fixture
 

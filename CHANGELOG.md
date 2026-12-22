@@ -30,6 +30,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 ### Added
 
 - WASI `fd_filestat_set_times` and `path_filestat_set_times`.
+- `./cbuild --test` runs the preview 1 tests of the WASI testsuite.
 - `./cbuild --stack-stress` builds with stacks that move on every push that could grow them.
 
 ### Fixed

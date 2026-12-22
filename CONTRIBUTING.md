@@ -4,7 +4,7 @@ Contributions are welcome. By submitting a contribution, you agree that it may b
 
 ## Development
 
-1. Initialize submodules: `git submodule update --init --recursive`.
+1. Initialize submodules: `git submodule update --init --recursive --depth 1`.
 2. Bootstrap the build program: `cc -o cbuild build.c`.
 3. Run the strict suite: `./cbuild --test`.
 4. For runtime changes, also run `./cbuild --release --test` and the sanitizer configuration in [docs/BUILDING.md](docs/BUILDING.md).

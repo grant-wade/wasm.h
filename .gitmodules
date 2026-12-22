@@ -1,3 +1,8 @@
 [submodule "test/spec"]
 	path = test/spec
 	url = https://github.com/WebAssembly/testsuite.git
+[submodule "test/wasi-testsuite"]
+	path = test/wasi-testsuite
+	url = https://github.com/WebAssembly/wasi-testsuite.git
+	branch = prod/testsuite-base
+	shallow = true

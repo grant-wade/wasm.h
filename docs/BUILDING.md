@@ -5,7 +5,7 @@ The build is [`build.c`](../build.c), a C program written against the vendored [
 ## Build and test
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init --recursive --depth 1
 cc -o cbuild build.c        # once; Windows: cl /nologo /Fe:cbuild.exe build.c
 ./cbuild                    # runtime, CLI, wrapper generator, and test programs
 ./cbuild --test             # build what the tests need, then run them
@@ -16,12 +16,13 @@ Compile the build program once; it rebuilds itself when `build.c` or `cbuild.h` 
 `--test` runs the native tests and every available specification test against both the single header and the modular library, in parallel, and exits non-zero if any fail. The output of a failed test is printed, and every test's output is kept in `build/<config>/tests/<name>.log`. Optional tools are detected each run:
 
 - `wasm-tools` with `json-from-wast` and `parse`: specification tests.
+- The `test/wasi-testsuite` submodule: WASI preview 1 tests, on hosts other than Windows and without `--no-platform`.
 - `emcc` (on `PATH`, or under `EMSDK` or `EMSCRIPTEN`): Emscripten fixtures and `--regenerate-examples`.
 - `zig` 0.17 on `PATH`: the `zig` test, which runs `zig build test` with matching `--release`, `--no-platform`, and `--no-werror` settings. See the [Zig guide](ZIG.md).
 
-Each `test/unit/<path>_test.c` runs as `wasm_test.<suite>` and `wasm_modular_test.<suite>`, where `<suite>` is `<path>` with `/` replaced by `.`; `build/<config>/wasm_test <suite>...` runs suites directly. Suites under `test/spec/proposals/` and `test/proposals/` run as `spectest.proposal.<proposal>.<file>` and also carry the `proposal` label. A proposal directory in both fails the build. Proposals listed in `implemented_proposals` in `build.c` run by default; the rest are reported as skipped unless `--spec-proposals` is given. Suites under `test/wast/<suite>/` run as `spectest.wast.<suite>.<file>` with the features `wast_suites` in `build.c` gives them. Suites under `test/spec/legacy/` and `test/spec/custom/` run as `spectest.legacy.<file>` and `spectest.custom.<file>`.
+Each `test/unit/<path>_test.c` runs as `wasm_test.<suite>` and `wasm_modular_test.<suite>`, where `<suite>` is `<path>` with `/` replaced by `.`; `build/<config>/wasm_test <suite>...` runs suites directly. Suites under `test/spec/proposals/` and `test/proposals/` run as `spectest.proposal.<proposal>.<file>` and also carry the `proposal` label. A proposal directory in both fails the build. Proposals listed in `implemented_proposals` in `build.c` run by default; the rest are reported as skipped unless `--spec-proposals` is given. Suites under `test/wast/<suite>/` run as `spectest.wast.<suite>.<file>` with the features `wast_suites` in `build.c` gives them. Suites under `test/spec/legacy/` and `test/spec/custom/` run as `spectest.legacy.<file>` and `spectest.custom.<file>`. The precompiled modules under `test/wasi-testsuite/tests/<language>/testsuite/wasm32-wasip1/` run as `wasi.<language>.<test>` and `wasi.modular.<language>.<test>`.
 
-Pick tests with `--test-label` (`unit`, `modular`, `spectest`, `proposal`, `emcc`, `zig`), `--test-filter`, and `--test-exclude`, which take wildcards on test names. `--list-tests` shows what is selected. `-j` sets compile and test parallelism; `--test-timeout=SECONDS` limits each test.
+Pick tests with `--test-label` (`unit`, `modular`, `spectest`, `proposal`, `wasi`, `emcc`, `zig`), `--test-filter`, and `--test-exclude`, which take wildcards on test names. `--list-tests` shows what is selected. `-j` sets compile and test parallelism; `--test-timeout=SECONDS` limits each test.
 
 ```sh
 ./cbuild --test --test-label=unit

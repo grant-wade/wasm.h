@@ -28,6 +28,7 @@ This repo is a C99 WebAssembly runtime developed in `src/` and distributed as th
 - `test/fixture_runner.c`: runner for emcc-generated Wasm fixtures.
 - `test/spectest_runner.c`: spec JSON harness and diagnostic normalization layer.
 - `test/spec/`: WebAssembly testsuite submodule content.
+- `test/wasi-testsuite/`: WASI testsuite submodule (precompiled tests); `test/wasi_testsuite_runner.c` runs its preview 1 modules, except on Windows.
 - `test/proposals/`: proposal suites vendored from their repositories (each with a `SOURCE` file), registered like `test/spec/proposals/`.
 - `test/wast/<suite>/`: this runtime's own `.wast` suites, registered from `wast_suites` in `build.c` with the features each runs with.
 - `docs/`: release-facing embedding and build documentation for the current runtime.
@@ -40,7 +41,7 @@ This repo is a C99 WebAssembly runtime developed in `src/` and distributed as th
 - Check generation without modifying files: `cc -o amalgamate tools/amalgamate.c && ./amalgamate --check`.
 - Modular library: `wasm_runtime`; `--test` exercises both modular and single-header builds.
 - Focused native targets (`./cbuild -t <name>`): `wasm_test`, `wasm`, `wasm2api`, `session_math_demo`, and `wasm_load_fuzzer` with `--fuzzer`.
-- Test selection: `--test-label=unit|modular|spectest|proposal|emcc`, `--test-filter=GLOB`, `--test-exclude=GLOB`, `--list-tests`. Unit suites run as `wasm_test.<suite>` and `wasm_modular_test.<suite>`, with `<suite>` the `test/unit/` path of a `*_test.c` file without `_test.c` and with `/` as `.` (e.g. `exec.cont`). Logs land in `build/<config>/tests/`.
+- Test selection: `--test-label=unit|modular|spectest|proposal|wasi|emcc`, `--test-filter=GLOB`, `--test-exclude=GLOB`, `--list-tests`. Unit suites run as `wasm_test.<suite>` and `wasm_modular_test.<suite>`, with `<suite>` the `test/unit/` path of a `*_test.c` file without `_test.c` and with `/` as `.` (e.g. `exec.cont`). Logs land in `build/<config>/tests/`.
 - Proposal suites (`test/spec/proposals/`, `test/proposals/`) skip unless listed in `implemented_proposals` in `build.c`; `--spec-proposals` runs them all.
 - Spectests exist only when `wasm-tools` on `PATH` provides both `json-from-wast` and `parse`; Emscripten fixtures only when `emcc` is found; the `zig` test only when `zig` 0.17 is found.
 - Zig package: `zig build test` (wrapper and modular C tests), `zig build cross` (compile for the targets in `cross_targets`). Public API changes in `src/wasm.h` usually need matching changes in `zig/wasm.zig`.
