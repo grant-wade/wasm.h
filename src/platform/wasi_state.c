@@ -7,7 +7,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#if defined(_WIN32)
+#if WASM_ENABLE_PLATFORM && defined(_WIN32)
 #include <winioctl.h>
 #endif
 

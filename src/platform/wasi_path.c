@@ -378,8 +378,9 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_open(wasm_module_t* mod,
 #endif
         host_fd = openat(entry->host_fd, path, host_flags, 0666);
 
+        /* FreeBSD reports a symlink opened with O_NOFOLLOW as EMLINK. */
         if (host_fd < 0)
-            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
+            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno == EMLINK ? ELOOP : errno));
         else {
             struct stat st;
             uint32_t new_fd = 0u;
