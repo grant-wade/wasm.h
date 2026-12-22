@@ -30074,6 +30074,15 @@ WASM_PRIVATE void wasm__wasi_state_destroy(wasm_runtime_t* rt) {
     rt->wasi_state = NULL;
 }
 
+#if defined(_WIN32)
+/* Whether host_fd is a console; _isatty also holds for the NUL device. */
+static int wasm__wasi_windows_is_console(int host_fd) {
+    DWORD mode;
+
+    return host_fd >= 0 && _isatty(host_fd) && GetConsoleMode((HANDLE)_get_osfhandle(host_fd), &mode) != 0;
+}
+#endif
+
 WASM_PRIVATE void wasm__wasi_fd_entry_init_stdio(wasm__wasi_fd_entry_t* entry, int host_fd) {
     wasm__wasi_host_stat_t st;
     uint8_t filetype = WASM__WASI_FILETYPE_UNKNOWN;
@@ -30087,7 +30096,7 @@ WASM_PRIVATE void wasm__wasi_fd_entry_init_stdio(wasm__wasi_fd_entry_t* entry, i
     entry->owns_host_fd = 0;
     if (host_fd >= 0 && wasm__wasi_host_fstat(host_fd, &st)) filetype = wasm__wasi_filetype_from_mode((int)st.st_mode);
 #if defined(_WIN32)
-    if (host_fd >= 0 && _isatty(host_fd))
+    if (wasm__wasi_windows_is_console(host_fd))
         filetype = WASM__WASI_FILETYPE_CHARACTER_DEVICE;
     else
         seekable = filetype == WASM__WASI_FILETYPE_CHARACTER_DEVICE || (host_fd >= 0 && _lseeki64(host_fd, 0, SEEK_CUR) >= 0);
@@ -33723,7 +33732,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_link(wasm_module_t* mod,
     uint64_t mem_size;
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* old_entry;
-    wasm__wasi_fd_entry_t* new_entry;
+    wasm__wasi_fd_entry_t* new_entry = NULL;
     uint32_t fd_errno;
     char* old_path = NULL;
     char* new_path = NULL;
@@ -34087,7 +34096,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_rename(wasm_module_t* mod,
     uint64_t mem_size;
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* old_entry;
-    wasm__wasi_fd_entry_t* new_entry;
+    wasm__wasi_fd_entry_t* new_entry = NULL;
     uint32_t fd_errno;
     char* old_path = NULL;
     char* new_path = NULL;

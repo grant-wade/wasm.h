@@ -344,7 +344,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_link(wasm_module_t* mod,
     uint64_t mem_size;
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* old_entry;
-    wasm__wasi_fd_entry_t* new_entry;
+    wasm__wasi_fd_entry_t* new_entry = NULL;
     uint32_t fd_errno;
     char* old_path = NULL;
     char* new_path = NULL;
@@ -708,7 +708,7 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_rename(wasm_module_t* mod,
     uint64_t mem_size;
     wasm_runtime_t* rt;
     wasm__wasi_fd_entry_t* old_entry;
-    wasm__wasi_fd_entry_t* new_entry;
+    wasm__wasi_fd_entry_t* new_entry = NULL;
     uint32_t fd_errno;
     char* old_path = NULL;
     char* new_path = NULL;

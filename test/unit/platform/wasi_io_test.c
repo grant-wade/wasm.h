@@ -33,6 +33,16 @@ typedef struct wasm_test_stream_capture {
     int stream_fd;
 } wasm_test_stream_capture;
 
+static int wasm_test_is_terminal(int fd) {
+#if defined(_WIN32)
+    DWORD mode;
+
+    return GetConsoleMode((HANDLE)_get_osfhandle(fd), &mode) != 0;
+#else
+    return isatty(fd);
+#endif
+}
+
 static int wasm_test_begin_stream_capture(wasm_test_stream_capture* capture, FILE* stream) {
     int temp_fd;
 
@@ -378,6 +388,7 @@ TEST(test_public_wasi_stub_helpers) {
 
     fflush(stdout);
     host_offset = WASM_TEST_LSEEK(WASM_TEST_FILENO(stdout), 0, SEEK_CUR);
+    if (wasm_test_is_terminal(WASM_TEST_FILENO(stdout))) host_offset = -1;
     err = wasm_call(m, "seek", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
     if (err == WASM_OK) {
