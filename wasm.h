@@ -1001,6 +1001,8 @@ typedef struct wasm__exception_state_t {
 #include <string.h>
 #pragma intrinsic(memcpy, memset)
 #define WASM__ALIGNOF(type) __alignof(type)
+#elif defined(__GNUC__) || defined(__clang__)
+#define WASM__ALIGNOF(type) (__extension__ offsetof(struct { char c; type value; }, value))
 #else
 #define WASM__ALIGNOF(type) offsetof(struct { char c; type value; }, value)
 #endif
