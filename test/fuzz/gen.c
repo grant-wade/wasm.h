@@ -991,6 +991,7 @@ static void instruction(gen_t* g, uint32_t t, int depth) {
             else
                 operand(g, found->params[i], depth);
         }
+        if (chance(g, 50)) interrupt(g, depth);
     }
     op(g, code);
     if (found->lanes) put(&g->code, pick(g, found->lanes));
