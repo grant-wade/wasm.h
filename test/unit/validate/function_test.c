@@ -432,6 +432,54 @@ TEST(test_validation_rejects_a_body_ending_before_its_blocktype) {
     }
 }
 
+TEST(test_validation_gives_blocks_their_declared_parameter_types) {
+    static const uint8_t header[] = { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0c, 0x03, 0x60, 0x00, 0x00, 0x60,
+                                      0x01, 0x7f, 0x00, 0x60, 0x01, 0x6e, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0a };
+    static const uint8_t opcodes[] = { 0x02, 0x03, 0x04, 0x06, 0x1F };
+    size_t i;
+    int narrows;
+
+    for (i = 0; i < COUNTOF(opcodes); i++) {
+        for (narrows = 0; narrows < 2; narrows++) {
+            static const uint8_t unreachable_or_i31[2][5] = { { 0x00, 0x01, 0x01, 0x01, 0x01 }, { 0x41, 0x00, 0xfb, 0x1c, 0x01 } };
+            static const uint8_t drop_or_i31_get[2][3] = { { 0x01, 0x01, 0x1a }, { 0xfb, 0x1d, 0x1a } };
+            uint8_t body[32];
+            uint8_t bytes[64];
+            uint8_t len = 0;
+            wasm_runtime_t* rt = wasm_runtime_new(wasm_libc_allocator(), NULL);
+            wasm_module_t* m;
+
+            body[len++] = 0;
+            memcpy(body + len, unreachable_or_i31[narrows], sizeof(unreachable_or_i31[0]));
+            len += (uint8_t)sizeof(unreachable_or_i31[0]);
+            if (opcodes[i] == 0x04) {
+                body[len++] = 0x41;
+                body[len++] = 0x00;
+            }
+            body[len++] = opcodes[i];
+            body[len++] = (uint8_t)(1 + narrows);
+            if (opcodes[i] == 0x1F) body[len++] = 0;
+            memcpy(body + len, drop_or_i31_get[narrows], sizeof(drop_or_i31_get[0]));
+            len += (uint8_t)sizeof(drop_or_i31_get[0]);
+            if (opcodes[i] == 0x04) {
+                body[len++] = 0x05;
+                body[len++] = 0x1A;
+            }
+            body[len++] = 0x0B;
+            body[len++] = 0x0B;
+            memcpy(bytes, header, sizeof(header));
+            bytes[sizeof(header)] = (uint8_t)(len + 2u);
+            bytes[sizeof(header) + 1u] = 1;
+            bytes[sizeof(header) + 2u] = len;
+            memcpy(bytes + sizeof(header) + 3u, body, len);
+            m = wasm_load(rt, bytes, sizeof(header) + 3u + len);
+            CHECK_MSG(t, (m == NULL) == narrows, "opcode %02x: %s", opcodes[i], wasm_runtime_error_message(rt));
+            wasm_module_free(m);
+            wasm_runtime_free(rt);
+        }
+    }
+}
+
 TEST(test_validation_of_huge_immediate_counts_stays_bounded) {
     static const uint8_t array_new_fixed_bytes[] = {
         0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x07, 0x02, 0x5e, 0x7f, 0x00, 0x60,
@@ -644,6 +692,7 @@ static const test_case validate_function_cases[] = {
     { "validation: stack type errors are rejected at load", test_validation_rejects_stack_type_errors },
     { "validation: memory.init requires a data count section", test_validation_requires_data_count_for_memory_init },
     { "validation: a body that ends before a blocktype is rejected", test_validation_rejects_a_body_ending_before_its_blocktype },
+    { "validation: parameters of a block have their declared types in it", test_validation_gives_blocks_their_declared_parameter_types },
     { "validation: huge array.new_fixed and br_table counts validate in bounded time", test_validation_of_huge_immediate_counts_stays_bounded },
     { "validation: call_indirect requires a funcref table", test_validation_rejects_call_indirect_on_externref_table },
     { "validation: invalid load alignment is rejected at load", test_validation_rejects_invalid_load_alignment },

@@ -24,6 +24,10 @@ All notable changes are documented here. This project follows Semantic Versionin
 - `WASM_VM_DISPATCH` and `./cbuild --vm-dispatch` choose how the interpreter's handlers reach each other.
 - `bench/workloads.c`, C programs to compile to Wasm and benchmark.
 
+### Fixed
+
+- Blocks with parameters failed validation in unreachable code that left the parameters out, and parameters kept the types of the operands passed instead of their own.
+
 ## [2.1.0] - 2026-12-21
 
 ### Security

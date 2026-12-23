@@ -19858,10 +19858,10 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
 
                 err = wasm__read_blocktype(mod, &v.r, &blocktype);
                 if (err != WASM_OK) return wasm__validator_error(&v, at, "%s", mod->rt->error_msg);
-                err = wasm__validator_check_types_typed(&v, at,
-                                                        blocktype.params,
-                                                        blocktype.param_reftypes,
-                                                        blocktype.param_arity);
+                err = wasm__validator_pop_and_push_types(&v, at,
+                                                         blocktype.params,
+                                                         blocktype.param_reftypes,
+                                                         blocktype.param_arity);
                 if (err != WASM_OK) return err;
                 entry_height = wasm__validator_stack_floor_after_checked(&v, blocktype.param_arity);
                 if (v.fp >= v.frame_capacity)
@@ -19899,10 +19899,10 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
                 if (err != WASM_OK) return wasm__validator_error(&v, at, "%s", mod->rt->error_msg);
                 err = wasm__validator_pop_expect(&v, at, WASM_TYPE_I32);
                 if (err != WASM_OK) return err;
-                err = wasm__validator_check_types_typed(&v, at,
-                                                        blocktype.params,
-                                                        blocktype.param_reftypes,
-                                                        blocktype.param_arity);
+                err = wasm__validator_pop_and_push_types(&v, at,
+                                                         blocktype.params,
+                                                         blocktype.param_reftypes,
+                                                         blocktype.param_arity);
                 if (err != WASM_OK) return err;
                 entry_height = wasm__validator_stack_floor_after_checked(&v, blocktype.param_arity);
                 if (v.fp >= v.frame_capacity)
@@ -19962,10 +19962,10 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
                 if (err != WASM_OK) return err;
                 err = wasm__read_blocktype(mod, &v.r, &blocktype);
                 if (err != WASM_OK) return wasm__validator_error(&v, at, "%s", mod->rt->error_msg);
-                err = wasm__validator_check_types_typed(&v, at,
-                                                        blocktype.params,
-                                                        blocktype.param_reftypes,
-                                                        blocktype.param_arity);
+                err = wasm__validator_pop_and_push_types(&v, at,
+                                                         blocktype.params,
+                                                         blocktype.param_reftypes,
+                                                         blocktype.param_arity);
                 if (err != WASM_OK) return err;
                 entry_height = wasm__validator_stack_floor_after_checked(&v, blocktype.param_arity);
                 if (v.fp >= v.frame_capacity)
@@ -20394,10 +20394,10 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
                 if (err != WASM_OK) return err;
                 err = wasm__read_blocktype(mod, &v.r, &blocktype);
                 if (err != WASM_OK) return wasm__validator_error(&v, at, "%s", mod->rt->error_msg);
-                err = wasm__validator_check_types_typed(&v, at,
-                                                        blocktype.params,
-                                                        blocktype.param_reftypes,
-                                                        blocktype.param_arity);
+                err = wasm__validator_pop_and_push_types(&v, at,
+                                                         blocktype.params,
+                                                         blocktype.param_reftypes,
+                                                         blocktype.param_arity);
                 if (err != WASM_OK) return err;
                 entry_height = wasm__validator_stack_floor_after_checked(&v, blocktype.param_arity);
                 if (v.fp >= v.frame_capacity)
