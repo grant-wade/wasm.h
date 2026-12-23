@@ -30,7 +30,7 @@ Validation of a function body is followed by its translation into register code,
 
 ## Translation
 
-- An operand stays pending as a local, constant, offset, or scaled or indexed address until an op needs it, and comparisons join the branches that test them. A load that only such a comparison or a sum uses joins it too, and traps as the instruction it is.
+- An operand stays pending as a local, constant, offset, shift, rotation, or scaled or indexed address until an op needs it, and comparisons join the branches that test them. A load that only such a comparison or a sum uses joins it too, and traps as the instruction it is.
 - A local that is set once, before every read, stands for its value, with no op, if that is a constant, another local, or an address in one, and no read follows a set of the other local. If it is that other local plus a constant that the other local is set to, `step32` or `step64` does both sets there. `wasm__lower_scan_locals` reads the body for this before its translation.
 - Where a loop repeats if a local it just stepped passes a comparison, one `count` op does all of it. A loop that starts by comparing a local and leaving repeats at the op after that branch. If the body reads the counter at once, the loop starts with an `lda` of it, which `count` skips. An interrupt at a `count` stops at the loop's start.
 - Before an instruction that can collect or stop, `wasm__lower_settle_refs` moves every operand to its own slot if any is a reference. The stack maps from validation then name exactly the slots that hold references.

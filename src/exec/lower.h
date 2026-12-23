@@ -17,9 +17,12 @@ enum {
     WASM__E_LOCAL,  /* the local at slot */
     WASM__E_CONST,  /* imm */
     WASM__E_OFFSET, /* slot + imm */
-    WASM__E_SCALED, /* index * scale + imm */
+    WASM__E_SHIFTED, /* slot, also in index, shifted or rotated by scale; imm is a WASM__SHIFT_* */
+    WASM__E_SCALED,  /* index * scale + imm */
     WASM__E_INDEXED /* slot + index * scale + imm */
 };
+
+enum { WASM__SHIFT_LEFT, WASM__SHIFT_RIGHT, WASM__SHIFT_ROTATE };
 
 /* An operand stack entry. */
 typedef struct wasm__operand_t {

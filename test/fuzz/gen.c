@@ -2037,6 +2037,40 @@ static int suspend_value(gen_t* g, uint32_t t, int depth) {
     return 0;
 }
 
+/* Pushes the two shifts of a local that together rotate it, or nearly do, and what combines them. */
+static int rotated_value(gen_t* g, uint32_t t, int depth) {
+    uint32_t width = t == I64 ? 64u : 32u;
+    uint32_t by = 1u + pick(g, width - 1u);
+    uint32_t other = chance(g, 80) ? width - by : pick(g, width + 2u);
+    uint32_t is_right_first = pick(g, 2);
+    int is_mixed = chance(g, 50);
+    uint32_t local;
+
+    if (t > I64) return 0;
+    local = find_local(g, t, 0);
+    if (local == MAX_LOCALS) return 0;
+    if (is_mixed) operand(g, t, depth);
+    local_op(g, 0x20, local);
+    int_const(g, t, by);
+    if (chance(g, 25)) {
+        int_op(g, t, 0x77 + pick(g, 2));
+    } else {
+        int_op(g, t, is_right_first ? 0x76 : 0x74);
+        interrupt(g, depth);
+        local_op(g, 0x20, chance(g, 90) ? local : find_local(g, t, 0));
+        if (is_right_first && other < 31u && chance(g, 30)) {
+            int_const(g, t, (int64_t)(UINT64_C(1) << other));
+            int_op(g, t, 0x6C);
+        } else {
+            int_const(g, t, other);
+            int_op(g, t, chance(g, 5) ? 0x75 : is_right_first ? 0x74 : 0x76);
+        }
+        int_op(g, t, chance(g, 90) ? 0x72 : 0x73);
+    }
+    if (is_mixed) int_op(g, t, chance(g, 80) ? 0x73 : 0x6A);
+    return 1;
+}
+
 /* Ways to compute a value of a type; each returns 0, having done nothing, if it has none for it. */
 static const struct {
     uint32_t weight;
@@ -2045,6 +2079,7 @@ static const struct {
     { 20, number },      { 3, fold },          { 14, sum_value },
     { 8, masked_value }, { 8, resized_value }, { 8, condition_value },
     { 12, reference },   { 12, field_get },    { 4, reference_number },
+    { 5, rotated_value },
     { 12, memory_load }, { 6, tee },           { 4, select_value },
     { 4, if_value },     { 4, block_value },   { 6, call_value },
     { 4, table_get },    { 1, size_value },    { 2, wide_arithmetic },

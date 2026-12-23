@@ -241,6 +241,21 @@ WASM__MUL_ADD(mul_add64_s, uint64_t, WASM__U(WASM__W1))
 WASM__MUL_ADD(mul_add64_a, uint64_t, a)
 #undef WASM__MUL_ADD
 
+/* W0 = W1 ^ W2 rotated left by W3, which is above 0 and below the width. */
+#define WASM__XOR_ROTL(name, T, X)                                                                \
+    WASM__OP(name) {                                                                              \
+        const uint64_t w = pc[1];                                                                 \
+        const T x = (T)WASM__U(WASM__W2);                                                         \
+        const uint32_t by = WASM__W3;                                                             \
+        WASM__U(WASM__W0) = a = (T)((T)(X) ^ ((x << by) | (x >> (sizeof(T) * 8u - by))));         \
+        WASM__NEXT(2);                                                                            \
+    }
+WASM__XOR_ROTL(i32_xor_rotl_ss, uint32_t, WASM__U(WASM__W1))
+WASM__XOR_ROTL(i32_xor_rotl_as, uint32_t, a)
+WASM__XOR_ROTL(i64_xor_rotl_ss, uint64_t, WASM__U(WASM__W1))
+WASM__XOR_ROTL(i64_xor_rotl_as, uint64_t, a)
+#undef WASM__XOR_ROTL
+
 /* W0 = W1, which WI is then added to. */
 WASM__OP(step32) {
     const uint64_t w = pc[1];

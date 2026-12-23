@@ -351,6 +351,15 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
                 t->add = t->last;
             }
             return;
+        case WASM__E_SHIFTED: {
+            static const uint32_t ops[2][3] = { { WASM__OP_i32_shl_si, WASM__OP_i32_shr_u_si, WASM__OP_i32_rotl_si },
+                                                { WASM__OP_i64_shl_si, WASM__OP_i64_shr_u_si, WASM__OP_i64_rotl_si } };
+
+            x = wasm__lower_use(t, e->slot, 0);
+            wasm__lower_op(t, ops[e->is_64 != 0][e->imm] + (t->acc.i == e->slot),
+                           wasm__lower_pack(wasm__lower_dst(t, dst), x, e->scale));
+            break;
+        }
         case WASM__E_SCALED:
             x = wasm__lower_use(t, e->index, 0);
             if (e->imm != 0) {

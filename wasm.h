@@ -24449,7 +24449,7 @@ enum {
     X(fill64_i) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
     X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
     X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64) X(ld_madd32)         \
-    X(ld_madd64)                                                                                          \
+    X(ld_madd64) X(i32_xor_rotl_ss) X(i32_xor_rotl_as) X(i64_xor_rotl_ss) X(i64_xor_rotl_as)              \
     X(gget32_add) X(gget64_add) X(gadd32) X(gadd64) X(gset32_sum) X(gset64_sum) X(gset32_ret0)            \
     X(gset64_ret0) X(gset32_ret) X(gset64_ret) X(enter32) X(enter64)                                      \
     X(b_tst_nz_s) X(b_tst_nz_a) X(b_tst_nz_sl) X(b_tst_nz_al) X(b_tst_z_s)    \
@@ -24554,9 +24554,12 @@ enum {
     WASM__E_LOCAL,  /* the local at slot */
     WASM__E_CONST,  /* imm */
     WASM__E_OFFSET, /* slot + imm */
-    WASM__E_SCALED, /* index * scale + imm */
+    WASM__E_SHIFTED, /* slot, also in index, shifted or rotated by scale; imm is a WASM__SHIFT_* */
+    WASM__E_SCALED,  /* index * scale + imm */
     WASM__E_INDEXED /* slot + index * scale + imm */
 };
+
+enum { WASM__SHIFT_LEFT, WASM__SHIFT_RIGHT, WASM__SHIFT_ROTATE };
 
 /* An operand stack entry. */
 typedef struct wasm__operand_t {
@@ -25888,6 +25891,15 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
                 t->add = t->last;
             }
             return;
+        case WASM__E_SHIFTED: {
+            static const uint32_t ops[2][3] = { { WASM__OP_i32_shl_si, WASM__OP_i32_shr_u_si, WASM__OP_i32_rotl_si },
+                                                { WASM__OP_i64_shl_si, WASM__OP_i64_shr_u_si, WASM__OP_i64_rotl_si } };
+
+            x = wasm__lower_use(t, e->slot, 0);
+            wasm__lower_op(t, ops[e->is_64 != 0][e->imm] + (t->acc.i == e->slot),
+                           wasm__lower_pack(wasm__lower_dst(t, dst), x, e->scale));
+            break;
+        }
         case WASM__E_SCALED:
             x = wasm__lower_use(t, e->index, 0);
             if (e->imm != 0) {
@@ -26206,7 +26218,18 @@ WASM_PRIVATE wasm_error_t wasm__lower_body(wasm__lower_t* t, const wasm_functype
 
 
 /* Positions in ops.h's lists. */
-enum { WASM__BIN_ADD, WASM__BIN_SUB, WASM__BIN_MUL, WASM__BIN_AND = 7, WASM__BIN_OR, WASM__BIN_XOR, WASM__BIN_SHL };
+enum {
+    WASM__BIN_ADD,
+    WASM__BIN_SUB,
+    WASM__BIN_MUL,
+    WASM__BIN_AND = 7,
+    WASM__BIN_OR,
+    WASM__BIN_XOR,
+    WASM__BIN_SHL,
+    WASM__BIN_SHR_U = 12,
+    WASM__BIN_ROTL,
+    WASM__BIN_ROTR
+};
 static const uint8_t wasm__int_cmp_inverse[10] = { 1, 0, 8, 9, 6, 7, 4, 5, 2, 3 };
 static const uint8_t wasm__int_cmp_mirror[10] = { 0, 1, 4, 5, 2, 3, 8, 9, 6, 7 };
 
@@ -26478,11 +26501,80 @@ static int wasm__lower_pending_sum(wasm__lower_t* t, int is_64, wasm__operand_t 
     return 1;
 }
 
+/* Returns how far e shifts its operand left or, if it is not such a shift of width bits, 0. */
+static uint32_t wasm__lower_left_shift(const wasm__operand_t* e, uint32_t width) {
+    uint32_t by;
+
+    if (e->is_64 != (width == 64u)) return 0;
+    if (e->kind == WASM__E_SHIFTED) return e->imm == WASM__SHIFT_LEFT ? e->scale : 0u;
+    if (e->kind != WASM__E_SCALED || e->imm != 0) return 0;
+    for (by = 0; (1u << by) < e->scale; by++) {
+    }
+    return (1u << by) == e->scale ? by : 0u;
+}
+
+/* As wasm__lower_pending_bin, for x | y that is a rotation, or x ^ y of a rotation, for which it emits an op. */
+static int wasm__lower_rotation(wasm__lower_t* t, uint32_t bin, int is_64, wasm__operand_t x, wasm__operand_t y) {
+    uint32_t width = is_64 ? 64u : 32u;
+    uint32_t dst = x.home;
+    uint32_t slot;
+    uint32_t op;
+
+    if (bin == WASM__BIN_OR) {
+        uint32_t by;
+
+        if (x.kind == WASM__E_SHIFTED && x.imm == WASM__SHIFT_RIGHT) {
+            wasm__operand_t swap = x;
+
+            x = y;
+            y = swap;
+        }
+        by = wasm__lower_left_shift(&x, width);
+        if (by == 0 || y.kind != WASM__E_SHIFTED || y.imm != WASM__SHIFT_RIGHT || y.is_64 != is_64 ||
+            y.slot != x.index || by + y.scale != width)
+            return 0;
+        y.imm = WASM__SHIFT_ROTATE;
+        y.scale = (uint16_t)by;
+        wasm__lower_push(t, y);
+        return 1;
+    }
+    if (x.kind == WASM__E_SHIFTED && x.imm == WASM__SHIFT_ROTATE && x.is_64 == is_64) {
+        wasm__operand_t swap = x;
+
+        x = y;
+        y = swap;
+    }
+    if (y.kind != WASM__E_SHIFTED || y.imm != WASM__SHIFT_ROTATE || y.is_64 != is_64) return 0;
+    slot = wasm__lower_slot(t, &x);
+    op = (is_64 ? WASM__OP_i64_xor_rotl_ss : WASM__OP_i32_xor_rotl_ss) + (t->acc.i == slot);
+    slot = wasm__lower_use(t, slot, 0);
+    wasm__lower_op(t, op, wasm__lower_pack4(wasm__lower_dst(t, dst), slot, wasm__lower_use(t, y.slot, 1), y.scale));
+    wasm__lower_def(t, dst, WASM__ACC_INT);
+    wasm__lower_push_temp(t);
+    return 1;
+}
+
+/* As wasm__lower_pending_bin, for a shift or rotation, a WASM__SHIFT_*, by less than the width. */
+static int wasm__lower_pending_shift(wasm__lower_t* t, uint32_t shift, int is_64, wasm__operand_t x, uint32_t by) {
+    if (x.kind > WASM__E_LOCAL || by == 0) return 0;
+    x.kind = WASM__E_SHIFTED;
+    x.index = x.slot;
+    x.imm = shift;
+    x.scale = (uint16_t)by;
+    x.is_64 = (uint8_t)is_64;
+    x.dirty = 0;
+    x.bits = 0;
+    wasm__lower_push(t, x);
+    return 1;
+}
+
 /* Tries to leave x op y, for a width of 64 or 32 bits, as an operand no op computes yet; returns 0, having done nothing,
  * if it cannot. */
 static int wasm__lower_pending_bin(wasm__lower_t* t, uint32_t bin, int is_64, wasm__operand_t x, wasm__operand_t y) {
     uint64_t imm = y.imm;
 
+    if (y.kind != WASM__E_CONST && (bin == WASM__BIN_OR || bin == WASM__BIN_XOR))
+        return wasm__lower_rotation(t, bin, is_64, x, y);
     if (y.kind != WASM__E_CONST) return bin == WASM__BIN_ADD && wasm__lower_pending_sum(t, is_64, x, y);
     if (bin == WASM__BIN_AND && x.bits > 0 && x.kind <= WASM__E_LOCAL && !x.dirty &&
         (~imm & ((UINT64_C(1) << x.bits) - 1u)) == 0 && (x.kind == WASM__E_LOCAL || x.home == wasm__lower_next_home(t))) {
@@ -26495,6 +26587,7 @@ static int wasm__lower_pending_bin(wasm__lower_t* t, uint32_t bin, int is_64, wa
         uint64_t scale = bin == WASM__BIN_MUL ? imm : shift < 16u ? UINT64_C(1) << shift : 0u;
         uint64_t addend = 0;
 
+        if (bin == WASM__BIN_SHL && shift >= 16u) return wasm__lower_pending_shift(t, WASM__SHIFT_LEFT, is_64, x, shift);
         if (scale == 0 || scale > 0xFFFFu) return 0;
         if (x.kind == WASM__E_OFFSET && !wasm__lower_add_imm(is_64, &addend, x.imm * scale)) return 0;
         x.index = x.slot;
@@ -26507,9 +26600,14 @@ static int wasm__lower_pending_bin(wasm__lower_t* t, uint32_t bin, int is_64, wa
         wasm__lower_push(t, x);
         return 1;
     }
+    if (bin >= WASM__BIN_SHR_U && bin <= WASM__BIN_ROTR) {
+        uint32_t by = (uint32_t)(bin == WASM__BIN_ROTR ? 0u - imm : imm) & (is_64 ? 63u : 31u);
+
+        return wasm__lower_pending_shift(t, bin == WASM__BIN_SHR_U ? WASM__SHIFT_RIGHT : WASM__SHIFT_ROTATE, is_64, x, by);
+    }
     if (bin == WASM__BIN_ADD || bin == WASM__BIN_SUB) {
         if (bin == WASM__BIN_SUB) imm = 0u - imm;
-        if (x.kind > WASM__E_CONST && x.is_64 == is_64) {
+        if (x.kind > WASM__E_CONST && x.kind != WASM__E_SHIFTED && x.is_64 == is_64) {
             if (!wasm__lower_add_imm(is_64, &x.imm, imm)) return 0;
             wasm__lower_push(t, x);
             return 1;
@@ -32547,6 +32645,21 @@ WASM__MUL_ADD(mul_add32_a, uint32_t, a)
 WASM__MUL_ADD(mul_add64_s, uint64_t, WASM__U(WASM__W1))
 WASM__MUL_ADD(mul_add64_a, uint64_t, a)
 #undef WASM__MUL_ADD
+
+/* W0 = W1 ^ W2 rotated left by W3, which is above 0 and below the width. */
+#define WASM__XOR_ROTL(name, T, X)                                                                \
+    WASM__OP(name) {                                                                              \
+        const uint64_t w = pc[1];                                                                 \
+        const T x = (T)WASM__U(WASM__W2);                                                         \
+        const uint32_t by = WASM__W3;                                                             \
+        WASM__U(WASM__W0) = a = (T)((T)(X) ^ ((x << by) | (x >> (sizeof(T) * 8u - by))));         \
+        WASM__NEXT(2);                                                                            \
+    }
+WASM__XOR_ROTL(i32_xor_rotl_ss, uint32_t, WASM__U(WASM__W1))
+WASM__XOR_ROTL(i32_xor_rotl_as, uint32_t, a)
+WASM__XOR_ROTL(i64_xor_rotl_ss, uint64_t, WASM__U(WASM__W1))
+WASM__XOR_ROTL(i64_xor_rotl_as, uint64_t, a)
+#undef WASM__XOR_ROTL
 
 /* W0 = W1, which WI is then added to. */
 WASM__OP(step32) {
