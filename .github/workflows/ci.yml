@@ -216,19 +216,21 @@ jobs:
         run: ./cbuild $BUILD_FLAGS --test
 
   sanitizers:
-    name: Sanitizers / ${{ matrix.runner }}
+    name: Sanitizers / ${{ matrix.runner }} / ${{ matrix.compiler }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - {runner: ubuntu-24.04, compiler: gcc, flags: '--vm-dispatch=switch'}
+          - {runner: ubuntu-24.04-arm, compiler: clang, flags: ''}
     env:
-      CC: gcc
+      CC: ${{ matrix.compiler }}
       # build.c appends these after its own flags, so -O1 replaces the Debug default.
       CFLAGS: -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
       LDFLAGS: -fsanitize=address,undefined
-      BUILD_FLAGS: --no-werror --no-emcc --vm-dispatch=switch
+      BUILD_FLAGS: --no-werror --no-emcc ${{ matrix.flags }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -236,7 +238,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y curl gcc
+          sudo apt-get install -y curl "$CC"
       - uses: ./.github/actions/setup-wasm-tools
       - name: Bootstrap the build program
         run: cc -o cbuild build.c
@@ -248,13 +250,7 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         # -j bounds test parallelism too; also bound individual tests.
         run: |
-          test_args=(-j2 --test-timeout=300)
-          if [ "$RUNNER_ARCH" = ARM64 ]; then
-            for name in return_call return_call_indirect return_call_ref; do
-              test_args+=("--test-exclude=spectest.modular.$name")
-            done
-          fi
-          ./cbuild $BUILD_FLAGS --test "${test_args[@]}"
+          ./cbuild $BUILD_FLAGS --test -j2 --test-timeout=300
 
   fuzz-smoke:
     name: Fuzz smoke
