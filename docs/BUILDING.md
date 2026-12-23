@@ -66,7 +66,7 @@ Build individual targets with `./cbuild -t <target>`; `./cbuild --list` shows th
 | Target | Purpose |
 | --- | --- |
 | `wasm`, `wasm2api` | CLI and wrapper generator. |
-| `wasm_bench` | Interpreter micro-benchmarks from `bench/kernels.wat`; run a `--release` build. `bench/workloads.c` holds larger C programs to compile with `emcc` and run with the CLI. |
+| `wasm_bench` | Interpreter micro-benchmarks from `bench/kernels.wat`; run a `--release` build. `bench/workloads.c` and `bench/heldout.c` hold larger C programs to compile with `emcc` and run with the CLI; the interpreter is tuned with profiles of the first only. |
 | `wasm_runtime` | Modular static library. |
 | `wasm-header` | Regenerate the root `wasm.h` from `src/`. |
 | `wasm_test`, `wasm_modular_test` | Native regression executables. |
