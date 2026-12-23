@@ -9,7 +9,7 @@
 #endif
 
 #if defined(WASM_TEST_THREADS)
-/* Bytes of C stack a test thread gets; the run loop's frame can pass 500 KB in unoptimized sanitizer builds. */
+/* Bytes of C stack a test thread gets. */
 #define WASM_TEST_THREAD_STACK ((size_t)8 * 1024 * 1024)
 
 #if defined(_WIN32)
