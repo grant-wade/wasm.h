@@ -23,7 +23,7 @@ Keep areas in separate files, with small registration points in shared files, be
 ## Frames
 
 - Locals and operands share the slots of `wasm__exec_stack_t`. A frame is its locals, then one slot per operand stack position; a v128 takes two. A callee's frame starts at its arguments in the caller's frame, and results are left there.
-- A side array holds one small record per active call: function, resume pc, frame base as a slot index, and open exception handlers. It gives backtraces, the call depth limit, GC, exceptions, and continuations one way to walk frames. Return addresses are not kept in slots.
+- A side array holds one small record per active call: function, resume pc, return pc, frame base as a slot index, and distance from the caller's base. It gives backtraces, the call depth limit, GC, exceptions, and continuations one way to walk frames. Return addresses are not kept in slots.
 - The slot array grows by moving. Nothing but the running handlers holds a pointer into it, and they reload the frame pointer after anything that can grow it.
 - `max_stack_values` counts locals and operands. The frame arena and its config fields go away.
 - A local is zeroed at entry if it can be read before it is written, and always if it is a reference.
@@ -32,7 +32,7 @@ Keep areas in separate files, with small registration points in shared files, be
 
 - Code is an array of `uint64_t`: a handler address, then a word of 16-bit slot numbers and immediates, then any further words. Handler addresses go through one accessor, so a denser encoding can be tried later.
 - The operand word's fields, from the low bits, are W0 to W3. Computations write slot W0 from slots W1 and W2 or an immediate in the upper half. Branches test W0 and W1 and hold their distance in the upper half. Loads have the result in W0, the address in W1, and the offset above; stores the address in W0 and the value in W1. `src/exec/ops.h` describes the rest.
-- Handler bodies are written once and build three ways: tail calls where the compiler has `musttail` and `preserve_none` (clang, and GCC 16 on arm64 and x86-64, both verified), computed goto on other GCC and clang versions, and a standard C switch elsewhere (MSVC). A define forces each mode for tests.
+- Handler bodies are written once and build three ways: tail calls where the compiler has `musttail` and `preserve_none` (clang, and GCC 16 on arm64 and x86-64, both verified), computed goto on other GCC and clang versions, and a standard C switch elsewhere (MSVC). `WASM_VM_DISPATCH` forces each mode for tests. With an empty `asm` before each jump, computed goto is as fast as tail calls with clang.
 - 32-bit hosts are supported.
 - Slots beyond 16 bits are reached with wide move ops through low scratch slots. No valid function is rejected for its size.
 - Code that holds pointers into its module instance (globals, tables, functions) records a relocation for each, applied by `wasm__copy_translation`. Specialize on declared minimum sizes only, never on current ones.
@@ -49,19 +49,44 @@ The last i32/i64, f64, and f32 results stay in machine registers. An accumulator
 
 ## GC maps
 
-The map at a safepoint is the validator's map minus operand positions whose value is still pending elsewhere. Every reference is therefore found in exactly the slots that hold it, and stale slots are never traced.
+Before an op that can collect, pending operands move to their own slots if any operand is a reference, which makes the validator's map exact. Every reference is therefore found in exactly the slots that hold it, and stale slots are never traced.
 
 ## Fuel and stops
 
 - `wasm_config_t` chooses metering when the runtime is created. Metered translation emits a charge op at the start of each basic block; unmetered code has none. The total for a call that finishes equals today's: one unit per instruction except `block`, `loop`, and `end`, plus the bulk charges.
 - A fuel stop falls before a block runs, with every operand in its slot, and resuming continues there. Setting fuel on an unmetered runtime is an error.
+- A charge larger than the fuel left takes all of it and keeps the rest as a debt of the suspended call, which resuming pays first. A call therefore finishes with any positive budget per step, however small, and the total stays the same.
+- The API is the same in both builds until phase 4.
 - Interrupts are polled at function entry and on backward branches, as today.
 - NaN results, trap order, error codes, and messages stay as they are.
+
+## Exceptions
+
+Try blocks cost nothing to enter. Each function has a table of its try ranges, innermost first, that a throw searches by the frame's pc. Exceptions held by legacy catch clauses live in frame slots the collector and unwinding know about.
+
+## Working with the core
+
+**Frame record** (`src/exec/state.h`)
+- `pc` is always where the frame resumes: one word past the start of the op it stopped at, or `func->ops` before the first.
+- `ret` is what returning runs: the caller's `pc`, `rt->ret_exit` for a host call, or `rt->ret_reload` when the caller is another module.
+- The `wasm__frame_*` helpers work for both engines. `wasm__translated_offset(func, pc)` gives the bytecode offset.
+
+**Running** (`src/exec/run.c`)
+- Call `wasm__run_sync` after anything that can move the stacks or switch modules.
+- After a call the accumulators hold its first result; a resume restores that.
+- To resume an interrupted loop branch, use its target: ops like `add32_brl` have already written their result.
+
+**Lowering** (`src/exec/lower.h`)
+- Read operands with `wasm__lower_slot` or `wasm__lower_clean_slot`, then `wasm__lower_use` for the op field. Write results with `wasm__lower_dst`, emit the op and all its words, then call `wasm__lower_def`. Wide frames depend on that order.
+- Use `wasm__lower_trap_op` for anything that can trap, call, or stop. Call `wasm__lower_guard` before writing a slot no operand was popped from.
+- References never stay pending as constants.
+
+**Adding an area:** ops in `ops.h`, a `lower_<area>.{h,c}`, a `run_<area>.inc` included in `run.c`, and a case in `wasm__lower_instruction`. Put includes above any `#if`, because the amalgamator expands each file once.
 
 ## Phases
 
 1. Core: everything above for scalar instructions, memory 0, globals, tables as far as `call_indirect` needs them, calls of all kinds including imports, other modules, and tail calls, stack growth, traps, backtraces, interrupts, and the three dispatch modes.
 2. GC maps, suspend and resume, host yields, fuel, and module copying.
-3. In parallel: (a) GC, reference, table, and bulk instructions; (b) exceptions and stack switching; (c) SIMD, atomics, and other memories.
-4. Make it the only engine, delete the old one and `spike/`, port the translator tests, update docs, Zig bindings, and the changelog.
+3. In parallel: (a) GC, reference, table, and bulk instructions; (b) exceptions and stack switching; (c) SIMD, atomics, wide arithmetic, and other memories.
+4. Bring MSVC's compile time down (69 s at `/O2` and 487 s at `/O1` for `run.c`, against 10 s for the interpreter), trying its own tail call support first. Make the register VM the only engine, delete the old one and `spike/`, port the translator tests, update docs, Zig bindings, and the changelog.
 5. Performance work.
