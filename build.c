@@ -682,7 +682,7 @@ static void add_fuzz_sources(target_t* t) {
 static void fuzz_tests(target_t* header) {
     target_t* fuzz = native_executable("wasm_fuzz", "test/fuzz/main.c", header);
     add_fuzz_sources(fuzz);
-    if (!opt.msvc) cbuild_add_cflags(ctx, fuzz, "-UNDEBUG"); /* the runtime's checks */
+    if (!opt.msvc) cbuild_add_cflags(ctx, fuzz, "-UNDEBUG"); /* release builds keep the runtime's checks */
     const char* run_args[] = { "run", "1", "300" };
     add_test("wasm_fuzz", fuzz, run_args, COUNT(run_args), "unit", NULL);
 

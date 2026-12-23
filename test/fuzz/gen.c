@@ -2105,6 +2105,18 @@ static void observe(gen_t* g, int depth) {
     op_u(g, 0x24, GLOBAL_HASH);
 }
 
+static void observe_locals(gen_t* g) {
+    uint32_t count;
+
+    for (count = g->num_locals; count > 0; count--) {
+        uint32_t site = g->num_sites++;
+        size_t start = g->code.len;
+
+        observe(g, 0);
+        if (is_dropped(g, site)) g->code.len = start;
+    }
+}
+
 /* Leaves values pending while statements run, some of which set the locals they come from. */
 static void statements_between(gen_t* g, int depth) {
     seq_t types = any_types(g, 6);
@@ -3132,7 +3144,7 @@ static void make_body(gen_t* g, buf_t* out) {
     } else {
         statements(g, 8, depth);
         g->budget += 10;
-        for (i = 0; i < g->num_locals; i++) observe(g, 0);
+        observe_locals(g);
         callee = chance(g, g->num_filler > 0 ? 60 : 5) ? find_tail_callee(g) : g->num_funcs;
         if (callee != g->num_funcs)
             call(g, callee, 1, depth);
