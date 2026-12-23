@@ -49,6 +49,7 @@
 #include "gc.c"
 #include "exec/calls.c"
 #include "exec/cont.c"
+#include "exec/lower_locals.c"
 #include "exec/lower.c"
 #include "exec/lower_scalar.c"
 #include "exec/lower_control.c"

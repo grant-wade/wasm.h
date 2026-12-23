@@ -10,7 +10,17 @@ WASM_PRIVATE void wasm__lower_memory(wasm__lower_t* t, uint8_t op);
 WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill);
 
 /* Position in WASM__OP_VMEM of each address mode; the _a variant of one with an _s follows it. */
-enum { WASM__MODE_M32, WASM__MODE_M64 = 2, WASM__MODE_M32C = 4, WASM__MODE_M64C = 6, WASM__MODE_M64G = 8, WASM__MODE_K };
+enum {
+    WASM__MODE_M32,
+    WASM__MODE_M64 = 2,
+    WASM__MODE_M32C = 4,
+    WASM__MODE_M64C = 6,
+    WASM__MODE_M32O = 8,
+    WASM__MODE_M64O = 10,
+    WASM__MODE_M64G = 12,
+    WASM__MODE_K,
+    WASM__NUM_MODES
+};
 
 /* Picks the address mode for a width-byte access of memory 0 at *e + offset. *slot receives the slot of the base, or
  * WASM__NO_SLOT, and *upper the upper half of the op's operand word. The word after that of WASM__MODE_M64G is offset. */

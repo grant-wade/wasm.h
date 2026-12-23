@@ -19,6 +19,12 @@ WASM_PRIVATE uint32_t wasm__lower_address(wasm__lower_t* t, wasm__operand_t* e, 
         *upper = (uint32_t)e->imm;
         return (t->mem_64 ? WASM__MODE_M64C : WASM__MODE_M32C) + (t->acc.i == e->slot);
     }
+    if (e->kind == WASM__E_OFFSET && offset <= 0xFFFFu && e->is_64 == t->mem_64 && offset + width <= t->mem_bytes &&
+        wasm__lower_fits16((int64_t)e->imm)) {
+        *slot = e->slot;
+        *upper = ((uint32_t)e->imm & 0xFFFFu) | ((uint32_t)offset << 16);
+        return (t->mem_64 ? WASM__MODE_M64O : WASM__MODE_M32O) + (t->acc.i == e->slot);
+    }
     *upper = (uint32_t)offset;
     if (!t->mem_64 && offset <= UINT32_MAX) {
         *slot = wasm__lower_slot(t, e);
@@ -78,7 +84,7 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint
         uint32_t mode = wasm__lower_address(t, &e, offset, width, &slot, &upper);
 
         slot = slot == WASM__NO_SLOT ? 0u : wasm__lower_use(t, slot, 0);
-        wasm__lower_trap_op(t, WASM__OP_ld_u32_m32_s + load * 10u + mode,
+        wasm__lower_trap_op(t, WASM__OP_ld_u32_m32_s + load * WASM__NUM_MODES + mode,
                             wasm__lower_pack(wasm__lower_dst(t, e.home), slot, upper));
         if (mode == WASM__MODE_M64G) wasm__lower_word(t, offset);
     }
@@ -140,7 +146,7 @@ static void wasm__lower_store(wasm__lower_t* t, uint8_t op, uint32_t memory, uin
         wasm__lower_trap_op(t, WASM__OP_st_f32_m32_s + mode, wasm__lower_pack(slot, 0, upper));
     else {
         value = is_imm ? (uint32_t)imm : wasm__lower_use(t, v.slot, 1);
-        wasm__lower_trap_op(t, WASM__OP_st_8_m32_s_s + store * 30u + mode * 3u + how,
+        wasm__lower_trap_op(t, WASM__OP_st_8_m32_s_s + store * (WASM__NUM_MODES * 3u) + mode * 3u + how,
                             wasm__lower_pack(slot, value, upper));
     }
     if (mode == WASM__MODE_M64G) wasm__lower_word(t, offset);

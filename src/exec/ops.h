@@ -28,15 +28,16 @@
     X(n##_nz_ss) X(n##_nz_as) X(n##_nz_sa) X(n##_nz_ssl) X(n##_nz_asl) X(n##_nz_sal) X(n##_z_ss)        \
     X(n##_z_as) X(n##_z_sa) X(n##_z_ssl) X(n##_z_asl) X(n##_z_sal)
 
-/* Address modes, 32 or 64 for the index type: m32 and m64 slot + WU, m32c and m64c slot + WI wrapping, m64g slot +
- * the next word, k the address WU, within the memory's minimum size. */
+/* Address modes, 32 or 64 for the index type: m32 and m64 slot + WU, m32c and m64c slot + WI wrapping, m32o and m64o
+ * slot + signed W2 wrapping + W3, m64g slot + the next word, k the address WU, within the memory's minimum size. */
 #define WASM__OP_VMEM(X, n)                                                                             \
     X(n##_m32_s) X(n##_m32_a) X(n##_m64_s) X(n##_m64_a) X(n##_m32c_s) X(n##_m32c_a) X(n##_m64c_s)       \
-    X(n##_m64c_a) X(n##_m64g_s) X(n##_k)
+    X(n##_m64c_a) X(n##_m32o_s) X(n##_m32o_a) X(n##_m64o_s) X(n##_m64o_a) X(n##_m64g_s) X(n##_k)
 #define WASM__OP_VMEM_ST(X, n)                                                                              \
     WASM__OP_V3(X, n##_m32_s) WASM__OP_V3(X, n##_m32_a) WASM__OP_V3(X, n##_m64_s) WASM__OP_V3(X, n##_m64_a) \
     WASM__OP_V3(X, n##_m32c_s) WASM__OP_V3(X, n##_m32c_a) WASM__OP_V3(X, n##_m64c_s)                        \
-    WASM__OP_V3(X, n##_m64c_a) WASM__OP_V3(X, n##_m64g_s) WASM__OP_V3(X, n##_k)
+    WASM__OP_V3(X, n##_m64c_a) WASM__OP_V3(X, n##_m32o_s) WASM__OP_V3(X, n##_m32o_a)                        \
+    WASM__OP_V3(X, n##_m64o_s) WASM__OP_V3(X, n##_m64o_a) WASM__OP_V3(X, n##_m64g_s) WASM__OP_V3(X, n##_k)
 /* Accesses at W1 + W2 * W3 + a signed 32-bit addend, wrapping, + a 32-bit offset; the next word holds the last two.
  * The suffix says which of base and index the accumulator holds. */
 #define WASM__OP_VX(X, n) X(n##_x32_ss) X(n##_x32_as) X(n##_x32_sa) X(n##_x64_ss) X(n##_x64_as) X(n##_x64_sa)

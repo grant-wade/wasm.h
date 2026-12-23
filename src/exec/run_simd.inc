@@ -222,6 +222,10 @@ WASM__VLOAD_OP(v128_load_m32c_s, WASM__U(WASM__W1), m32c, 2, 16u, wasm__vec_load
 WASM__VLOAD_OP(v128_load_m32c_a, a, m32c, 2, 16u, wasm__vec_load(p))
 WASM__VLOAD_OP(v128_load_m64c_s, WASM__U(WASM__W1), m64c, 2, 16u, wasm__vec_load(p))
 WASM__VLOAD_OP(v128_load_m64c_a, a, m64c, 2, 16u, wasm__vec_load(p))
+WASM__VLOAD_OP(v128_load_m32o_s, WASM__U(WASM__W1), m32o, 2, 16u, wasm__vec_load(p))
+WASM__VLOAD_OP(v128_load_m32o_a, a, m32o, 2, 16u, wasm__vec_load(p))
+WASM__VLOAD_OP(v128_load_m64o_s, WASM__U(WASM__W1), m64o, 2, 16u, wasm__vec_load(p))
+WASM__VLOAD_OP(v128_load_m64o_a, a, m64o, 2, 16u, wasm__vec_load(p))
 WASM__VLOAD_OP(v128_load_m64g_s, WASM__U(WASM__W1), m64g, 3, 16u, wasm__vec_load(p))
 WASM__VLOAD_OP(v128_load_k, 0, k, 2, 16u, wasm__vec_load(p))
 WASM__VLOAD_OP(v128_load_p, 0, p, 2, 16u, wasm__vec_load(p))
@@ -270,6 +274,10 @@ WASM__VLOADX_OP(v128_load_x64_sa, WASM__U(WASM__W1), a, x64)
     WASM__VSTORE_OP(name##_m32c_a, a, m32c, 2, V)                                        \
     WASM__VSTORE_OP(name##_m64c_s, WASM__U(WASM__W0), m64c, 2, V)                        \
     WASM__VSTORE_OP(name##_m64c_a, a, m64c, 2, V)                                        \
+    WASM__VSTORE_OP(name##_m32o_s, WASM__U(WASM__W0), m32o, 2, V)                        \
+    WASM__VSTORE_OP(name##_m32o_a, a, m32o, 2, V)                                        \
+    WASM__VSTORE_OP(name##_m64o_s, WASM__U(WASM__W0), m64o, 2, V)                        \
+    WASM__VSTORE_OP(name##_m64o_a, a, m64o, 2, V)                                        \
     WASM__VSTORE_OP(name##_m64g_s, WASM__U(WASM__W0), m64g, 3, V)                        \
     WASM__VSTORE_OP(name##_k, 0, k, 2, V)                                                \
     WASM__VSTORE_OP(name##_p, 0, p, 2, V)                                                \
@@ -327,6 +335,8 @@ WASM__LANE_ACCESSES(64, 3, wasm__v128_bits64(p))
 #undef WASM__EA_m64
 #undef WASM__EA_m32c
 #undef WASM__EA_m64c
+#undef WASM__EA_m32o
+#undef WASM__EA_m64o
 #undef WASM__EA_m64g
 #undef WASM__EA_k
 #undef WASM__EA_p

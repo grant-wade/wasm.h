@@ -18,6 +18,14 @@
     uint64_t ea = (b) + (uint64_t)WASM__WI; \
     if (WASM__UNLIKELY(ea > msize - (n))) WASM__OUT_OF_BOUNDS(); \
     p = mem + ea
+#define WASM__EA_m32o(b, n) \
+    uint64_t ea = (uint64_t)(uint32_t)((uint32_t)(b) + (uint32_t)(int16_t)WASM__W2) + WASM__W3; \
+    if (WASM__UNLIKELY(ea + (n) > msize)) WASM__OUT_OF_BOUNDS(); \
+    p = mem + ea
+#define WASM__EA_m64o(b, n) \
+    uint64_t ea = (b) + (uint64_t)(int64_t)(int16_t)WASM__W2; \
+    if (WASM__UNLIKELY(ea > msize - ((uint64_t)WASM__W3 + (n)))) WASM__OUT_OF_BOUNDS(); \
+    p = mem + ea + WASM__W3
 #define WASM__EA_m64g(b, n) \
     uint64_t ea = (b); \
     uint64_t end = pc[2] + (n); \
@@ -54,6 +62,10 @@
     WASM__LOAD_OP(name##_m32c_a, a, m32c, 2, n, c, v)                    \
     WASM__LOAD_OP(name##_m64c_s, WASM__U(WASM__W1), m64c, 2, n, c, v)    \
     WASM__LOAD_OP(name##_m64c_a, a, m64c, 2, n, c, v)                    \
+    WASM__LOAD_OP(name##_m32o_s, WASM__U(WASM__W1), m32o, 2, n, c, v)    \
+    WASM__LOAD_OP(name##_m32o_a, a, m32o, 2, n, c, v)                    \
+    WASM__LOAD_OP(name##_m64o_s, WASM__U(WASM__W1), m64o, 2, n, c, v)    \
+    WASM__LOAD_OP(name##_m64o_a, a, m64o, 2, n, c, v)                    \
     WASM__LOAD_OP(name##_m64g_s, WASM__U(WASM__W1), m64g, 3, n, c, v)    \
     WASM__LOAD_OP(name##_k, 0, k, 2, n, c, v)
 WASM__OP_LOADS(WASM__LOAD)
@@ -103,6 +115,10 @@ WASM__OP_LOADS(WASM__LOADX)
     WASM__STORE3(name##_m32c_a, a, m32c, 2, n, stmt)                     \
     WASM__STORE3(name##_m64c_s, WASM__U(WASM__W0), m64c, 2, n, stmt)     \
     WASM__STORE3(name##_m64c_a, a, m64c, 2, n, stmt)                     \
+    WASM__STORE3(name##_m32o_s, WASM__U(WASM__W0), m32o, 2, n, stmt)     \
+    WASM__STORE3(name##_m32o_a, a, m32o, 2, n, stmt)                     \
+    WASM__STORE3(name##_m64o_s, WASM__U(WASM__W0), m64o, 2, n, stmt)     \
+    WASM__STORE3(name##_m64o_a, a, m64o, 2, n, stmt)                     \
     WASM__STORE3(name##_m64g_s, WASM__U(WASM__W0), m64g, 3, n, stmt)     \
     WASM__STORE3(name##_k, 0, k, 2, n, stmt)
 WASM__OP_STORES(WASM__STORE)
@@ -130,6 +146,10 @@ WASM__OP_STORES(WASM__STORE)
     WASM__STOREF_OP(name##_m32c_a, a, m32c, 2, n, T, acc, put)                    \
     WASM__STOREF_OP(name##_m64c_s, WASM__U(WASM__W0), m64c, 2, n, T, acc, put)    \
     WASM__STOREF_OP(name##_m64c_a, a, m64c, 2, n, T, acc, put)                    \
+    WASM__STOREF_OP(name##_m32o_s, WASM__U(WASM__W0), m32o, 2, n, T, acc, put)    \
+    WASM__STOREF_OP(name##_m32o_a, a, m32o, 2, n, T, acc, put)                    \
+    WASM__STOREF_OP(name##_m64o_s, WASM__U(WASM__W0), m64o, 2, n, T, acc, put)    \
+    WASM__STOREF_OP(name##_m64o_a, a, m64o, 2, n, T, acc, put)                    \
     WASM__STOREF_OP(name##_m64g_s, WASM__U(WASM__W0), m64g, 3, n, T, acc, put)    \
     WASM__STOREF_OP(name##_k, 0, k, 2, n, T, acc, put)
 WASM__STOREF(st_f32, 4u, uint32_t, sa, wasm__store_le32)

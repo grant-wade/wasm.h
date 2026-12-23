@@ -1,4 +1,5 @@
 #include "lower_scalar.h"
+#include "lower_locals.h"
 #include "run.h"
 #include "../internal/slot.h"
 #include "../module.h"
@@ -31,6 +32,11 @@ static void wasm__lower_get_local(wasm__lower_t* t, uint32_t slot, uint32_t inde
     uint32_t slots = wasm__valtype_slots(t->func->locals[index]);
     wasm__operand_t e;
 
+    if (t->local_uses && t->local_uses[slot].is_forwarded) {
+        if (!wasm__lower_next_is_store(t)) wasm__lower_guard(t);
+        wasm__lower_push(t, t->local_uses[slot].value);
+        return;
+    }
     if (!t->init[index]) {
         if (t->zero_start == WASM__NO_SLOT || slot < t->zero_start) t->zero_start = slot;
         if (slot + slots > t->zero_end) t->zero_end = slot + slots;
@@ -40,6 +46,7 @@ static void wasm__lower_get_local(wasm__lower_t* t, uint32_t slot, uint32_t inde
     e.kind = WASM__E_LOCAL;
     e.slots = (uint8_t)slots;
     e.slot = slot;
+    if (t->local_uses) e.bits = t->local_uses[slot].value.bits;
     wasm__lower_push(t, e);
 }
 
@@ -47,6 +54,12 @@ static void wasm__lower_set_local(wasm__lower_t* t, uint32_t slot, uint32_t inde
     wasm__operand_t v = wasm__lower_pop(t);
     uint32_t i;
 
+    if (wasm__lower_forward(t, slot, &v)) {
+        if (!is_tee) return;
+        wasm__lower_guard(t);
+        wasm__lower_push(t, v);
+        return;
+    }
     if (!t->init[index]) {
         t->init[index] = 1;
         t->init_log[t->num_init++] = index;

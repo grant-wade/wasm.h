@@ -30,6 +30,7 @@ static const char* const wasm_runtime_sources[] = {
     "src/exec/lower_control.c",
     "src/exec/lower_exceptions.c",
     "src/exec/lower_gc.c",
+    "src/exec/lower_locals.c",
     "src/exec/lower_memory.c",
     "src/exec/lower_scalar.c",
     "src/exec/lower_simd.c",

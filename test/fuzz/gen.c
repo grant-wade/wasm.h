@@ -91,11 +91,20 @@ typedef struct global_t {
     uint8_t is_mutable;
 } global_t;
 
-enum { ROLE_VALUE, ROLE_COUNTER, ROLE_POINTER, ROLE_HIDDEN };
+enum {
+    ROLE_VALUE,
+    ROLE_COUNTER,
+    ROLE_POINTER,
+    ROLE_HIDDEN,
+    ROLE_NAMED, /* set once, and read until the arm it is set in closes */
+    ROLE_CLOSED /* one whose arm is closed */
+};
 
 typedef struct local_t {
     uint16_t type;
     uint8_t role;
+    uint8_t is_pointer; /* of ROLE_NAMED: an address little above a pointer */
+    uint32_t depth;     /* of ROLE_NAMED: the labels at its set */
 } local_t;
 
 enum {
@@ -147,6 +156,7 @@ typedef struct gen_t {
     uint32_t num_locals;
     uint32_t num_params;
     uint32_t last_local;
+    uint32_t last_source; /* the local a named one was last made from */
     uint32_t pointers[2]; /* locals of ROLE_POINTER, by type */
     uint32_t counters[NUM_LOOPS];
     uint32_t filler_at; /* index of the first of the locals that make the frame wide */
@@ -235,8 +245,18 @@ static void put_type(buf_t* b, uint32_t t) {
     }
 }
 
+/* Closes the locals of ROLE_NAMED set in the innermost arm. */
+static void close_named(gen_t* g) {
+    uint32_t i;
+
+    for (i = 0; i < g->num_locals; i++) {
+        if (g->locals[i].role == ROLE_NAMED && g->locals[i].depth == g->num_labels) g->locals[i].role = ROLE_CLOSED;
+    }
+}
+
 /* Appends an opcode, which has its prefix byte above bit 16. */
 static void op(gen_t* g, uint32_t code) {
+    if (code == 0x05 || code == 0x07 || code == 0x0B || code == 0x18 || code == 0x19) close_named(g);
     if (code > 0xFFu) {
         put(&g->code, code >> 16);
         put_u(&g->code, code & 0xFFFFu);
@@ -562,6 +582,8 @@ static uint32_t add_local(gen_t* g, uint32_t type, uint8_t role) {
     if (g->num_locals == MAX_LOCALS) fail("too many locals");
     g->locals[g->num_locals].type = (uint16_t)type;
     g->locals[g->num_locals].role = role;
+    g->locals[g->num_locals].is_pointer = 0;
+    g->locals[g->num_locals].depth = g->num_labels;
     return g->num_locals++;
 }
 
@@ -580,12 +602,14 @@ static uint32_t hidden_local(gen_t* g, uint32_t t) {
 static uint32_t find_local(gen_t* g, uint32_t t, int is_write) {
     uint32_t found[MAX_LOCALS];
     uint32_t count = 0;
+    int reads_closed = chance(g, 4);
     uint32_t i;
 
     for (i = 0; i < g->num_locals; i++) {
         const local_t* local = &g->locals[i];
 
         if (local->role == ROLE_HIDDEN || (is_write && local->role != ROLE_VALUE)) continue;
+        if (local->role == ROLE_CLOSED && !reads_closed) continue;
         if (is_write ? !is_subtype(g, t, local->type) : !is_subtype(g, local->type, t)) continue;
         if (i == g->last_local && chance(g, 40)) return i;
         found[count++] = i;
@@ -1145,6 +1169,18 @@ static const access_t* find_access(gen_t* g, const access_t* list, uint32_t coun
     return &list[start];
 }
 
+/* Returns a local of type t, I32 or I64, that holds a small address. */
+static uint32_t find_pointer(gen_t* g, uint32_t t) {
+    uint32_t found[MAX_LOCALS];
+    uint32_t count = 0;
+    uint32_t i;
+
+    for (i = 0; i < g->num_locals; i++) {
+        if (g->locals[i].role == ROLE_NAMED && g->locals[i].is_pointer && g->locals[i].type == t) found[count++] = i;
+    }
+    return count > 0 && chance(g, 60) ? found[pick(g, count)] : g->pointers[t];
+}
+
 /* Pushes an address of memory; returns the offset to add to it, with which an access of width bytes is seldom out of
  * bounds. is_aligned asks for a multiple of 8. */
 static uint64_t address(gen_t* g, uint32_t memory, uint32_t width, int is_aligned, int depth) {
@@ -1174,6 +1210,7 @@ static uint64_t address(gen_t* g, uint32_t memory, uint32_t width, int is_aligne
         offset = m->is_64 ? UINT64_C(1) << pick(g, 64) : UINT64_C(0xFFFFFFFF);
         offset -= pick(g, 17);
     }
+    if (chance(g, 2)) offset = room - pick(g, room < 200u ? room + 1u : 200u);
     if (kind < 4u) {
         uint32_t back = pick(g, 9);
         uint32_t at =
@@ -1188,7 +1225,7 @@ static uint64_t address(gen_t* g, uint32_t memory, uint32_t width, int is_aligne
         return offset;
     }
     if (kind < 13u) {
-        local_op(g, 0x20, g->pointers[t]);
+        local_op(g, 0x20, find_pointer(g, t));
     } else {
         operand(g, t, depth);
         mask(g, t, limit);
@@ -2047,8 +2084,14 @@ static void operand(gen_t* g, uint32_t t, int depth) {
 
 static void set_local(gen_t* g, int depth) {
     uint32_t t = any_type(g);
-    uint32_t local = find_local(g, t, 1);
+    uint32_t local = MAX_LOCALS;
 
+    if (g->locals[g->last_source].role == ROLE_VALUE && chance(g, 40)) {
+        local = g->last_source;
+        t = g->locals[local].type;
+    } else {
+        local = find_local(g, t, 1);
+    }
     operand(g, t, depth);
     if (local != MAX_LOCALS)
         local_op(g, 0x21, local);
@@ -2072,12 +2115,56 @@ static void set_pointer(gen_t* g, int depth) {
     local_op(g, 0x21, g->pointers[t]);
 }
 
+/* Names a value: sets a local that nothing else sets. */
+static void name_value(gen_t* g, int depth) {
+    uint32_t t = chance(g, 80) ? pick(g, 2) ? (uint32_t)I32 : (uint32_t)I64 : any_type(g);
+    uint32_t kind = pick(g, t <= I64 ? 10u : 4u);
+    int is_pointer = 0;
+    uint32_t from;
+    uint32_t local;
+
+    if (g->num_locals > MAX_LOCALS - 24u) return;
+    from = kind < 6u ? find_local(g, t, 0) : MAX_LOCALS;
+    if (kind >= 6u && kind < 9u) {
+        local_op(g, 0x20, g->pointers[t]);
+        int_const(g, t, (int64_t)pick(g, 64) + (chance(g, 4) ? (int64_t)g->memories[0].size - 150 : 0));
+        int_op(g, t, 0x6A);
+        is_pointer = 1;
+    } else if (from == MAX_LOCALS || (kind == 3u && !is_reference(t))) {
+        if (kind & 1u)
+            constant(g, t);
+        else
+            operand(g, t, depth);
+    } else {
+        local_op(g, 0x20, from);
+        g->last_source = from;
+        if (kind == 4u) {
+            constant(g, t);
+            int_op(g, t, chance(g, 50) ? 0x6A : 0x6C);
+        } else if (kind == 5u) {
+            operand(g, t, 0);
+            int_const(g, t, (int64_t)pick(g, 10));
+            int_op(g, t, 0x6C);
+            int_op(g, t, 0x6A);
+        }
+    }
+    local = add_local(g, t, ROLE_NAMED);
+    g->locals[local].is_pointer = (uint8_t)is_pointer;
+    if (chance(g, 30)) {
+        local_op(g, 0x22, local);
+        sink(g, t);
+    } else {
+        local_op(g, 0x21, local);
+    }
+    if (chance(g, 60)) g->last_local = local;
+}
+
 /* Mixes a local into GLOBAL_HASH. */
 static void observe(gen_t* g, int depth) {
     uint32_t local = pick(g, g->num_locals);
 
     (void)depth;
-    if (g->locals[local].role == ROLE_HIDDEN) return;
+    if (g->locals[local].role == ROLE_HIDDEN || (g->locals[local].role == ROLE_CLOSED && !chance(g, 15))) return;
     op_u(g, 0x23, GLOBAL_HASH);
     int_const(g, I64, 5);
     op(g, 0x89);
@@ -2231,6 +2318,59 @@ static void loop_statement(gen_t* g, int depth) {
         close_block(g);
         close_block(g);
     }
+    g->num_loops--;
+}
+
+/* Emits a loop that counts up, reading what it had counted to at its start from a named local. */
+static void counting_loop(gen_t* g, int depth) {
+    seq_t none = no_types();
+    uint32_t counter;
+    uint32_t local;
+    uint32_t next;
+    uint32_t t;
+    int is_early = chance(g, 30);
+
+    if (g->num_loops == NUM_LOOPS || g->num_locals > MAX_LOCALS - 24u) return;
+    counter = g->counters[g->num_loops];
+    t = g->locals[counter].type;
+    zero(g, t);
+    local_op(g, 0x21, counter);
+    g->num_loops++;
+    open_block(g, 0x02, LABEL_OPEN, &none, &none);
+    open_block(g, 0x03, LABEL_CLOSED, &none, &none);
+    local_op(g, 0x20, counter);
+    local = add_local(g, t, ROLE_NAMED);
+    local_op(g, 0x21, local);
+    local_op(g, 0x20, local);
+    int_const(g, t, 1 + (int64_t)pick(g, 5));
+    op(g, t == I64 ? 0x59 : 0x4E);
+    if (chance(g, 30)) {
+        next = add_local(g, I32, ROLE_NAMED);
+        local_op(g, 0x22, next);
+    }
+    op_u(g, 0x0D, 1);
+    if (is_early) {
+        local_op(g, 0x20, local);
+        int_const(g, t, 1);
+        int_op(g, t, 0x6A);
+        local_op(g, 0x21, counter);
+    }
+    g->last_local = local;
+    statements(g, 4, depth);
+    if (!is_early) {
+        local_op(g, 0x20, local);
+        int_const(g, t, 1);
+        int_op(g, t, 0x6A);
+        if (chance(g, 30)) {
+            next = add_local(g, t, ROLE_NAMED);
+            local_op(g, 0x21, next);
+            local_op(g, 0x20, next);
+        }
+        local_op(g, 0x21, counter);
+    }
+    op_u(g, 0x0C, 0);
+    close_block(g);
+    close_block(g);
     g->num_loops--;
 }
 
@@ -2908,6 +3048,7 @@ static const struct {
     void (*make)(gen_t* g, int depth);
 } kinds_of_statement[] = {
     { 14, USE_ALL, set_local },
+    { 16, USE_ALL, name_value },
     { 6, USE_ALL, observe },
     { 10, USE_ALL, memory_store },
     { 5, USE_ALL, set_global },
@@ -2916,6 +3057,7 @@ static const struct {
     { 2, USE_ALL, drop_value },
     { 8, USE_ALL, if_statement },
     { 9, USE_ALL, loop_statement },
+    { 6, USE_ALL, counting_loop },
     { 6, USE_ALL, block_statement },
     { 8, USE_ALL, branch_if },
     { 4, USE_ALL, jump },
@@ -3101,6 +3243,7 @@ static void add_locals(gen_t* g, const seq_t* params) {
         for (i = 0; i < NUM_LOOPS; i++) g->counters[i] = add_local(g, pick(g, 3) ? I32 : I64, ROLE_COUNTER);
     }
     g->last_local = 0;
+    g->last_source = 0;
     g->num_filler = 0;
     g->filler_at = MAX_LOCALS;
     if ((g->uses & USE_WIDE) && chance(g, 60)) {

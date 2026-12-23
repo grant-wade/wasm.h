@@ -5,6 +5,7 @@
 #include "lower_control.h"
 #include "lower_exceptions.h"
 #include "lower_gc.h"
+#include "lower_locals.h"
 #include "lower_memory.h"
 #include "lower_scalar.h"
 #include "lower_simd.h"
@@ -598,6 +599,7 @@ WASM_PRIVATE wasm_error_t wasm__lower_body(wasm__lower_t* t, const wasm_functype
         if ((uint64_t)t->num_local_slots + t->info->max_height > UINT32_MAX / 2u) return WASM_ERR_OOM;
         t->gap = wasm__lower_find_gap(t);
     }
+    if (!wasm__lower_scan_locals(t, type->num_params)) return WASM_ERR_OOM;
     t->stack = (wasm__operand_t*)wasm__malloc_array(t->allocator, (size_t)t->info->max_height + 2u, sizeof(*t->stack));
     t->blocks = (wasm__block_t*)wasm__malloc_array(t->allocator, (size_t)t->info->max_blocks + 1u, sizeof(*t->blocks));
     if (!t->stack || !t->blocks) return WASM_ERR_OOM;

@@ -101,6 +101,14 @@ typedef struct wasm__ref_test_t {
     uint32_t desc; /* WASM__TEST_DESC: slot of the descriptor */
 } wasm__ref_test_t;
 
+typedef struct wasm__local_use_t wasm__local_use_t;
+
+/* A local.set or local.tee. */
+typedef struct wasm__local_set_t {
+    uint32_t at;
+    uint32_t next; /* index + 1 of the next one of the same local, or 0 */
+} wasm__local_set_t;
+
 /* The op just emitted, while no label follows it, for a later one to absorb. */
 typedef struct wasm__last_op_t {
     uint32_t kind;
@@ -150,6 +158,13 @@ typedef struct wasm__lower_t {
     uint32_t catches_cap;
     uint32_t* local_slots; /* slot of each local, or NULL if they are the same */
     uint32_t num_local_slots;
+    wasm__local_use_t* local_uses; /* by slot, or NULL if no local is forwarded */
+    wasm__local_set_t* local_sets; /* by offset */
+    uint32_t num_local_sets;
+    uint32_t local_sets_cap;
+    uint32_t* loop_ends; /* offset of the end of each loop */
+    uint32_t num_loops;
+    uint32_t loop_ends_cap;
     uint8_t* init;      /* whether each local has been set on every path to here */
     uint32_t* init_log; /* locals in the order they were set */
     uint32_t num_init;
