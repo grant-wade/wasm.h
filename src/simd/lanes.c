@@ -1,4 +1,5 @@
 #include "lanes.h"
+#include "float.h"
 #include "native.h"
 #include "../portable.h"
 #include <string.h>
@@ -305,26 +306,16 @@ WASM_PRIVATE wasm__v128_t wasm__simd_relaxed_madd(uint32_t subop,
                                             const wasm__v128_t* lhs,
                                             const wasm__v128_t* rhs,
                                             const wasm__v128_t* acc) {
-    wasm__v128_t result = wasm__v128_zero();
-    uint32_t lane;
+    wasm__v128_t factor = *lhs;
 
-    if (subop == 0x105 || subop == 0x106) {
-        for (lane = 0; lane < 4; lane++) {
-            float product = wasm__v128_get_f32(lhs, lane) * wasm__v128_get_f32(rhs, lane);
-            float sum = (subop == 0x106) ? (-product + wasm__v128_get_f32(acc, lane))
-                                         : (product + wasm__v128_get_f32(acc, lane));
-            wasm__v128_set_f32(&result, lane, sum);
-        }
-        return result;
+    if (subop <= 0x106) {
+        if (subop == 0x106) factor = wasm__simd_f32x4_unary(0xE1, &factor);
+        factor = wasm__simd_f32x4_binary(0xE6, &factor, rhs);
+        return wasm__simd_f32x4_binary(0xE4, &factor, acc);
     }
-
-    for (lane = 0; lane < 2; lane++) {
-        double product = wasm__v128_get_f64(lhs, lane) * wasm__v128_get_f64(rhs, lane);
-        double sum = (subop == 0x108) ? (-product + wasm__v128_get_f64(acc, lane))
-                                      : (product + wasm__v128_get_f64(acc, lane));
-        wasm__v128_set_f64(&result, lane, sum);
-    }
-    return result;
+    if (subop == 0x108) factor = wasm__simd_f64x2_unary(0xED, &factor);
+    factor = wasm__simd_f64x2_binary(0xF2, &factor, rhs);
+    return wasm__simd_f64x2_binary(0xF0, &factor, acc);
 }
 
 WASM_PRIVATE wasm__v128_t wasm__simd_relaxed_dot_i8x16_i7x16_s(const wasm__v128_t* lhs,

@@ -405,8 +405,7 @@ TEST(test_simd_operands_come_from_every_place) {
         uint32_t subop;
 
         for (subop = range->first; subop <= range->last; subop++) {
-            /* The NaNs of the relaxed multiply-adds are up to the compiler. */
-            uint32_t limit = subop >= 0x105 && subop <= 0x108 ? 3u : (uint32_t)COUNTOF(wasm_test_simd_operands);
+            uint32_t limit = (uint32_t)COUNTOF(wasm_test_simd_operands);
 
             for (k = 0; k < limit; k++) {
                 const uint8_t* operands[3];

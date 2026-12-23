@@ -805,7 +805,7 @@ static void wasm_test_expect_u64x2(test_ctx* t, const wasm__v128_t* actual, cons
 }
 
 TEST(test_simd_float_nan_lanes_follow_one_model) {
-    wasm__v128_t a, b, r, expected;
+    wasm__v128_t a, b, c, r, expected;
 
     a = wasm_test_v128_from_u32x4(0x7FC00000u, 0x7F800000u, 0x7FC00001u, 0x3F800000u);
     b = wasm_test_v128_from_u32x4(0xFFC00000u, 0xFF800000u, 0x7FA00003u, 0xFF800004u);
@@ -864,6 +864,26 @@ TEST(test_simd_float_nan_lanes_follow_one_model) {
     r = wasm__simd_promote_low_f32x4(&a);
     expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FFC000060000000), UINT64_C(0xFFF82468A0000000));
     wasm_test_expect_u64x2(t, &r, &expected, "f64x2.promote_low_f32x4");
+
+    a = wasm_test_v128_from_u32x4(0x7FA00001u, 0x3F800000u, 0x3F800000u, 0x7F800000u);
+    b = wasm_test_v128_from_u32x4(0x3F800000u, 0xFFC12345u, 0x3F800000u, 0u);
+    c = wasm_test_v128_from_u32x4(0x7FC00002u, 0u, 0x7F800007u, 0u);
+    r = wasm__simd_relaxed_madd(0x105, &a, &b, &c);
+    expected = wasm_test_v128_from_u32x4(0x7FE00001u, 0xFFC12345u, 0x7FC00007u, 0x7FC00000u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.relaxed_madd");
+    r = wasm__simd_relaxed_madd(0x106, &a, &b, &c);
+    expected = wasm_test_v128_from_u32x4(0xFFE00001u, 0xFFC12345u, 0x7FC00007u, 0x7FC00000u);
+    wasm_test_expect_u32x4(t, &r, &expected, "f32x4.relaxed_nmadd");
+
+    a = wasm_test_v128_from_u64x2(UINT64_C(0x7FF4000000000000), UINT64_C(0x3FF0000000000000));
+    b = wasm_test_v128_from_u64x2(UINT64_C(0x3FF0000000000000), UINT64_C(0x3FF0000000000000));
+    c = wasm_test_v128_from_u64x2(0u, UINT64_C(0xFFF8000000000005));
+    r = wasm__simd_relaxed_madd(0x107, &a, &b, &c);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0x7FFC000000000000), UINT64_C(0xFFF8000000000005));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.relaxed_madd");
+    r = wasm__simd_relaxed_madd(0x108, &a, &b, &c);
+    expected = wasm_test_v128_from_u64x2(UINT64_C(0xFFFC000000000000), UINT64_C(0xFFF8000000000005));
+    wasm_test_expect_u64x2(t, &r, &expected, "f64x2.relaxed_nmadd");
 }
 
 static const test_case simd_lanes_cases[] = {
