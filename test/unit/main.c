@@ -21,6 +21,7 @@ static const test_suite* const suites[] = {
     &exec_gc_suite,
     &exec_interpreter_suite,
     &exec_lower_suite,
+    &exec_memories_suite,
     &exec_run_suite,
     &exec_simd_suite,
     &exec_stack_suite,
