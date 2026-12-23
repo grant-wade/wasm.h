@@ -76,6 +76,10 @@
     X(rotl, r = (x << (y & sh)) | (x >> ((0u - y) & sh)), p, T, S)                                         \
     X(rotr, r = (x >> (y & sh)) | (x << ((0u - y) & sh)), p, T, S)
 
+/* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
+ * of a loop's body, which that word's upper half is past where the loop starts. */
+#define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
+
 #define WASM__OP_FLT_CMPS(X, c) \
     X(eq, x == y, c)            \
     X(ne, x != y, c)            \
@@ -221,6 +225,7 @@
 
 #define WASM__OP_N_V6(n, e, p, T, S) WASM__OP_V6(WASM__OP_NAME, p##n)
 #define WASM__OP_N_BR(n, e, p, T, S) WASM__OP_VBR(WASM__OP_NAME, p##n)
+#define WASM__OP_N_COUNT(n, e, p, T, S) WASM__OP_VCOUNT(WASM__OP_NAME, p##n)
 #define WASM__OP_N_FCMP(n, e, c) WASM__OP_V6(WASM__OP_NAME, c##_##n)
 #define WASM__OP_N_FBR(n, e, c) WASM__OP_VFBR(WASM__OP_NAME, b_##c##_##n)
 #define WASM__OP_N_FBIN(n, c, e) WASM__OP_V6(WASM__OP_NAME, n)
@@ -242,6 +247,8 @@
     WASM__OP_INT_BINS(WASM__OP_N_V6, i64_, 0, 0)                                  \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i32_, 0, 0)                                \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
+    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
+    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f64)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FBR, f32)                                        \

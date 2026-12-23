@@ -24302,6 +24302,10 @@ enum {
     X(rotl, r = (x << (y & sh)) | (x >> ((0u - y) & sh)), p, T, S)                                         \
     X(rotr, r = (x >> (y & sh)) | (x << ((0u - y) & sh)), p, T, S)
 
+/* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
+ * of a loop's body, which that word's upper half is past where the loop starts. */
+#define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
+
 #define WASM__OP_FLT_CMPS(X, c) \
     X(eq, x == y, c)            \
     X(ne, x != y, c)            \
@@ -24447,6 +24451,7 @@ enum {
 
 #define WASM__OP_N_V6(n, e, p, T, S) WASM__OP_V6(WASM__OP_NAME, p##n)
 #define WASM__OP_N_BR(n, e, p, T, S) WASM__OP_VBR(WASM__OP_NAME, p##n)
+#define WASM__OP_N_COUNT(n, e, p, T, S) WASM__OP_VCOUNT(WASM__OP_NAME, p##n)
 #define WASM__OP_N_FCMP(n, e, c) WASM__OP_V6(WASM__OP_NAME, c##_##n)
 #define WASM__OP_N_FBR(n, e, c) WASM__OP_VFBR(WASM__OP_NAME, b_##c##_##n)
 #define WASM__OP_N_FBIN(n, c, e) WASM__OP_V6(WASM__OP_NAME, n)
@@ -24468,6 +24473,8 @@ enum {
     WASM__OP_INT_BINS(WASM__OP_N_V6, i64_, 0, 0)                                  \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i32_, 0, 0)                                \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
+    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
+    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f64)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FBR, f32)                                        \
@@ -24556,6 +24563,16 @@ typedef struct wasm__operand_t {
     uint64_t imm;   /* constant bits, or a sign-extended 32-bit addend */
 } wasm__operand_t;
 
+/* A comparison of the local at slot x with the one at slot y, or if is_imm the immediate y. */
+typedef struct wasm__loop_test_t {
+    uint8_t is_known; /* the rest is set */
+    uint8_t is_64;
+    uint8_t is_imm;
+    uint8_t cmp; /* in the order of ops.h's list */
+    uint32_t x;
+    uint32_t y;
+} wasm__loop_test_t;
+
 /* An open block. */
 typedef struct wasm__block_t {
     uint8_t opcode;           /* 0 for the function body */
@@ -24566,6 +24583,8 @@ typedef struct wasm__block_t {
     const wasm_valtype_t* results; /* NULL if inline_result is the only one */
     wasm_valtype_t inline_result;
     uint32_t start;      /* loop: word index of the body */
+    uint32_t counter;    /* loop: slot + 1 of the local the two-word op it starts with loads into the accumulator, or 0 */
+    wasm__loop_test_t leave; /* loop: when the two-word branch it starts with is taken */
     uint32_t fixups;     /* index + 1 of the first fixup to its end */
     uint32_t if_fixup;   /* index + 1 of the fixup to its else body */
     uint32_t init_mark;  /* locals initialized when it opened */
@@ -24639,8 +24658,10 @@ typedef struct wasm__local_event_t {
 typedef struct wasm__arm_t {
     uint64_t exits; /* bit n: control may go on from it at the label of the block at depth n, or run off the end of that */
     uint32_t depth;
-    uint32_t end;  /* offset of the instruction that ends it */
-    int is_block; /* it is all of a block or the body */
+    uint32_t start;   /* offset of the instruction that starts it */
+    uint32_t end;     /* offset of the instruction that ends it */
+    uint32_t counter; /* of a loop: slot + 1 of the local stepped and compared by the last branch to it that does so, or 0 */
+    int is_block;     /* it is all of a block or the body */
 } wasm__arm_t;
 
 /* The op just emitted, while no label follows it, for a later one to absorb. */
@@ -24699,6 +24720,7 @@ typedef struct wasm__lower_t {
     wasm__arm_t* arms; /* by offset */
     uint32_t num_arms;
     uint32_t arms_cap;
+    uint32_t arm_cursor; /* index of the first arm, not counting the body, not known to start before the translation */
     uint8_t* init;      /* whether each local has been set on every path to here */
     uint32_t* init_log; /* locals in the order they were set */
     uint32_t num_init;
@@ -24711,6 +24733,7 @@ typedef struct wasm__lower_t {
     uint32_t put_from;   /* wide frames: the slot wasm__lower_def moves the result to, or WASM__NO_SLOT */
     wasm__accs_t acc;
     wasm__last_op_t last;
+    wasm__last_op_t add; /* the last op of kind WASM__LAST_ADD */
     int is_metered;     /* emit charges */
     int mem_64;         /* memory 0 has 64-bit addresses */
     uint64_t mem_bytes; /* its declared minimum size */
@@ -24917,6 +24940,7 @@ typedef struct wasm__local_scan_t {
     int is_dead;
     uint32_t step;    /* instructions of a get, a small constant, and an addition just read */
     uint32_t step_of; /* the slot of the get */
+    uint32_t counter; /* slot + 1 of a local stepped just before a comparison being read, or 0 */
 } wasm__local_scan_t;
 
 static const uint8_t* wasm__skip_leb(const uint8_t* p) {
@@ -25000,6 +25024,7 @@ static void wasm__scan_local(wasm__local_scan_t* s, uint8_t op, uint32_t index, 
     if (op != 0x20) {
         uint32_t reach = wasm__scan_reach(s);
 
+        s->counter = s->step == 3u && s->step_of == slot ? slot + 1u : 0u;
         if (use->num_sets++ == 0) use->arm = reach;
         if (!wasm__scan_event(s, at, reach, &use->first_set, &use->last_set)) return;
     }
@@ -25018,7 +25043,7 @@ static void wasm__scan_local(wasm__local_scan_t* s, uint8_t op, uint32_t index, 
     use->loop = wasm__scan_outermost_loop(s, t->local_events[use->first_set - 1u].at);
 }
 
-static void wasm__scan_open_arm(wasm__local_scan_t* s, int is_block) {
+static void wasm__scan_open_arm(wasm__local_scan_t* s, uint32_t at, int is_block) {
     wasm__lower_t* t = s->t;
     void* arms = t->arms;
 
@@ -25028,7 +25053,9 @@ static void wasm__scan_open_arm(wasm__local_scan_t* s, int is_block) {
     t->arms[t->num_arms].exits = s->has_try || s->depth >= WASM__EXIT_BITS ? WASM__ANY_EXIT : 0u;
     t->arms[t->num_arms].depth = s->depth;
     t->arms[t->num_arms].is_block = is_block;
+    t->arms[t->num_arms].start = at;
     t->arms[t->num_arms].end = 0;
+    t->arms[t->num_arms].counter = 0;
     s->open[s->depth] = t->num_arms++;
 }
 
@@ -25065,13 +25092,13 @@ static void wasm__scan_control(wasm__local_scan_t* s, uint8_t op, uint32_t at, w
                 s->loops[s->num_open_loops] = t->num_arms;
                 s->starts[s->num_open_loops++] = at;
             }
-            wasm__scan_open_arm(s, op == 0x02);
+            wasm__scan_open_arm(s, at, op == 0x02);
             break;
         case 0x05:
         case 0x07:
         case 0x19:
             wasm__scan_close_arm(s, at);
-            wasm__scan_open_arm(s, 0);
+            wasm__scan_open_arm(s, at, 0);
             break;
         case 0x0B:
         case 0x18:
@@ -25082,7 +25109,9 @@ static void wasm__scan_control(wasm__local_scan_t* s, uint8_t op, uint32_t at, w
             break;
         case 0x0C:
         case 0x0D:
-            wasm__scan_branch(s, wasm__read_leb128_u32(r));
+            i = wasm__read_leb128_u32(r);
+            wasm__scan_branch(s, i);
+            if (op == 0x0D && s->counter != 0) t->arms[s->open[s->depth - i]].counter = s->counter;
             s->is_dead |= op == 0x0C;
             return;
         case 0x0E:
@@ -25132,7 +25161,8 @@ WASM_PRIVATE int wasm__lower_scan_locals(wasm__lower_t* t, uint32_t num_params) 
     s.loops = s.open + max_open;
     s.starts = s.loops + max_open;
     for (i = 0; i < num_params; i++) t->local_uses[t->local_slots ? t->local_slots[i] : i].is_early = 1;
-    wasm__scan_open_arm(&s, 0);
+    wasm__scan_open_arm(&s, 0, 0);
+    t->arm_cursor = 1;
     r.ptr = t->func->code;
     r.end = r.ptr + t->func->code_len;
     r.malformed = 0;
@@ -25141,20 +25171,30 @@ WASM_PRIVATE int wasm__lower_scan_locals(wasm__lower_t* t, uint32_t num_params) 
         uint8_t op = *r.ptr++;
 
         if (op >= 0x20 && op <= 0x22) {
-            uint32_t index = wasm__read_leb128_u32(&r);
+            uint32_t index = *r.ptr < 0x80u ? *r.ptr++ : wasm__read_leb128_u32(&r);
 
             wasm__scan_local(&s, op, index, at, r.ptr);
+        } else if (op >= 0x45 && op <= 0xC4) {
+            s.step = s.step == 2u && (op == 0x6A || op == 0x6B || op == 0x7C || op == 0x7D) ? 3u : 0u;
+            if (op > 0x5A) s.counter = 0;
+        } else if (op == 0x41 || op == 0x42) {
+            const uint8_t* operand = r.ptr;
+
+            r.ptr = wasm__skip_leb(operand);
+            s.step = s.step == 1u && r.ptr - operand <= 2 ? 2u : 0u;
+            if (r.ptr - operand > 2) s.counter = 0;
+        } else if (op >= 0x28 && op <= 0x3E && r.ptr[0] < 0x40u && r.ptr[1] < 0x80u) {
+            r.ptr += 2;
+            s.step = 0;
+            s.counter = 0;
         } else if (op < 0x20 || op >= 0xD5) {
             s.step = 0;
             wasm__scan_control(&s, op, at, &r);
+            s.counter = 0;
         } else {
-            const uint8_t* operand = r.ptr;
-
+            s.step = 0;
+            s.counter = 0;
             wasm__skip_immediates(op, &r);
-            if (s.step == 1u && (op == 0x41 || op == 0x42) && r.ptr - operand <= 2)
-                s.step = 2;
-            else
-                s.step = s.step == 2u && (op == 0x6A || op == 0x6B || op == 0x7C || op == 0x7D) ? 3u : 0u;
         }
     }
     wasm__free(a, s.open);
@@ -25328,6 +25368,7 @@ WASM_PRIVATE void wasm__lower_cont(wasm__lower_t* t, uint8_t op);
 typedef struct wasm__cond_t {
     wasm__operand_t value;
     wasm__last_op_t test; /* kind is WASM__LAST_NONE if there is only the value */
+    uint32_t counter; /* slot + 1 of the local the branch also steps, or 0 */
 } wasm__cond_t;
 
 /* Branches to label depth, passing it the top operands, if cond is nonzero. */
@@ -25660,6 +25701,7 @@ WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t) {
 WASM_PRIVATE void wasm__lower_forget(wasm__lower_t* t) {
     t->acc.i = t->acc.f64 = t->acc.f32 = t->acc.v128 = WASM__NO_SLOT;
     t->last.kind = WASM__LAST_NONE;
+    t->add.kind = WASM__LAST_NONE;
 }
 
 WASM_PRIVATE void wasm__lower_forget_floats(wasm__lower_t* t) {
@@ -25806,6 +25848,7 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
             if (dst == e->slot && wasm__lower_fits16((int64_t)e->imm) && wasm__lower_set_last(t, WASM__LAST_ADD)) {
                 t->last.is_64 = e->is_64;
                 t->last.x = *e;
+                t->add = t->last;
             }
             return;
         case WASM__E_SCALED:
@@ -25964,7 +26007,14 @@ static void wasm__lower_charge(wasm__lower_t* t) {
 static void wasm__lower_instruction(wasm__lower_t* t) {
     uint8_t op = wasm__read_u8(&t->r);
 
-    if (op == 0xFC)
+    if ((op >= 0x41 && op <= 0xC4) || (op >= 0x20 && op <= 0x24) || (op >= 0x1A && op <= 0x1C) ||
+        (op >= 0xD0 && op <= 0xD2))
+        wasm__lower_scalar(t, op);
+    else if (op >= 0x28 && op <= 0x40)
+        wasm__lower_memory(t, op);
+    else if (op <= 0x05 || (op >= 0x0B && op <= 0x15))
+        wasm__lower_control(t, op);
+    else if (op == 0xFC)
         wasm__lower_prefixed(t);
     else if (op == 0xFB || (op >= 0xD3 && op <= 0xD6))
         wasm__lower_gc(t, op);
@@ -25978,13 +26028,6 @@ static void wasm__lower_instruction(wasm__lower_t* t) {
         wasm__lower_bulk(t, op, 0);
     else if ((op >= 0x06 && op <= 0x0A) || op == 0x18 || op == 0x19 || op == 0x1F)
         wasm__lower_exceptions(t, op);
-    else if (op == 0x3F || op == 0x40 || (op >= 0x28 && op <= 0x3E))
-        wasm__lower_memory(t, op);
-    else if (op <= 0x05 || (op >= 0x0B && op <= 0x15))
-        wasm__lower_control(t, op);
-    else if ((op >= 0x1A && op <= 0x1C) || (op >= 0x20 && op <= 0x24) || (op >= 0x41 && op <= 0xC4) ||
-             (op >= 0xD0 && op <= 0xD2))
-        wasm__lower_scalar(t, op);
     else
         t->r.malformed = 1;
 }
@@ -26895,6 +26938,7 @@ WASM_PRIVATE void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* blo
 static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     wasm__cond_t cond;
 
+    cond.counter = 0;
     cond.value = wasm__lower_pop(t);
     cond.test = t->last;
     if (cond.value.kind == WASM__E_TEMP && t->last.dst == cond.value.slot &&
@@ -26906,6 +26950,24 @@ static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     return cond;
 }
 
+/* Emits the op that adds step to the local test compares and goes to target, back words past the start of a loop, if test
+ * then holds. */
+static void wasm__lower_count(wasm__lower_t* t, const wasm__loop_test_t* test, int64_t step, uint32_t back) {
+    uint32_t op = (test->is_64 ? WASM__OP_count64_eq_s : WASM__OP_count32_eq_s) + test->cmp * 2u + test->is_imm;
+
+    wasm__lower_trap_op(t, op, wasm__lower_pack(test->x, test->y, 0));
+    wasm__lower_word(t, (uint32_t)step | ((uint64_t)back << 32));
+    wasm__lower_def(t, test->x, WASM__ACC_INT);
+    t->last.kind = WASM__LAST_NONE;
+}
+
+/* Records test, which the two-word branch just emitted is taken on, in the loops that start with it. */
+static void wasm__lower_note_loop_test(wasm__lower_t* t, const wasm__loop_test_t* test) {
+    uint32_t i;
+
+    for (i = t->num_blocks; i > 0 && t->blocks[i - 1u].start == t->last.at; i--) t->blocks[i - 1u].leave = *test;
+}
+
 /* Emits a branch taken if cond is nonzero or, if on_zero, zero. Returns the index of its distance word, the one
  * after the op's first; is_loop marks a branch that polls. */
 static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, int on_zero, int is_loop) {
@@ -26915,7 +26977,10 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     uint64_t operands;
     int64_t imm = 0;
     int has_word = 0;
+    wasm__loop_test_t count;
     uint32_t op;
+
+    memset(&count, 0, sizeof(count));
 
     if (test->kind == WASM__LAST_REF_TEST) {
         wasm__lower_ref_branch(t, test, on_zero, is_loop);
@@ -26923,8 +26988,9 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
         return t->last.at + 1u;
     }
     if (test->kind == WASM__LAST_INT_CMP) {
-        op = (test->is_64 ? WASM__OP_b_i64_eq_ss : WASM__OP_b_i32_eq_ss) +
-             (on_zero ? wasm__lower_inverse_cmp(test->cmp) : test->cmp) * 14u;
+        uint32_t cmp = on_zero ? wasm__lower_inverse_cmp(test->cmp) : test->cmp;
+
+        op = (test->is_64 ? WASM__OP_b_i64_eq_ss : WASM__OP_b_i32_eq_ss) + cmp * 14u;
         operands = wasm__lower_pack(x, y, 0);
         if (test->y.kind == WASM__E_CONST) {
             imm = test->is_64 ? (int64_t)test->y.imm : (int64_t)(int32_t)(uint32_t)test->y.imm;
@@ -26933,6 +26999,24 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             operands = wasm__lower_pack(wasm__lower_use(t, x, 0), has_word ? 0u : (uint32_t)imm, 0);
         } else {
             op += (is_loop ? 5u : 0u) + wasm__lower_variant(t->acc.i, x, y);
+        }
+        if (!has_word && t->gap == WASM__NO_SLOT && test->x.kind == WASM__E_LOCAL && !test->x.dirty) {
+            count.is_known = 1;
+            count.is_64 = (uint8_t)test->is_64;
+            count.is_imm = test->y.kind == WASM__E_CONST;
+            count.cmp = (uint8_t)cmp;
+            count.x = x;
+            count.y = count.is_imm ? (uint32_t)imm : y;
+        }
+        if (is_loop && count.is_known && t->add.kind == WASM__LAST_ADD && t->add.at + 2u == t->len &&
+            t->last.at == t->add.at + 2u && t->add.dst == x && t->add.is_64 == test->is_64 && (count.is_imm || y != x)) {
+            t->last = t->add;
+            wasm__lower_undo(t);
+            wasm__lower_count(t, &count, (int64_t)t->add.x.imm, 0);
+            t->add.kind = WASM__LAST_NONE;
+            cond->counter = x + 1u;
+            wasm__lower_end_charge(t);
+            return t->last.at + 1u;
         }
     } else if (test->kind == WASM__LAST_FLT_CMP) {
         op = (test->is_64 ? WASM__OP_b_f64_eq_nz_ss : WASM__OP_b_f32_eq_nz_ss) + test->cmp * 12u + (on_zero ? 6u : 0u) +
@@ -26951,6 +27035,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     else
         wasm__lower_op(t, op, operands);
     if (has_word) wasm__lower_word(t, (uint64_t)imm);
+    if (count.is_known) wasm__lower_note_loop_test(t, &count);
     wasm__lower_end_charge(t);
     return t->last.at + 1u;
 }
@@ -27032,7 +27117,21 @@ WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
     int is_loop = block->opcode == 0x03;
     uint32_t kind = t->last.kind;
 
-    if (is_loop && kind == WASM__LAST_ADD) {
+    if (is_loop && block->leave.is_known &&
+        (kind != WASM__LAST_ADD || (t->last.dst == block->leave.x && t->last.is_64 == block->leave.is_64 &&
+                                    (block->leave.is_imm || block->leave.y != block->leave.x)))) {
+        wasm__loop_test_t test = block->leave;
+        int64_t step = 0;
+
+        if (kind == WASM__LAST_ADD) {
+            step = (int64_t)t->last.x.imm;
+            wasm__lower_undo(t);
+        }
+        test.cmp = (uint8_t)wasm__lower_inverse_cmp(test.cmp);
+        wasm__lower_count(t, &test, step, 2);
+        wasm__lower_set_distance(t, t->last.at + 1u, t->last.at, block->start + 2u);
+        wasm__lower_trap_op(t, WASM__OP_brl, 0);
+    } else if (is_loop && kind == WASM__LAST_ADD) {
         wasm__last_op_t add = t->last;
 
         wasm__lower_undo(t);
@@ -27104,7 +27203,12 @@ WASM_PRIVATE void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond
     wasm__lower_prepare_jump(t, depth);
     if (block->opcode != 0 && wasm__lower_in_place(t, block)) {
         word = wasm__lower_cond_branch(t, &cond, 0, block->opcode == 0x03);
-        wasm__lower_aim(t, block, word, word - 1u);
+        if (cond.counter != 0 && cond.counter == block->counter) {
+            t->code[word + 1u] |= UINT64_C(2) << 32;
+            wasm__lower_set_distance(t, word, word - 1u, block->start + 2u);
+        } else {
+            wasm__lower_aim(t, block, word, word - 1u);
+        }
         return;
     }
     word = wasm__lower_cond_branch(t, &cond, 1, 0);
@@ -27220,6 +27324,34 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     wasm__lower_push_types(t, type->results, type->num_results);
 }
 
+/* Returns whether the first or second instruction t's reader comes to is a get of the local at slot, after only gets. */
+static int wasm__lower_gets_next(const wasm__lower_t* t, uint32_t slot) {
+    wasm__reader_t r = t->r;
+    uint32_t i;
+
+    for (i = 0; i < 2u && *r.ptr == 0x20; i++) {
+        uint32_t index;
+
+        r.ptr++;
+        index = wasm__read_leb128_u32(&r);
+        if ((t->local_slots ? t->local_slots[index] : index) == slot) return 1;
+    }
+    return 0;
+}
+
+/* Emits the load of the counter of the loop just opened into the accumulator, if it has one that is needed at once. */
+static void wasm__lower_load_counter(wasm__lower_t* t) {
+    uint32_t counter;
+
+    while (t->arm_cursor < t->num_arms && t->arms[t->arm_cursor].start < t->at) t->arm_cursor++;
+    if (t->arm_cursor == t->num_arms || t->arms[t->arm_cursor].start != t->at || t->is_metered) return;
+    counter = t->arms[t->arm_cursor].counter;
+    if (counter == 0 || !wasm__lower_gets_next(t, counter - 1u)) return;
+    wasm__lower_op(t, WASM__OP_lda, counter - 1u);
+    t->blocks[t->num_blocks - 1u].counter = counter;
+    t->acc.i = counter - 1u;
+}
+
 /* Translates block, loop, or if. */
 static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
     wasm__blocktype_t type;
@@ -27242,6 +27374,7 @@ static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
             wasm__lower_mark(t, (uint32_t)(t->r.ptr - t->func->code));
         }
         wasm__lower_open(t, op, &type);
+        if (op == 0x03) wasm__lower_load_counter(t);
         return;
     }
     if (*t->r.ptr == 0x0C && type.param_arity == 0 && !t->is_metered && !wasm__lower_plainly(t)) {
@@ -32411,6 +32544,34 @@ WASM__BRANCH(b_tst_z_a, 2, taken = (a & WASM__W1) == 0)
 WASM__OP_INT_CMPS(WASM__INT_BR, b_i32_, uint32_t, int32_t)
 WASM__OP_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
 #undef WASM__INT_BR
+
+#define WASM__COUNT_OP(name, T, S, Y, e)                                   \
+    WASM__OP(name) {                                                       \
+        typedef T ut;                                                      \
+        typedef S st;                                                      \
+        const uint64_t w = pc[1];                                          \
+        const uint64_t step = pc[2];                                       \
+        const ut x = (ut)(WASM__U(WASM__W0) + (uint64_t)(int64_t)(int32_t)(uint32_t)step); \
+        const ut y = (ut)(Y);                                              \
+        (void)sizeof(st);                                                  \
+        WASM__U(WASM__W0) = a = x;                                         \
+        if (e) {                                                           \
+            pc += WASM__WI;                                                \
+            if (WASM__UNLIKELY(wasm__run_interrupted(rt))) {               \
+                pc -= step >> 32;                                          \
+                WASM__INTERRUPTED();                                       \
+            }                                                              \
+            WASM__DISPATCH();                                              \
+        }                                                                  \
+        WASM__NEXT(3);                                                     \
+    }
+#define WASM__COUNT(n, e, p, T, S)                               \
+    WASM__COUNT_OP(p##n##_s, T, S, WASM__U(WASM__W1), e)         \
+    WASM__COUNT_OP(p##n##_i, T, S, WASM__IMM16, e)
+WASM__OP_INT_CMPS(WASM__COUNT, count32_, uint32_t, int32_t)
+WASM__OP_INT_CMPS(WASM__COUNT, count64_, uint64_t, int64_t)
+#undef WASM__COUNT
+#undef WASM__COUNT_OP
 #undef WASM__IMM16
 #undef WASM__BR_CMP
 

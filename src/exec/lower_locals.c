@@ -24,6 +24,7 @@ typedef struct wasm__local_scan_t {
     int is_dead;
     uint32_t step;    /* instructions of a get, a small constant, and an addition just read */
     uint32_t step_of; /* the slot of the get */
+    uint32_t counter; /* slot + 1 of a local stepped just before a comparison being read, or 0 */
 } wasm__local_scan_t;
 
 static const uint8_t* wasm__skip_leb(const uint8_t* p) {
@@ -107,6 +108,7 @@ static void wasm__scan_local(wasm__local_scan_t* s, uint8_t op, uint32_t index, 
     if (op != 0x20) {
         uint32_t reach = wasm__scan_reach(s);
 
+        s->counter = s->step == 3u && s->step_of == slot ? slot + 1u : 0u;
         if (use->num_sets++ == 0) use->arm = reach;
         if (!wasm__scan_event(s, at, reach, &use->first_set, &use->last_set)) return;
     }
@@ -125,7 +127,7 @@ static void wasm__scan_local(wasm__local_scan_t* s, uint8_t op, uint32_t index, 
     use->loop = wasm__scan_outermost_loop(s, t->local_events[use->first_set - 1u].at);
 }
 
-static void wasm__scan_open_arm(wasm__local_scan_t* s, int is_block) {
+static void wasm__scan_open_arm(wasm__local_scan_t* s, uint32_t at, int is_block) {
     wasm__lower_t* t = s->t;
     void* arms = t->arms;
 
@@ -135,7 +137,9 @@ static void wasm__scan_open_arm(wasm__local_scan_t* s, int is_block) {
     t->arms[t->num_arms].exits = s->has_try || s->depth >= WASM__EXIT_BITS ? WASM__ANY_EXIT : 0u;
     t->arms[t->num_arms].depth = s->depth;
     t->arms[t->num_arms].is_block = is_block;
+    t->arms[t->num_arms].start = at;
     t->arms[t->num_arms].end = 0;
+    t->arms[t->num_arms].counter = 0;
     s->open[s->depth] = t->num_arms++;
 }
 
@@ -172,13 +176,13 @@ static void wasm__scan_control(wasm__local_scan_t* s, uint8_t op, uint32_t at, w
                 s->loops[s->num_open_loops] = t->num_arms;
                 s->starts[s->num_open_loops++] = at;
             }
-            wasm__scan_open_arm(s, op == 0x02);
+            wasm__scan_open_arm(s, at, op == 0x02);
             break;
         case 0x05:
         case 0x07:
         case 0x19:
             wasm__scan_close_arm(s, at);
-            wasm__scan_open_arm(s, 0);
+            wasm__scan_open_arm(s, at, 0);
             break;
         case 0x0B:
         case 0x18:
@@ -189,7 +193,9 @@ static void wasm__scan_control(wasm__local_scan_t* s, uint8_t op, uint32_t at, w
             break;
         case 0x0C:
         case 0x0D:
-            wasm__scan_branch(s, wasm__read_leb128_u32(r));
+            i = wasm__read_leb128_u32(r);
+            wasm__scan_branch(s, i);
+            if (op == 0x0D && s->counter != 0) t->arms[s->open[s->depth - i]].counter = s->counter;
             s->is_dead |= op == 0x0C;
             return;
         case 0x0E:
@@ -239,7 +245,8 @@ WASM_PRIVATE int wasm__lower_scan_locals(wasm__lower_t* t, uint32_t num_params) 
     s.loops = s.open + max_open;
     s.starts = s.loops + max_open;
     for (i = 0; i < num_params; i++) t->local_uses[t->local_slots ? t->local_slots[i] : i].is_early = 1;
-    wasm__scan_open_arm(&s, 0);
+    wasm__scan_open_arm(&s, 0, 0);
+    t->arm_cursor = 1;
     r.ptr = t->func->code;
     r.end = r.ptr + t->func->code_len;
     r.malformed = 0;
@@ -248,20 +255,30 @@ WASM_PRIVATE int wasm__lower_scan_locals(wasm__lower_t* t, uint32_t num_params) 
         uint8_t op = *r.ptr++;
 
         if (op >= 0x20 && op <= 0x22) {
-            uint32_t index = wasm__read_leb128_u32(&r);
+            uint32_t index = *r.ptr < 0x80u ? *r.ptr++ : wasm__read_leb128_u32(&r);
 
             wasm__scan_local(&s, op, index, at, r.ptr);
+        } else if (op >= 0x45 && op <= 0xC4) {
+            s.step = s.step == 2u && (op == 0x6A || op == 0x6B || op == 0x7C || op == 0x7D) ? 3u : 0u;
+            if (op > 0x5A) s.counter = 0;
+        } else if (op == 0x41 || op == 0x42) {
+            const uint8_t* operand = r.ptr;
+
+            r.ptr = wasm__skip_leb(operand);
+            s.step = s.step == 1u && r.ptr - operand <= 2 ? 2u : 0u;
+            if (r.ptr - operand > 2) s.counter = 0;
+        } else if (op >= 0x28 && op <= 0x3E && r.ptr[0] < 0x40u && r.ptr[1] < 0x80u) {
+            r.ptr += 2;
+            s.step = 0;
+            s.counter = 0;
         } else if (op < 0x20 || op >= 0xD5) {
             s.step = 0;
             wasm__scan_control(&s, op, at, &r);
+            s.counter = 0;
         } else {
-            const uint8_t* operand = r.ptr;
-
+            s.step = 0;
+            s.counter = 0;
             wasm__skip_immediates(op, &r);
-            if (s.step == 1u && (op == 0x41 || op == 0x42) && r.ptr - operand <= 2)
-                s.step = 2;
-            else
-                s.step = s.step == 2u && (op == 0x6A || op == 0x6B || op == 0x7C || op == 0x7D) ? 3u : 0u;
         }
     }
     wasm__free(a, s.open);

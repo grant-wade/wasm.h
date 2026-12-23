@@ -2372,7 +2372,19 @@ static void loop_statement(gen_t* g, int depth) {
         sink_all(g, &params);
         statements(g, 4, depth);
         operands(g, &params, depth);
-        count_down(g, counter, 1);
+        if (chance(g, 20)) {
+            count_down(g, counter, 0);
+            open_block(g, 0x02, LABEL_CLOSED, &none, &none);
+            condition(g, depth);
+            op_u(g, 0x0D, 0);
+            count_down(g, counter, 0);
+            close_block(g);
+            local_op(g, 0x20, counter);
+            int_const(g, t, 0);
+            op(g, t == I64 ? 0x55u : 0x4Au);
+        } else {
+            count_down(g, counter, 1);
+        }
         op_u(g, 0x0D, 0);
         sink_all(g, &params);
         operands(g, &results, depth);

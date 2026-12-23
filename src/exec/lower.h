@@ -35,6 +35,16 @@ typedef struct wasm__operand_t {
     uint64_t imm;   /* constant bits, or a sign-extended 32-bit addend */
 } wasm__operand_t;
 
+/* A comparison of the local at slot x with the one at slot y, or if is_imm the immediate y. */
+typedef struct wasm__loop_test_t {
+    uint8_t is_known; /* the rest is set */
+    uint8_t is_64;
+    uint8_t is_imm;
+    uint8_t cmp; /* in the order of ops.h's list */
+    uint32_t x;
+    uint32_t y;
+} wasm__loop_test_t;
+
 /* An open block. */
 typedef struct wasm__block_t {
     uint8_t opcode;           /* 0 for the function body */
@@ -45,6 +55,8 @@ typedef struct wasm__block_t {
     const wasm_valtype_t* results; /* NULL if inline_result is the only one */
     wasm_valtype_t inline_result;
     uint32_t start;      /* loop: word index of the body */
+    uint32_t counter;    /* loop: slot + 1 of the local the two-word op it starts with loads into the accumulator, or 0 */
+    wasm__loop_test_t leave; /* loop: when the two-word branch it starts with is taken */
     uint32_t fixups;     /* index + 1 of the first fixup to its end */
     uint32_t if_fixup;   /* index + 1 of the fixup to its else body */
     uint32_t init_mark;  /* locals initialized when it opened */
@@ -118,8 +130,10 @@ typedef struct wasm__local_event_t {
 typedef struct wasm__arm_t {
     uint64_t exits; /* bit n: control may go on from it at the label of the block at depth n, or run off the end of that */
     uint32_t depth;
-    uint32_t end;  /* offset of the instruction that ends it */
-    int is_block; /* it is all of a block or the body */
+    uint32_t start;   /* offset of the instruction that starts it */
+    uint32_t end;     /* offset of the instruction that ends it */
+    uint32_t counter; /* of a loop: slot + 1 of the local stepped and compared by the last branch to it that does so, or 0 */
+    int is_block;     /* it is all of a block or the body */
 } wasm__arm_t;
 
 /* The op just emitted, while no label follows it, for a later one to absorb. */
@@ -178,6 +192,7 @@ typedef struct wasm__lower_t {
     wasm__arm_t* arms; /* by offset */
     uint32_t num_arms;
     uint32_t arms_cap;
+    uint32_t arm_cursor; /* index of the first arm, not counting the body, not known to start before the translation */
     uint8_t* init;      /* whether each local has been set on every path to here */
     uint32_t* init_log; /* locals in the order they were set */
     uint32_t num_init;
@@ -190,6 +205,7 @@ typedef struct wasm__lower_t {
     uint32_t put_from;   /* wide frames: the slot wasm__lower_def moves the result to, or WASM__NO_SLOT */
     wasm__accs_t acc;
     wasm__last_op_t last;
+    wasm__last_op_t add; /* the last op of kind WASM__LAST_ADD */
     int is_metered;     /* emit charges */
     int mem_64;         /* memory 0 has 64-bit addresses */
     uint64_t mem_bytes; /* its declared minimum size */

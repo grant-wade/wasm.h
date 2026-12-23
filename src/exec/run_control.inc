@@ -50,6 +50,34 @@ WASM__BRANCH(b_tst_z_a, 2, taken = (a & WASM__W1) == 0)
 WASM__OP_INT_CMPS(WASM__INT_BR, b_i32_, uint32_t, int32_t)
 WASM__OP_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
 #undef WASM__INT_BR
+
+#define WASM__COUNT_OP(name, T, S, Y, e)                                   \
+    WASM__OP(name) {                                                       \
+        typedef T ut;                                                      \
+        typedef S st;                                                      \
+        const uint64_t w = pc[1];                                          \
+        const uint64_t step = pc[2];                                       \
+        const ut x = (ut)(WASM__U(WASM__W0) + (uint64_t)(int64_t)(int32_t)(uint32_t)step); \
+        const ut y = (ut)(Y);                                              \
+        (void)sizeof(st);                                                  \
+        WASM__U(WASM__W0) = a = x;                                         \
+        if (e) {                                                           \
+            pc += WASM__WI;                                                \
+            if (WASM__UNLIKELY(wasm__run_interrupted(rt))) {               \
+                pc -= step >> 32;                                          \
+                WASM__INTERRUPTED();                                       \
+            }                                                              \
+            WASM__DISPATCH();                                              \
+        }                                                                  \
+        WASM__NEXT(3);                                                     \
+    }
+#define WASM__COUNT(n, e, p, T, S)                               \
+    WASM__COUNT_OP(p##n##_s, T, S, WASM__U(WASM__W1), e)         \
+    WASM__COUNT_OP(p##n##_i, T, S, WASM__IMM16, e)
+WASM__OP_INT_CMPS(WASM__COUNT, count32_, uint32_t, int32_t)
+WASM__OP_INT_CMPS(WASM__COUNT, count64_, uint64_t, int64_t)
+#undef WASM__COUNT
+#undef WASM__COUNT_OP
 #undef WASM__IMM16
 #undef WASM__BR_CMP
 

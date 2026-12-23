@@ -2029,6 +2029,131 @@ TEST(test_lowering_sets_locals_to_sums_before_a_loop_branch) {
     wasm_destroy(&rt);
 }
 
+/* (module (import "host" "tick" (func $tick (param i32) (result i32)))
+     (func (export "up") (param $n i32) (result i32) (local $i i32) (local $sum i32)
+       (block $done
+         (loop $again
+           (br_if $done (i32.ge_s (local.get $i) (local.get $n)))
+           (drop (i32.div_s (local.get $n) (local.get $n)))
+           (local.set $sum (i32.add (local.get $sum) (call $tick (local.get $i))))
+           (local.set $i (i32.add (local.get $i) (i32.const 1)))
+           (br $again)))
+       (local.get $sum))
+     (func (export "down") (param $n i32) (result i32) (local $sum i32)
+       (loop $again
+         (local.set $sum (i32.add (local.get $sum) (local.get $n)))
+         (drop (call $tick (local.get $n)))
+         (br_if $again (i32.gt_s (local.tee $n (i32.sub (local.get $n) (i32.const 1))) (i32.const 0))))
+       (local.get $sum))
+     (func (export "low") (param $n i32) (result i32) (local $i i64)
+       (block $done
+         (loop $again
+           (br_if $done (i32.ge_s (i32.wrap_i64 (local.get $i)) (local.get $n)))
+           (local.set $i (i64.add (local.get $i) (i64.const 0x100000001)))
+           (br $again)))
+       (i32.wrap_i64 (i64.shr_u (local.get $i) (i64.const 32))))
+     (func (export "itself") (param $n i32) (result i32)
+       (loop $again
+         (local.set $n (i32.add (local.get $n) (i32.const 1)))
+         (br_if $again (i32.gt_s (local.get $n) (local.get $n))))
+       (local.get $n))
+     (func (export "both") (param $n i32) (result i32) (local $i i32) (local $sum i32)
+       (loop $again
+         (local.set $sum (i32.mul (i32.add (local.get $n) (local.get $sum)) (i32.const 3)))
+         (br_if $again (i32.lt_s (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 3)))
+         (local.set $i (i32.const 1))
+         (br_if $again (i32.gt_s (local.tee $n (i32.sub (local.get $n) (i32.const 1))) (i32.const 0))))
+       (local.get $sum))) */
+static const uint8_t wasm_test_counting_sections[] = {
+    0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x02, 0x0D, 0x01, 0x04, 0x68, 0x6F, 0x73, 0x74, 0x04,
+    0x74, 0x69, 0x63, 0x6B, 0x00, 0x00, 0x03, 0x06, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x07, 0x23, 0x05,
+    0x02, 0x75, 0x70, 0x00, 0x01, 0x04, 0x64, 0x6F, 0x77, 0x6E, 0x00, 0x02, 0x03, 0x6C, 0x6F, 0x77, 0x00,
+    0x03, 0x06, 0x69, 0x74, 0x73, 0x65, 0x6C, 0x66, 0x00, 0x04, 0x04, 0x62, 0x6F, 0x74, 0x68, 0x00, 0x05,
+    0x0A, 0xBB, 0x01, 0x05, 0x2B, 0x01, 0x02, 0x7F, 0x02, 0x40, 0x03, 0x40, 0x20, 0x01, 0x20, 0x00, 0x4E,
+    0x0D, 0x01, 0x20, 0x00, 0x20, 0x00, 0x6D, 0x1A, 0x20, 0x02, 0x20, 0x01, 0x10, 0x00, 0x6A, 0x21, 0x02,
+    0x20, 0x01, 0x41, 0x01, 0x6A, 0x21, 0x01, 0x0C, 0x00, 0x0B, 0x0B, 0x20, 0x02, 0x0B, 0x21, 0x01, 0x01,
+    0x7F, 0x03, 0x40, 0x20, 0x01, 0x20, 0x00, 0x6A, 0x21, 0x01, 0x20, 0x00, 0x10, 0x00, 0x1A, 0x20, 0x00,
+    0x41, 0x01, 0x6B, 0x22, 0x00, 0x41, 0x00, 0x4A, 0x0D, 0x00, 0x0B, 0x20, 0x01, 0x0B, 0x25, 0x01, 0x01,
+    0x7E, 0x02, 0x40, 0x03, 0x40, 0x20, 0x01, 0xA7, 0x20, 0x00, 0x4E, 0x0D, 0x01, 0x20, 0x01, 0x42, 0x81,
+    0x80, 0x80, 0x80, 0x10, 0x7C, 0x21, 0x01, 0x0C, 0x00, 0x0B, 0x0B, 0x20, 0x01, 0x42, 0x20, 0x88, 0xA7,
+    0x0B, 0x15, 0x00, 0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x21, 0x00, 0x20, 0x00, 0x20, 0x00, 0x4A,
+    0x0D, 0x00, 0x0B, 0x20, 0x00, 0x0B, 0x2F, 0x01, 0x02, 0x7F, 0x03, 0x40, 0x20, 0x00, 0x20, 0x02, 0x6A,
+    0x41, 0x03, 0x6C, 0x21, 0x02, 0x20, 0x01, 0x41, 0x01, 0x6A, 0x22, 0x01, 0x41, 0x03, 0x48, 0x0D, 0x00,
+    0x41, 0x01, 0x21, 0x01, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x41, 0x00, 0x4A, 0x0D, 0x00, 0x0B,
+    0x20, 0x02, 0x0B
+};
+
+/* Loops that count return the same, and stop where they start, whichever iteration an interrupt falls in. */
+TEST(test_counting_loops_stop_where_they_start) {
+    static const struct {
+        const char* name;
+        uint32_t offset; /* of the first instruction of the loop */
+        int32_t result;
+        uint32_t stops; /* iterations after which another branch to the loop's start follows */
+    } cases[] = { { "up", 4, 22, 4 }, { "down", 2, 10, 3 } };
+    size_t i;
+    uint32_t at;
+
+    for (i = 0; i < COUNTOF(cases); i++) {
+        for (at = 0; at <= 4u; at++) {
+            wasm_test_tick_t tick = { 0, 0, 0, 0 };
+            wasm_value_t arg = wasm_i32(4);
+            wasm_value_t result = wasm_i32(0);
+            wasm_runtime_t rt;
+            wasm_module_t* m;
+            wasm_error_t err;
+
+            tick.interrupt_at = at;
+            wasm_init(&rt);
+            WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "host", "tick", "i(i)", wasm_test_tick, &tick));
+            m = wasm_test_load_sections(&rt, wasm_test_counting_sections, sizeof(wasm_test_counting_sections));
+            CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+            if (m) {
+                err = wasm_call(m, cases[i].name, &arg, 1, &result, 1);
+                if (at > 0 && at <= cases[i].stops) {
+                    uint32_t offset = 0;
+
+                    CHECK_MSG(t, err == WASM_ERR_INTERRUPTED, "%s", wasm_error_string(err));
+                    WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &offset));
+                    WASM_CHECK_I32(t, offset, cases[i].offset);
+                    WASM_CHECK_I32(t, tick.calls, at);
+                    err = wasm_runtime_resume(&rt, NULL, 0, &result, 1);
+                }
+                WASM_CHECK_OK(t, err);
+                WASM_CHECK_I32(t, result.of.i32, cases[i].result);
+            }
+            wasm_module_free(m);
+            wasm_destroy(&rt);
+        }
+    }
+}
+
+/* A loop may test the low half of a 64-bit local, compare the local it counts with to itself, or count with two. */
+TEST(test_counting_loops_keep_what_they_compare) {
+    static const struct {
+        const char* name;
+        int32_t result;
+    } cases[] = { { "low", 4 }, { "itself", 5 }, { "both", 116868 } };
+    wasm_test_tick_t tick = { 0, 0, 0, 0 };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    size_t i;
+
+    wasm_init(&rt);
+    WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "host", "tick", "i(i)", wasm_test_tick, &tick));
+    m = wasm_test_load_sections(&rt, wasm_test_counting_sections, sizeof(wasm_test_counting_sections));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    for (i = 0; m && i < COUNTOF(cases); i++) {
+        wasm_value_t arg = wasm_i32(4);
+        wasm_value_t result = wasm_i32(0);
+
+        WASM_CHECK_OK(t, wasm_call(m, cases[i].name, &arg, 1, &result, 1));
+        WASM_CHECK_I32(t, result.of.i32, cases[i].result);
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 static const test_case exec_translate_cases[] = {
     { "0xFC immediates are skipped while scanning dead branches", test_prefixed_opcode_in_dead_branch },
     { "loader: control-target scan accepts signed i32.const encodings", test_control_target_scan_accepts_signed_i32_const_leb },
@@ -2042,6 +2167,8 @@ static const test_case exec_translate_cases[] = {
     { "translation: a loop's parameters may have any value when it repeats", test_lowering_forgets_bits_of_loop_parameters },
     { "translation: locals set once keep the value they were given", test_lowering_keeps_values_of_locals_set_once },
     { "translation: a local is set to a sum though a branch to a loop follows", test_lowering_sets_locals_to_sums_before_a_loop_branch },
+    { "translation: counting loops stop where they start", test_counting_loops_stop_where_they_start },
+    { "translation: counting loops keep what they compare", test_counting_loops_keep_what_they_compare },
     { "translation: a local set below hundreds of pending reads leaves them alone", test_lowering_keeps_pending_operands_of_deep_stacks },
     { "translation: frames of more than 65536 slots run every kind of instruction", test_lowering_runs_wide_frames },
 };

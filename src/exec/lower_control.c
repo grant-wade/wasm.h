@@ -119,6 +119,7 @@ WASM_PRIVATE void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* blo
 static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     wasm__cond_t cond;
 
+    cond.counter = 0;
     cond.value = wasm__lower_pop(t);
     cond.test = t->last;
     if (cond.value.kind == WASM__E_TEMP && t->last.dst == cond.value.slot &&
@@ -130,6 +131,24 @@ static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     return cond;
 }
 
+/* Emits the op that adds step to the local test compares and goes to target, back words past the start of a loop, if test
+ * then holds. */
+static void wasm__lower_count(wasm__lower_t* t, const wasm__loop_test_t* test, int64_t step, uint32_t back) {
+    uint32_t op = (test->is_64 ? WASM__OP_count64_eq_s : WASM__OP_count32_eq_s) + test->cmp * 2u + test->is_imm;
+
+    wasm__lower_trap_op(t, op, wasm__lower_pack(test->x, test->y, 0));
+    wasm__lower_word(t, (uint32_t)step | ((uint64_t)back << 32));
+    wasm__lower_def(t, test->x, WASM__ACC_INT);
+    t->last.kind = WASM__LAST_NONE;
+}
+
+/* Records test, which the two-word branch just emitted is taken on, in the loops that start with it. */
+static void wasm__lower_note_loop_test(wasm__lower_t* t, const wasm__loop_test_t* test) {
+    uint32_t i;
+
+    for (i = t->num_blocks; i > 0 && t->blocks[i - 1u].start == t->last.at; i--) t->blocks[i - 1u].leave = *test;
+}
+
 /* Emits a branch taken if cond is nonzero or, if on_zero, zero. Returns the index of its distance word, the one
  * after the op's first; is_loop marks a branch that polls. */
 static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, int on_zero, int is_loop) {
@@ -139,7 +158,10 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     uint64_t operands;
     int64_t imm = 0;
     int has_word = 0;
+    wasm__loop_test_t count;
     uint32_t op;
+
+    memset(&count, 0, sizeof(count));
 
     if (test->kind == WASM__LAST_REF_TEST) {
         wasm__lower_ref_branch(t, test, on_zero, is_loop);
@@ -147,8 +169,9 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
         return t->last.at + 1u;
     }
     if (test->kind == WASM__LAST_INT_CMP) {
-        op = (test->is_64 ? WASM__OP_b_i64_eq_ss : WASM__OP_b_i32_eq_ss) +
-             (on_zero ? wasm__lower_inverse_cmp(test->cmp) : test->cmp) * 14u;
+        uint32_t cmp = on_zero ? wasm__lower_inverse_cmp(test->cmp) : test->cmp;
+
+        op = (test->is_64 ? WASM__OP_b_i64_eq_ss : WASM__OP_b_i32_eq_ss) + cmp * 14u;
         operands = wasm__lower_pack(x, y, 0);
         if (test->y.kind == WASM__E_CONST) {
             imm = test->is_64 ? (int64_t)test->y.imm : (int64_t)(int32_t)(uint32_t)test->y.imm;
@@ -157,6 +180,24 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             operands = wasm__lower_pack(wasm__lower_use(t, x, 0), has_word ? 0u : (uint32_t)imm, 0);
         } else {
             op += (is_loop ? 5u : 0u) + wasm__lower_variant(t->acc.i, x, y);
+        }
+        if (!has_word && t->gap == WASM__NO_SLOT && test->x.kind == WASM__E_LOCAL && !test->x.dirty) {
+            count.is_known = 1;
+            count.is_64 = (uint8_t)test->is_64;
+            count.is_imm = test->y.kind == WASM__E_CONST;
+            count.cmp = (uint8_t)cmp;
+            count.x = x;
+            count.y = count.is_imm ? (uint32_t)imm : y;
+        }
+        if (is_loop && count.is_known && t->add.kind == WASM__LAST_ADD && t->add.at + 2u == t->len &&
+            t->last.at == t->add.at + 2u && t->add.dst == x && t->add.is_64 == test->is_64 && (count.is_imm || y != x)) {
+            t->last = t->add;
+            wasm__lower_undo(t);
+            wasm__lower_count(t, &count, (int64_t)t->add.x.imm, 0);
+            t->add.kind = WASM__LAST_NONE;
+            cond->counter = x + 1u;
+            wasm__lower_end_charge(t);
+            return t->last.at + 1u;
         }
     } else if (test->kind == WASM__LAST_FLT_CMP) {
         op = (test->is_64 ? WASM__OP_b_f64_eq_nz_ss : WASM__OP_b_f32_eq_nz_ss) + test->cmp * 12u + (on_zero ? 6u : 0u) +
@@ -175,6 +216,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     else
         wasm__lower_op(t, op, operands);
     if (has_word) wasm__lower_word(t, (uint64_t)imm);
+    if (count.is_known) wasm__lower_note_loop_test(t, &count);
     wasm__lower_end_charge(t);
     return t->last.at + 1u;
 }
@@ -256,7 +298,21 @@ WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
     int is_loop = block->opcode == 0x03;
     uint32_t kind = t->last.kind;
 
-    if (is_loop && kind == WASM__LAST_ADD) {
+    if (is_loop && block->leave.is_known &&
+        (kind != WASM__LAST_ADD || (t->last.dst == block->leave.x && t->last.is_64 == block->leave.is_64 &&
+                                    (block->leave.is_imm || block->leave.y != block->leave.x)))) {
+        wasm__loop_test_t test = block->leave;
+        int64_t step = 0;
+
+        if (kind == WASM__LAST_ADD) {
+            step = (int64_t)t->last.x.imm;
+            wasm__lower_undo(t);
+        }
+        test.cmp = (uint8_t)wasm__lower_inverse_cmp(test.cmp);
+        wasm__lower_count(t, &test, step, 2);
+        wasm__lower_set_distance(t, t->last.at + 1u, t->last.at, block->start + 2u);
+        wasm__lower_trap_op(t, WASM__OP_brl, 0);
+    } else if (is_loop && kind == WASM__LAST_ADD) {
         wasm__last_op_t add = t->last;
 
         wasm__lower_undo(t);
@@ -328,7 +384,12 @@ WASM_PRIVATE void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond
     wasm__lower_prepare_jump(t, depth);
     if (block->opcode != 0 && wasm__lower_in_place(t, block)) {
         word = wasm__lower_cond_branch(t, &cond, 0, block->opcode == 0x03);
-        wasm__lower_aim(t, block, word, word - 1u);
+        if (cond.counter != 0 && cond.counter == block->counter) {
+            t->code[word + 1u] |= UINT64_C(2) << 32;
+            wasm__lower_set_distance(t, word, word - 1u, block->start + 2u);
+        } else {
+            wasm__lower_aim(t, block, word, word - 1u);
+        }
         return;
     }
     word = wasm__lower_cond_branch(t, &cond, 1, 0);
@@ -444,6 +505,34 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     wasm__lower_push_types(t, type->results, type->num_results);
 }
 
+/* Returns whether the first or second instruction t's reader comes to is a get of the local at slot, after only gets. */
+static int wasm__lower_gets_next(const wasm__lower_t* t, uint32_t slot) {
+    wasm__reader_t r = t->r;
+    uint32_t i;
+
+    for (i = 0; i < 2u && *r.ptr == 0x20; i++) {
+        uint32_t index;
+
+        r.ptr++;
+        index = wasm__read_leb128_u32(&r);
+        if ((t->local_slots ? t->local_slots[index] : index) == slot) return 1;
+    }
+    return 0;
+}
+
+/* Emits the load of the counter of the loop just opened into the accumulator, if it has one that is needed at once. */
+static void wasm__lower_load_counter(wasm__lower_t* t) {
+    uint32_t counter;
+
+    while (t->arm_cursor < t->num_arms && t->arms[t->arm_cursor].start < t->at) t->arm_cursor++;
+    if (t->arm_cursor == t->num_arms || t->arms[t->arm_cursor].start != t->at || t->is_metered) return;
+    counter = t->arms[t->arm_cursor].counter;
+    if (counter == 0 || !wasm__lower_gets_next(t, counter - 1u)) return;
+    wasm__lower_op(t, WASM__OP_lda, counter - 1u);
+    t->blocks[t->num_blocks - 1u].counter = counter;
+    t->acc.i = counter - 1u;
+}
+
 /* Translates block, loop, or if. */
 static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
     wasm__blocktype_t type;
@@ -466,6 +555,7 @@ static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
             wasm__lower_mark(t, (uint32_t)(t->r.ptr - t->func->code));
         }
         wasm__lower_open(t, op, &type);
+        if (op == 0x03) wasm__lower_load_counter(t);
         return;
     }
     if (*t->r.ptr == 0x0C && type.param_arity == 0 && !t->is_metered && !wasm__lower_plainly(t)) {

@@ -188,6 +188,7 @@ WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t) {
 WASM_PRIVATE void wasm__lower_forget(wasm__lower_t* t) {
     t->acc.i = t->acc.f64 = t->acc.f32 = t->acc.v128 = WASM__NO_SLOT;
     t->last.kind = WASM__LAST_NONE;
+    t->add.kind = WASM__LAST_NONE;
 }
 
 WASM_PRIVATE void wasm__lower_forget_floats(wasm__lower_t* t) {
@@ -334,6 +335,7 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
             if (dst == e->slot && wasm__lower_fits16((int64_t)e->imm) && wasm__lower_set_last(t, WASM__LAST_ADD)) {
                 t->last.is_64 = e->is_64;
                 t->last.x = *e;
+                t->add = t->last;
             }
             return;
         case WASM__E_SCALED:
@@ -492,7 +494,14 @@ static void wasm__lower_charge(wasm__lower_t* t) {
 static void wasm__lower_instruction(wasm__lower_t* t) {
     uint8_t op = wasm__read_u8(&t->r);
 
-    if (op == 0xFC)
+    if ((op >= 0x41 && op <= 0xC4) || (op >= 0x20 && op <= 0x24) || (op >= 0x1A && op <= 0x1C) ||
+        (op >= 0xD0 && op <= 0xD2))
+        wasm__lower_scalar(t, op);
+    else if (op >= 0x28 && op <= 0x40)
+        wasm__lower_memory(t, op);
+    else if (op <= 0x05 || (op >= 0x0B && op <= 0x15))
+        wasm__lower_control(t, op);
+    else if (op == 0xFC)
         wasm__lower_prefixed(t);
     else if (op == 0xFB || (op >= 0xD3 && op <= 0xD6))
         wasm__lower_gc(t, op);
@@ -506,13 +515,6 @@ static void wasm__lower_instruction(wasm__lower_t* t) {
         wasm__lower_bulk(t, op, 0);
     else if ((op >= 0x06 && op <= 0x0A) || op == 0x18 || op == 0x19 || op == 0x1F)
         wasm__lower_exceptions(t, op);
-    else if (op == 0x3F || op == 0x40 || (op >= 0x28 && op <= 0x3E))
-        wasm__lower_memory(t, op);
-    else if (op <= 0x05 || (op >= 0x0B && op <= 0x15))
-        wasm__lower_control(t, op);
-    else if ((op >= 0x1A && op <= 0x1C) || (op >= 0x20 && op <= 0x24) || (op >= 0x41 && op <= 0xC4) ||
-             (op >= 0xD0 && op <= 0xD2))
-        wasm__lower_scalar(t, op);
     else
         t->r.malformed = 1;
 }

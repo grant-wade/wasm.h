@@ -7,6 +7,7 @@
 typedef struct wasm__cond_t {
     wasm__operand_t value;
     wasm__last_op_t test; /* kind is WASM__LAST_NONE if there is only the value */
+    uint32_t counter; /* slot + 1 of the local the branch also steps, or 0 */
 } wasm__cond_t;
 
 /* Branches to label depth, passing it the top operands, if cond is nonzero. */
