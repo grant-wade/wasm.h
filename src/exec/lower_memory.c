@@ -197,6 +197,57 @@ static int wasm__lower_copy_size(const wasm__lower_t* t, const wasm__operand_t* 
     return -1;
 }
 
+/* Returns the slot of the base of e, an address of memory 0, and leaves in *offset the rest of it, which fits 16 bits. */
+static uint32_t wasm__lower_base(wasm__lower_t* t, wasm__operand_t* e, uint32_t* offset) {
+    *offset = 0;
+    if (e->kind == WASM__E_OFFSET && e->is_64 == t->mem_64 && wasm__lower_fits16((int64_t)e->imm)) {
+        *offset = (uint32_t)e->imm & 0xFFFFu;
+        return e->slot;
+    }
+    return wasm__lower_slot(t, e);
+}
+
+/* Emits a memory.copy or, if is_fill, memory.fill of memory 0 that needs no fuel for its size. */
+static void wasm__lower_move(wasm__lower_t* t, int is_fill, wasm__operand_t* dst, wasm__operand_t* src,
+                             wasm__operand_t* length) {
+    int size = wasm__lower_copy_size(t, length);
+    int is_zero = is_fill && src->kind == WASM__E_CONST && (src->imm & 0xFFu) == 0;
+    uint32_t dst_offset = 0;
+    uint32_t src_offset = 0;
+    uint32_t slot_dst;
+    uint32_t slot_src;
+
+    if (length->kind != WASM__E_CONST || length->imm > t->mem_bytes) {
+        slot_dst = wasm__lower_slot(t, dst);
+        slot_src = wasm__lower_slot(t, src);
+        (void)wasm__lower_slot(t, length);
+        slot_dst = wasm__lower_use(t, slot_dst, 0);
+        slot_src = wasm__lower_use(t, slot_src, 1);
+        wasm__lower_trap_op(t, (is_fill ? WASM__OP_fill32 : WASM__OP_copy32) + (t->mem_64 != 0),
+                            wasm__lower_pack4(slot_dst, slot_src, wasm__lower_use(t, length->slot, 2), 0));
+        wasm__lower_forget_floats(t);
+        return;
+    }
+    slot_dst = wasm__lower_base(t, dst, &dst_offset);
+    if (size >= 0 && is_zero) {
+        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_zero64_2 : WASM__OP_zero32_2) + (uint32_t)size,
+                            wasm__lower_pack(wasm__lower_use(t, slot_dst, 0), 0, (uint32_t)(int32_t)(int16_t)dst_offset));
+        return;
+    }
+    slot_src = is_fill ? wasm__lower_slot(t, src) : wasm__lower_base(t, src, &src_offset);
+    slot_dst = wasm__lower_use(t, slot_dst, 0);
+    slot_src = wasm__lower_use(t, slot_src, 1);
+    if (size >= 0 && !is_fill) {
+        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_copy64_2 : WASM__OP_copy32_2) + (uint32_t)size,
+                            wasm__lower_pack4(slot_dst, slot_src, dst_offset, src_offset));
+        return;
+    }
+    wasm__lower_trap_op(t, (is_fill ? WASM__OP_fill32_i : WASM__OP_copy32_i) + (t->mem_64 != 0),
+                        wasm__lower_pack4(slot_dst, slot_src, dst_offset, src_offset));
+    wasm__lower_word(t, length->imm);
+    wasm__lower_forget_floats(t);
+}
+
 WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     uint32_t memory = wasm__read_leb128_u32(&t->r);
     uint32_t from = is_fill ? memory : wasm__read_leb128_u32(&t->r);
@@ -206,28 +257,23 @@ WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     uint32_t slot_dst;
     uint32_t slot_src;
     uint32_t op;
-    int size;
 
     wasm__lower_settle_refs(t);
     length = wasm__lower_pop(t);
     src = wasm__lower_pop(t);
     dst = wasm__lower_pop(t);
-    size = (memory | from) == 0 ? wasm__lower_copy_size(t, &length) : -1;
+    if ((memory | from) == 0) {
+        int is_sized = wasm__lower_copy_size(t, &length) >= 0 &&
+                       (!is_fill || (src.kind == WASM__E_CONST && (src.imm & 0xFFu) == 0));
+
+        if (!t->is_metered || is_sized) {
+            if (is_sized) wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
+            wasm__lower_move(t, is_fill, &dst, &src, &length);
+            return;
+        }
+    }
     slot_dst = wasm__lower_slot(t, &dst);
-    if (size >= 0 && is_fill && src.kind == WASM__E_CONST && (src.imm & 0xFFu) == 0) {
-        wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
-        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_zero64_8 : WASM__OP_zero32_8) + (uint32_t)size,
-                            wasm__lower_use(t, slot_dst, 0));
-        return;
-    }
     slot_src = wasm__lower_slot(t, &src);
-    if (size >= 0 && !is_fill) {
-        wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
-        slot_dst = wasm__lower_use(t, slot_dst, 0);
-        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_copy64_8 : WASM__OP_copy32_8) + (uint32_t)size,
-                            wasm__lower_pack(slot_dst, wasm__lower_use(t, slot_src, 1), 0));
-        return;
-    }
     (void)wasm__lower_slot(t, &length);
     slot_dst = wasm__lower_use(t, slot_dst, 0);
     slot_src = wasm__lower_use(t, slot_src, 1);

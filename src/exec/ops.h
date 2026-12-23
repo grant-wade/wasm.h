@@ -176,9 +176,11 @@
     X(st_16, 2u, wasm__store_le16(p, (uint16_t)v)) \
     X(st_32, 4u, wasm__store_le32(p, (uint32_t)v)) \
     X(st_64, 8u, wasm__store_le64(p, v))
-/* Byte counts of memory.copy and memory.fill that have ops of their own. */
-#define WASM__OP_COPY_SIZES(X, p, T) \
-    X(8, p, T) X(16, p, T) X(24, p, T) X(32, p, T) X(40, p, T) X(48, p, T) X(64, p, T)
+/* Byte counts of memory.copy and memory.fill that have ops of their own: copies of W1 + signed W3 to W0 + signed W2,
+ * and zeros at W0 + WI. */
+#define WASM__OP_COPY_SIZES(X, p, T)                                                                  \
+    X(2, p, T) X(4, p, T) X(8, p, T) X(12, p, T) X(16, p, T) X(24, p, T) X(32, p, T) X(40, p, T) X(48, p, T) \
+    X(64, p, T)
 
 /* Where calls from the host and from other modules return to, and where a frame resumes whose host tail call yielded. */
 #define WASM__OP_RETURN_STUBS(X) X(exit) X(reload) X(yielded)
@@ -207,7 +209,8 @@
     X(br_nz_sl) X(br_nz_al) X(br_z_s) X(br_z_a) X(br_z_sl) X(br_z_al) X(br_table_s) X(br_table_a) X(ret0) \
     X(ret_s) X(ret_a) X(ret_f64) X(ret_f32) X(retn) X(select_s) X(select_a) X(gget32) X(gget64)           \
     X(gget_func) X(gset32_s) X(gset64_s) X(gset32_a) X(gset64_a) X(gset_ref) X(ref_func) X(mem_size)      \
-    X(mem_grow) X(copy) X(fill) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
+    X(mem_grow) X(copy) X(fill) X(copy32) X(copy64) X(copy32_i) X(copy64_i) X(fill32) X(fill64) X(fill32_i) \
+    X(fill64_i) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
     X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
     X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64)                       \
     X(gget32_add) X(gget64_add) X(gadd32) X(gadd64) X(gset32_sum) X(gset64_sum) X(gset32_ret0)            \

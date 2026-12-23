@@ -2615,8 +2615,8 @@ static void range(gen_t* g, uint32_t t, uint32_t length_type, uint32_t limit) {
     int_const(g, length_type, (int64_t)pick(g, chance(g, 3) ? limit + 2u : limit - at + 1u));
 }
 
-static void bulk_memory(gen_t* g, int depth) {
-    static const uint32_t sizes[] = { 0, 1, 7, 8, 16, 24, 32, 40, 48, 64, 100 };
+static void bulk_memory_of(gen_t* g, int depth) {
+    static const uint32_t sizes[] = { 0, 1, 2, 4, 7, 8, 12, 16, 20, 24, 32, 40, 48, 64, 100, 128 };
     uint32_t to = any_memory(g);
     uint32_t from = any_memory(g);
     uint32_t kind = pick(g, 10);
@@ -2643,6 +2643,8 @@ static void bulk_memory(gen_t* g, int depth) {
     }
     if (chance(g, 80)) {
         int_const(g, t, size);
+    } else if (chance(g, 3)) {
+        constant(g, t);
     } else {
         operand(g, t, depth);
         mask(g, t, 63);
@@ -2651,6 +2653,22 @@ static void bulk_memory(gen_t* g, int depth) {
         op_uu(g, 0xFC000A, to, from);
     else
         op_u(g, 0xFC000B, to);
+}
+
+/* Copies or fills, at times between a computation of a float and its use. */
+static void bulk_memory(gen_t* g, int depth) {
+    uint32_t t = chance(g, 50) ? F32 : F64;
+    int has_float = chance(g, 40);
+
+    if (has_float) {
+        operand(g, t, depth);
+        op(g, t == F32 ? 0x8Cu : 0x9Au);
+    }
+    bulk_memory_of(g, depth);
+    if (has_float) {
+        op(g, t == F32 ? 0x8Cu : 0x9Au);
+        sink(g, t);
+    }
 }
 
 static void grow(gen_t* g, int depth) {

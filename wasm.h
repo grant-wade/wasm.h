@@ -24402,9 +24402,11 @@ enum {
     X(st_16, 2u, wasm__store_le16(p, (uint16_t)v)) \
     X(st_32, 4u, wasm__store_le32(p, (uint32_t)v)) \
     X(st_64, 8u, wasm__store_le64(p, v))
-/* Byte counts of memory.copy and memory.fill that have ops of their own. */
-#define WASM__OP_COPY_SIZES(X, p, T) \
-    X(8, p, T) X(16, p, T) X(24, p, T) X(32, p, T) X(40, p, T) X(48, p, T) X(64, p, T)
+/* Byte counts of memory.copy and memory.fill that have ops of their own: copies of W1 + signed W3 to W0 + signed W2,
+ * and zeros at W0 + WI. */
+#define WASM__OP_COPY_SIZES(X, p, T)                                                                  \
+    X(2, p, T) X(4, p, T) X(8, p, T) X(12, p, T) X(16, p, T) X(24, p, T) X(32, p, T) X(40, p, T) X(48, p, T) \
+    X(64, p, T)
 
 /* Where calls from the host and from other modules return to, and where a frame resumes whose host tail call yielded. */
 #define WASM__OP_RETURN_STUBS(X) X(exit) X(reload) X(yielded)
@@ -24433,7 +24435,8 @@ enum {
     X(br_nz_sl) X(br_nz_al) X(br_z_s) X(br_z_a) X(br_z_sl) X(br_z_al) X(br_table_s) X(br_table_a) X(ret0) \
     X(ret_s) X(ret_a) X(ret_f64) X(ret_f32) X(retn) X(select_s) X(select_a) X(gget32) X(gget64)           \
     X(gget_func) X(gset32_s) X(gset64_s) X(gset32_a) X(gset64_a) X(gset_ref) X(ref_func) X(mem_size)      \
-    X(mem_grow) X(copy) X(fill) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
+    X(mem_grow) X(copy) X(fill) X(copy32) X(copy64) X(copy32_i) X(copy64_i) X(fill32) X(fill64) X(fill32_i) \
+    X(fill64_i) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
     X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
     X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64)                       \
     X(gget32_add) X(gget64_add) X(gadd32) X(gadd64) X(gset32_sum) X(gset64_sum) X(gset32_ret0)            \
@@ -27618,6 +27621,57 @@ static int wasm__lower_copy_size(const wasm__lower_t* t, const wasm__operand_t* 
     return -1;
 }
 
+/* Returns the slot of the base of e, an address of memory 0, and leaves in *offset the rest of it, which fits 16 bits. */
+static uint32_t wasm__lower_base(wasm__lower_t* t, wasm__operand_t* e, uint32_t* offset) {
+    *offset = 0;
+    if (e->kind == WASM__E_OFFSET && e->is_64 == t->mem_64 && wasm__lower_fits16((int64_t)e->imm)) {
+        *offset = (uint32_t)e->imm & 0xFFFFu;
+        return e->slot;
+    }
+    return wasm__lower_slot(t, e);
+}
+
+/* Emits a memory.copy or, if is_fill, memory.fill of memory 0 that needs no fuel for its size. */
+static void wasm__lower_move(wasm__lower_t* t, int is_fill, wasm__operand_t* dst, wasm__operand_t* src,
+                             wasm__operand_t* length) {
+    int size = wasm__lower_copy_size(t, length);
+    int is_zero = is_fill && src->kind == WASM__E_CONST && (src->imm & 0xFFu) == 0;
+    uint32_t dst_offset = 0;
+    uint32_t src_offset = 0;
+    uint32_t slot_dst;
+    uint32_t slot_src;
+
+    if (length->kind != WASM__E_CONST || length->imm > t->mem_bytes) {
+        slot_dst = wasm__lower_slot(t, dst);
+        slot_src = wasm__lower_slot(t, src);
+        (void)wasm__lower_slot(t, length);
+        slot_dst = wasm__lower_use(t, slot_dst, 0);
+        slot_src = wasm__lower_use(t, slot_src, 1);
+        wasm__lower_trap_op(t, (is_fill ? WASM__OP_fill32 : WASM__OP_copy32) + (t->mem_64 != 0),
+                            wasm__lower_pack4(slot_dst, slot_src, wasm__lower_use(t, length->slot, 2), 0));
+        wasm__lower_forget_floats(t);
+        return;
+    }
+    slot_dst = wasm__lower_base(t, dst, &dst_offset);
+    if (size >= 0 && is_zero) {
+        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_zero64_2 : WASM__OP_zero32_2) + (uint32_t)size,
+                            wasm__lower_pack(wasm__lower_use(t, slot_dst, 0), 0, (uint32_t)(int32_t)(int16_t)dst_offset));
+        return;
+    }
+    slot_src = is_fill ? wasm__lower_slot(t, src) : wasm__lower_base(t, src, &src_offset);
+    slot_dst = wasm__lower_use(t, slot_dst, 0);
+    slot_src = wasm__lower_use(t, slot_src, 1);
+    if (size >= 0 && !is_fill) {
+        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_copy64_2 : WASM__OP_copy32_2) + (uint32_t)size,
+                            wasm__lower_pack4(slot_dst, slot_src, dst_offset, src_offset));
+        return;
+    }
+    wasm__lower_trap_op(t, (is_fill ? WASM__OP_fill32_i : WASM__OP_copy32_i) + (t->mem_64 != 0),
+                        wasm__lower_pack4(slot_dst, slot_src, dst_offset, src_offset));
+    wasm__lower_word(t, length->imm);
+    wasm__lower_forget_floats(t);
+}
+
 WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     uint32_t memory = wasm__read_leb128_u32(&t->r);
     uint32_t from = is_fill ? memory : wasm__read_leb128_u32(&t->r);
@@ -27627,28 +27681,23 @@ WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     uint32_t slot_dst;
     uint32_t slot_src;
     uint32_t op;
-    int size;
 
     wasm__lower_settle_refs(t);
     length = wasm__lower_pop(t);
     src = wasm__lower_pop(t);
     dst = wasm__lower_pop(t);
-    size = (memory | from) == 0 ? wasm__lower_copy_size(t, &length) : -1;
+    if ((memory | from) == 0) {
+        int is_sized = wasm__lower_copy_size(t, &length) >= 0 &&
+                       (!is_fill || (src.kind == WASM__E_CONST && (src.imm & 0xFFu) == 0));
+
+        if (!t->is_metered || is_sized) {
+            if (is_sized) wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
+            wasm__lower_move(t, is_fill, &dst, &src, &length);
+            return;
+        }
+    }
     slot_dst = wasm__lower_slot(t, &dst);
-    if (size >= 0 && is_fill && src.kind == WASM__E_CONST && (src.imm & 0xFFu) == 0) {
-        wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
-        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_zero64_8 : WASM__OP_zero32_8) + (uint32_t)size,
-                            wasm__lower_use(t, slot_dst, 0));
-        return;
-    }
     slot_src = wasm__lower_slot(t, &src);
-    if (size >= 0 && !is_fill) {
-        wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
-        slot_dst = wasm__lower_use(t, slot_dst, 0);
-        wasm__lower_trap_op(t, (t->mem_64 ? WASM__OP_copy64_8 : WASM__OP_copy32_8) + (uint32_t)size,
-                            wasm__lower_pack(slot_dst, wasm__lower_use(t, slot_src, 1), 0));
-        return;
-    }
     (void)wasm__lower_slot(t, &length);
     slot_dst = wasm__lower_use(t, slot_dst, 0);
     slot_src = wasm__lower_use(t, slot_src, 1);
@@ -31498,6 +31547,33 @@ static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, con
     return err;
 }
 
+/* memmove, for sizes that are often small. */
+WASM_INLINE void wasm__run_move(uint8_t* dst, const uint8_t* src, uint64_t n) {
+    if (n > 16u) {
+        memmove(dst, src, (size_t)n);
+    } else if (n >= 8u) {
+        uint64_t first = wasm__load_le64(src);
+        uint64_t last = wasm__load_le64(src + n - 8u);
+
+        wasm__store_le64(dst, first);
+        wasm__store_le64(dst + n - 8u, last);
+    } else if (n >= 4u) {
+        uint32_t first = wasm__load_le32(src);
+        uint32_t last = wasm__load_le32(src + n - 4u);
+
+        wasm__store_le32(dst, first);
+        wasm__store_le32(dst + n - 4u, last);
+    } else if (n > 0) {
+        uint8_t first = src[0];
+        uint8_t middle = src[n / 2u];
+        uint8_t last = src[n - 1u];
+
+        dst[0] = first;
+        dst[n / 2u] = middle;
+        dst[n - 1u] = last;
+    }
+}
+
 static wasm_error_t wasm__run_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
     wasm_memory_t* memory = rt->memory0;
     uint64_t size = wasm__memory_byte_size(memory);
@@ -32806,12 +32882,14 @@ WASM__C_OP(mem_grow, wasm__run_grow, 2)
 WASM__C_OP(copy, wasm__run_copy, 2)
 WASM__C_OP(fill, wasm__run_fill, 2)
 
+#define WASM__SIGNED_FIELD(T, field) ((T)(uint64_t)(int64_t)(int16_t)(field))
 /* Copies and zero fills of n bytes, at most the memory's minimum size. */
 #define WASM__COPY_N(n, name, T)                                                       \
     WASM__OP(name##n) {                                                                \
         const uint64_t w = pc[1];                                                      \
-        const uint64_t dst = (T)WASM__U(WASM__W0), src = (T)WASM__U(WASM__W1);         \
-        uint64_t bytes[n / 8];                                                         \
+        const uint64_t dst = (T)((T)WASM__U(WASM__W0) + WASM__SIGNED_FIELD(T, WASM__W2)); \
+        const uint64_t src = (T)((T)WASM__U(WASM__W1) + WASM__SIGNED_FIELD(T, WASM__W3)); \
+        uint8_t bytes[n];                                                              \
         if (WASM__UNLIKELY(dst > msize - n || src > msize - n)) WASM__OUT_OF_BOUNDS(); \
         memcpy(bytes, mem + src, n);                                                   \
         memcpy(mem + dst, bytes, n);                                                   \
@@ -32820,7 +32898,7 @@ WASM__C_OP(fill, wasm__run_fill, 2)
 #define WASM__ZERO_N(n, name, T)                                    \
     WASM__OP(name##n) {                                             \
         const uint64_t w = pc[1];                                   \
-        const uint64_t dst = (T)WASM__U(WASM__W0);                  \
+        const uint64_t dst = (T)((T)WASM__U(WASM__W0) + (T)(uint64_t)WASM__WI); \
         if (WASM__UNLIKELY(dst > msize - n)) WASM__OUT_OF_BOUNDS(); \
         memset(mem + dst, 0, n);                                    \
         WASM__NEXT(2);                                              \
@@ -32831,6 +32909,61 @@ WASM__OP_COPY_SIZES(WASM__ZERO_N, zero32_, uint32_t)
 WASM__OP_COPY_SIZES(WASM__ZERO_N, zero64_, uint64_t)
 #undef WASM__COPY_N
 #undef WASM__ZERO_N
+
+/* Copies and fills of any size that charge no fuel: with a constant size, at most the memory's minimum, in the next word,
+ * and offsets as above, or with one in slot W2. */
+#define WASM__COPY_ANY(name, T)                                                                   \
+    WASM__OP(name) {                                                                              \
+        const uint64_t w = pc[1];                                                                 \
+        const uint64_t dst = (T)WASM__U(WASM__W0), src = (T)WASM__U(WASM__W1), n = (T)WASM__U(WASM__W2); \
+        if (WASM__UNLIKELY(n > msize || dst > msize - n || src > msize - n)) WASM__HAND_TO(copy); \
+        wasm__run_move(mem + dst, mem + src, n);                                                  \
+        fa = 0;                                                                                   \
+        sa = 0;                                                                                   \
+        WASM__CLEAR_VEC();                                                                        \
+        WASM__NEXT(2);                                                                            \
+    }                                                                                             \
+    WASM__OP(name##_i) {                                                                          \
+        const uint64_t w = pc[1];                                                                 \
+        const uint64_t dst = (T)((T)WASM__U(WASM__W0) + WASM__SIGNED_FIELD(T, WASM__W2));         \
+        const uint64_t src = (T)((T)WASM__U(WASM__W1) + WASM__SIGNED_FIELD(T, WASM__W3));         \
+        const uint64_t n = pc[2];                                                                 \
+        if (WASM__UNLIKELY(dst > msize - n || src > msize - n)) WASM__OUT_OF_BOUNDS();            \
+        memmove(mem + dst, mem + src, (size_t)n);                                                 \
+        fa = 0;                                                                                   \
+        sa = 0;                                                                                   \
+        WASM__CLEAR_VEC();                                                                        \
+        WASM__NEXT(3);                                                                            \
+    }
+WASM__COPY_ANY(copy32, uint32_t)
+WASM__COPY_ANY(copy64, uint64_t)
+#define WASM__FILL_ANY(name, T)                                                                   \
+    WASM__OP(name) {                                                                              \
+        const uint64_t w = pc[1];                                                                 \
+        const uint64_t dst = (T)WASM__U(WASM__W0), n = (T)WASM__U(WASM__W2);                      \
+        if (WASM__UNLIKELY(n > msize || dst > msize - n)) WASM__HAND_TO(fill);                    \
+        memset(mem + dst, (uint8_t)WASM__U(WASM__W1), (size_t)n);                                 \
+        fa = 0;                                                                                   \
+        sa = 0;                                                                                   \
+        WASM__CLEAR_VEC();                                                                        \
+        WASM__NEXT(2);                                                                            \
+    }                                                                                             \
+    WASM__OP(name##_i) {                                                                          \
+        const uint64_t w = pc[1];                                                                 \
+        const uint64_t dst = (T)((T)WASM__U(WASM__W0) + WASM__SIGNED_FIELD(T, WASM__W2));         \
+        const uint64_t n = pc[2];                                                                 \
+        if (WASM__UNLIKELY(dst > msize - n)) WASM__OUT_OF_BOUNDS();                               \
+        memset(mem + dst, (uint8_t)WASM__U(WASM__W1), (size_t)n);                                 \
+        fa = 0;                                                                                   \
+        sa = 0;                                                                                   \
+        WASM__CLEAR_VEC();                                                                        \
+        WASM__NEXT(3);                                                                            \
+    }
+WASM__FILL_ANY(fill32, uint32_t)
+WASM__FILL_ANY(fill64, uint64_t)
+#undef WASM__FILL_ANY
+#undef WASM__COPY_ANY
+#undef WASM__SIGNED_FIELD
 /* END src/exec/run_memory.inc */
 
 /* BEGIN src/exec/run_gc.inc */

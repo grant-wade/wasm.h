@@ -400,6 +400,33 @@ static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, con
     return err;
 }
 
+/* memmove, for sizes that are often small. */
+WASM_INLINE void wasm__run_move(uint8_t* dst, const uint8_t* src, uint64_t n) {
+    if (n > 16u) {
+        memmove(dst, src, (size_t)n);
+    } else if (n >= 8u) {
+        uint64_t first = wasm__load_le64(src);
+        uint64_t last = wasm__load_le64(src + n - 8u);
+
+        wasm__store_le64(dst, first);
+        wasm__store_le64(dst + n - 8u, last);
+    } else if (n >= 4u) {
+        uint32_t first = wasm__load_le32(src);
+        uint32_t last = wasm__load_le32(src + n - 4u);
+
+        wasm__store_le32(dst, first);
+        wasm__store_le32(dst + n - 4u, last);
+    } else if (n > 0) {
+        uint8_t first = src[0];
+        uint8_t middle = src[n / 2u];
+        uint8_t last = src[n - 1u];
+
+        dst[0] = first;
+        dst[n / 2u] = middle;
+        dst[n - 1u] = last;
+    }
+}
+
 static wasm_error_t wasm__run_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
     wasm_memory_t* memory = rt->memory0;
     uint64_t size = wasm__memory_byte_size(memory);
