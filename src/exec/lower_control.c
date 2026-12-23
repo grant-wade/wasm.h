@@ -438,6 +438,7 @@ static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
         t->r.malformed = 1;
         return;
     }
+    memset(&cond, 0, sizeof(cond));
     if (op == 0x04) cond = wasm__lower_pop_cond(t);
     wasm__lower_settle_all(t);
     wasm__lower_settle_top(t, type.param_arity);

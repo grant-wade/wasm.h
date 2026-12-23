@@ -200,7 +200,7 @@ static void wasm_test_note_fused_ops(const wasm_module_t* m, uint8_t* seen) {
         const wasm_func_t* func = &m->funcs[i];
 
         for (j = 0; func->ops && j < func->num_op_offsets; j++) {
-            uint32_t op = func->ops[func->op_offsets[j * 2u]];
+            uint32_t op = (uint32_t)func->ops[func->op_offsets[j * 2u]];
 
             if (op >= WASM__OP_FUSED && op < WASM__OP_COUNT) seen[op - WASM__OP_FUSED] = 1;
         }
