@@ -45,9 +45,11 @@ Handler bodies are written once and build three ways, which `WASM_VM_DISPATCH` o
 
 | Mode | Handlers | Default for |
 | --- | --- | --- |
-| 1, `tail` | Functions that tail call each other | GCC and Clang with `musttail` and `preserve_none` on arm64 and x86-64, except GCC on Windows |
+| 1, `tail` | Functions that tail call each other | GCC and Clang with `musttail` on arm64 and x86-64; on Windows, Clang that also has `preserve_none` |
 | 2, `goto` | Labels reached by computed goto | Other versions of GCC on arm64, and of Clang on arm64 and x86-64 |
 | 3, `switch` | Cases of a switch | Other compilers, versions, and targets |
+
+`tail` handlers use the `preserve_none` calling convention where the compiler has it.
 
 With optimization, a translation unit with the implementation compiles in under half a minute with `tail` and `switch`, in about half a minute with MSVC, and in up to several minutes with `goto`, depending on the target.
 

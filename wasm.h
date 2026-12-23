@@ -13586,7 +13586,7 @@ WASM_PRIVATE wasm__exec_stack_t* wasm__next_live_stack(const wasm_runtime_t* rt,
 #define WASM__DISPATCH_MODE WASM_VM_DISPATCH
 #elif defined(__has_attribute) && (defined(__aarch64__) || defined(__x86_64__)) && \
     (defined(__clang__) || !defined(_WIN32))
-#if __has_attribute(musttail) && __has_attribute(preserve_none)
+#if __has_attribute(musttail) && (__has_attribute(preserve_none) || !defined(_WIN32))
 #define WASM__DISPATCH_MODE WASM__DISPATCH_TAIL
 #endif
 #endif
@@ -32355,7 +32355,11 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
     WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);
 
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_TAIL
+#if __has_attribute(preserve_none)
 #define WASM__RUN_CC __attribute__((preserve_none))
+#else
+#define WASM__RUN_CC
+#endif
 #define WASM__RUN_PARAMS                                                                                      \
     const uint64_t *pc, wasm__slot_t *fp, wasm__call_frame_t *cf, uint8_t *mem, uint64_t msize,               \
         wasm_runtime_t *rt, uint64_t a, double fa, float sa, wasm__vec_t va
@@ -32443,6 +32447,10 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
 /* Runs from pc in frame cf, rt->call_result in the accumulators, until the frames above the host's caller are gone or
  * one stops. If rt is NULL, returns the addresses of the handlers instead, where dispatch uses them. */
+#if defined(__GNUC__) && !defined(__clang__)
+/* GCC takes twice as long to compile wasm__run_loop with these passes, for code that is no faster. */
+__attribute__((optimize("no-tree-fre", "no-schedule-insns", "no-schedule-insns2")))
+#endif
 static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf,
                                                         const uint64_t* pc) {
     static const void* const labels[WASM__OP_COUNT] = {

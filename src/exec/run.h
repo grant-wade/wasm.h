@@ -12,7 +12,7 @@
 #define WASM__DISPATCH_MODE WASM_VM_DISPATCH
 #elif defined(__has_attribute) && (defined(__aarch64__) || defined(__x86_64__)) && \
     (defined(__clang__) || !defined(_WIN32))
-#if __has_attribute(musttail) && __has_attribute(preserve_none)
+#if __has_attribute(musttail) && (__has_attribute(preserve_none) || !defined(_WIN32))
 #define WASM__DISPATCH_MODE WASM__DISPATCH_TAIL
 #endif
 #endif
