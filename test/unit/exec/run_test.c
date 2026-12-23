@@ -1,5 +1,9 @@
 #include "../support.h"
 
+#if defined(WASM_TEST_MODULAR) && WASM_REGISTER_VM
+#include "../../../src/exec/lower.h"
+#endif
+
 /* (module
      (type $rec_t (func (param i32 i32) (result i32)))
      (import "host" "again" (func $again (type $rec_t)))
@@ -555,6 +559,870 @@ TEST(test_run_collections_find_references_in_frames) {
     wasm_destroy(&rt);
 }
 
+/* The host side of the modules below: yield(x) answers 3x + 1, by yielding if yields is set, and interrupt() asks
+ * the runtime to stop if interrupts is. */
+typedef struct wasm_test_stops_host_t {
+    int yields;
+    int interrupts;
+    int32_t answer; /* what the call that yielded last gets */
+} wasm_test_stops_host_t;
+
+static wasm_error_t wasm_test_stops_yield(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                          wasm_value_t* results, uint32_t num_results, void* userdata) {
+    wasm_test_stops_host_t* host = (wasm_test_stops_host_t*)userdata;
+
+    (void)mod;
+    (void)num_args;
+    (void)num_results;
+    host->answer = (int32_t)((uint32_t)args[0].of.i32 * 3u + 1u);
+    results[0] = wasm_i32(host->answer);
+    return host->yields ? WASM_YIELD : WASM_OK;
+}
+
+static wasm_error_t wasm_test_stops_interrupt(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                              wasm_value_t* results, uint32_t num_results, void* userdata) {
+    const wasm_test_stops_host_t* host = (const wasm_test_stops_host_t*)userdata;
+
+    (void)args;
+    (void)num_args;
+    (void)results;
+    (void)num_results;
+    if (host->interrupts) wasm_runtime_interrupt(wasm_module_runtime(mod));
+    return WASM_OK;
+}
+
+static wasm_error_t wasm_test_stops_read(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                         wasm_value_t* results, uint32_t num_results, void* userdata) {
+    (void)num_args;
+    (void)num_results;
+    (void)userdata;
+    return wasm_struct_get_field(mod, args[0], 0, &results[0]);
+}
+
+static wasm_error_t wasm_test_stops_flip(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                         wasm_value_t* results, uint32_t num_results, void* userdata) {
+    uint32_t i;
+
+    (void)mod;
+    (void)num_args;
+    (void)num_results;
+    (void)userdata;
+    results[0].type = WASM_TYPE_V128;
+    for (i = 0; i < 16; i++) results[0].of.v128[i] = args[0].of.v128[15u - i];
+    return WASM_OK;
+}
+
+static void wasm_test_stops_bind(test_ctx* t, wasm_runtime_t* rt, const char* name, wasm_valtype_t param,
+                                 wasm_valtype_t result, wasm_host_func_t func) {
+    wasm_import_t imp;
+
+    memset(&imp, 0, sizeof(imp));
+    imp.module = "h";
+    imp.name = name;
+    imp.type.num_params = 1;
+    imp.type.params = &param;
+    imp.type.num_results = 1;
+    imp.type.results = &result;
+    imp.func = func;
+    WASM_CHECK_OK(t, wasm_register_import(rt, &imp));
+}
+
+/* Returns a runtime with host's functions registered. */
+static wasm_runtime_t* wasm_test_stops_runtime(test_ctx* t, wasm_test_stops_host_t* host, int meter_fuel) {
+    wasm_runtime_t* rt;
+    wasm_config_t cfg;
+
+    memset(host, 0, sizeof(*host));
+    wasm_config_default(&cfg);
+    cfg.max_function_locals = 0;
+    cfg.max_stack_values = 1u << 20;
+    cfg.initial_gc_heap_size = 16384;
+    cfg.meter_fuel = meter_fuel;
+    rt = wasm_runtime_new(&wasm_test_allocator, &cfg);
+    if (!rt) abort();
+    wasm_test_stops_bind(t, rt, "make", WASM_TYPE_I32, WASM_TYPE_ANYREF, wasm_test_run_make);
+    wasm_test_stops_bind(t, rt, "read", WASM_TYPE_ANYREF, WASM_TYPE_I32, wasm_test_stops_read);
+    wasm_test_stops_bind(t, rt, "flip", WASM_TYPE_V128, WASM_TYPE_V128, wasm_test_stops_flip);
+    WASM_CHECK_OK(t, wasm_bind_host_func(rt, "h", "yield", "i(i)", wasm_test_stops_yield, host));
+    WASM_CHECK_OK(t, wasm_bind_host_func(rt, "h", "interrupt", "()", wasm_test_stops_interrupt, host));
+    return rt;
+}
+
+/* How often a call stopped, for each reason. */
+typedef struct wasm_test_stops_t {
+    uint32_t fuel;
+    uint32_t yields;
+    uint32_t interrupts;
+} wasm_test_stops_t;
+
+/* Calls name with step units of fuel at a time, or without setting any if step is 0, and collects garbage at every
+ * stop; returns the fuel the call used. */
+static uint64_t wasm_test_stops_run(test_ctx* t, wasm_module_t* m, wasm_test_stops_host_t* host, const char* name,
+                                    int32_t arg, uint64_t step, wasm_test_stops_t* stops, int32_t* out) {
+    wasm_runtime_t* rt = wasm_module_runtime(m);
+    wasm_value_t arg_value = wasm_i32(arg);
+    wasm_value_t result = wasm_i32(-1);
+    uint64_t used = 0;
+    wasm_error_t err;
+
+    memset(stops, 0, sizeof(*stops));
+    if (step) WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, step));
+    err = wasm_call(m, name, &arg_value, 1, &result, 1);
+    while (wasm_runtime_suspended(rt) != WASM_OK) {
+        wasm_value_t answer = wasm_i32(host->answer);
+        int yielded = err == WASM_YIELD;
+
+        if (wasm_runtime_suspended(rt) != err || stops->fuel > 1000000u) break;
+        stops->fuel += err == WASM_ERR_OUT_OF_FUEL;
+        stops->yields += yielded;
+        stops->interrupts += err == WASM_ERR_INTERRUPTED;
+        wasm_gc_collect(rt);
+        if (step) {
+            used += step - wasm_runtime_fuel(rt);
+            WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, step));
+        }
+        err = wasm_runtime_resume(rt, yielded ? &answer : NULL, yielded ? 1 : 0, &result, 1);
+    }
+    CHECK_MSG(t, err == WASM_OK, "%s in steps of %u: %s", name, (unsigned)step, rt->error_msg);
+    CHECK(t, wasm_runtime_suspended(rt) == WASM_OK && rt->exec->sp == 0 && rt->exec->call_frame_sp == 0);
+    *out = result.of.i32;
+    return used + (step ? step - wasm_runtime_fuel(rt) : 0u);
+}
+
+/* (module
+     (type $s (struct (field i32)))
+     (type $i (func (param i32) (result i32)))
+     (import "h" "yield" (func $yield (type $i)))
+     (import "h" "interrupt" (func $interrupt))
+     (import "h" "make" (func $make (param i32) (result anyref)))
+     (import "h" "read" (func $read (param anyref) (result i32)))
+     (memory (export "memory") 1 200)
+     (table 4 funcref)
+     (elem (i32.const 0) $leaf $yield)
+     (func $leaf (type $i) (i32.add (local.get 0) (i32.const 1)))
+     (func (export "switch") (param $n i32) (result i32) (local $x i32)
+       (loop $l
+         (block $c
+           (block $b
+             (block $a (br_table $a $b $c (i32.rem_u (local.get $n) (i32.const 4))))
+             (local.set $x (i32.add (local.get $x) (i32.const 1)))
+             (br $c))
+           (local.set $x (i32.mul (local.get $x) (i32.const 3))))
+         (if (i32.and (local.get $n) (i32.const 8))
+           (then (local.set $x (i32.xor (local.get $x) (local.get $n))))
+           (else (nop)))
+         (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+         (br_if $l (i32.gt_s (local.get $n) (i32.const 0))))
+       (local.get $x))
+     (func (export "calls") (param $n i32) (result i32) (local $x i32)
+       (loop $l
+         (local.set $x (i32.add (call $leaf (local.get $x)) (call_indirect (type $i) (local.get $n) (i32.const 0))))
+         (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+       (local.get $x))
+     (func $count (param i32 i32) (result i32)
+       (if (result i32) (local.get 0)
+         (then (return_call $count (i32.sub (local.get 0) (i32.const 1)) (i32.add (local.get 1) (local.get 0))))
+         (else (local.get 1))))
+     (func (export "tail") (param i32) (result i32) (i32.add (call $count (local.get 0) (i32.const 0)) (i32.const 1)))
+     (func $tail-yield (type $i) (return_call $yield (i32.add (local.get 0) (i32.const 10))))
+     (func $tail-yield-indirect (type $i) (return_call_indirect (type $i) (local.get 0) (i32.const 1)))
+     (func (export "yields") (param $n i32) (result i32) (local $x i32)
+       (loop $l
+         (local.set $x
+           (i32.add
+             (i32.add (i32.mul (local.get $x) (i32.const 3)) (call $yield (local.get $n)))
+             (i32.add (call $tail-yield (local.get $n)) (call $tail-yield-indirect (local.get $x)))))
+         (br_if $l (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+       (local.get $x))
+     (func (export "bulk") (param $n i32) (result i32)
+       (memory.fill (i32.const 100) (i32.const 7) (local.get $n))
+       (memory.copy (i32.const 20000) (i32.const 90) (local.get $n))
+       (memory.fill (i32.const 0) (i32.const 0) (i32.const 64))
+       (memory.copy (i32.const 64) (i32.const 20064) (i32.const 64))
+       (memory.fill (i32.const 128) (i32.const 1) (i32.const 64))
+       (drop (memory.grow (i32.const 1)))
+       (i32.add (memory.grow (i32.const 100000))
+         (i32.add (i32.load (i32.const 127)) (i32.load (i32.add (local.get $n) (i32.const 19990))))))
+     (func (export "fill") (param $n i32) (result i32)
+       (memory.fill (i32.const 0) (i32.const 9) (local.get $n)) (i32.load8_u (i32.const 5)))
+     (func (export "refs") (param $n i32) (result i32) (local $a anyref) (local $e externref) (local $f funcref) (local $i i32)
+       (local.set $a (call $make (local.get $n)))
+       (local.set $f (ref.func $leaf))
+       (call $make (i32.const 100))
+       (call $make (i32.const 1000))
+       (loop $l (param anyref) (result anyref)
+         (local.set $a (select (result anyref) (local.get $a) (call $make (i32.const 5)) (ref.is_null (local.get $e))))
+         (drop)
+         (call $make (i32.add (local.get $i) (i32.const 2000)))
+         (local.set $i (i32.add (local.get $i) (i32.const 1)))
+         (call $interrupt)
+         (drop (call $yield (i32.const 1)))
+         (br_if $l (i32.lt_s (local.get $i) (local.get $n))))
+       (call $read) (local.set $i)
+       (call $read) (local.get $i) (i32.add) (local.set $i)
+       (i32.add (local.get $i) (i32.add (call $read (local.get $a)) (ref.is_null (local.get $f)))))
+) */
+static const uint8_t wasm_test_stops_sections[] = {
+    0x01, 0x22, 0x07, 0x5F, 0x01, 0x7F, 0x00, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x00, 0x00, 0x60, 0x01,
+    0x7F, 0x01, 0x6E, 0x60, 0x01, 0x6E, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x6E,
+    0x01, 0x6E, 0x02, 0x2B, 0x04, 0x01, 0x68, 0x05, 0x79, 0x69, 0x65, 0x6C, 0x64, 0x00, 0x01, 0x01, 0x68,
+    0x09, 0x69, 0x6E, 0x74, 0x65, 0x72, 0x72, 0x75, 0x70, 0x74, 0x00, 0x02, 0x01, 0x68, 0x04, 0x6D, 0x61,
+    0x6B, 0x65, 0x00, 0x03, 0x01, 0x68, 0x04, 0x72, 0x65, 0x61, 0x64, 0x00, 0x04, 0x03, 0x0C, 0x0B, 0x01,
+    0x01, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x04, 0x05,
+    0x05, 0x01, 0x01, 0x01, 0xC8, 0x01, 0x07, 0x40, 0x08, 0x06, 0x6D, 0x65, 0x6D, 0x6F, 0x72, 0x79, 0x02,
+    0x00, 0x06, 0x73, 0x77, 0x69, 0x74, 0x63, 0x68, 0x00, 0x05, 0x05, 0x63, 0x61, 0x6C, 0x6C, 0x73, 0x00,
+    0x06, 0x04, 0x74, 0x61, 0x69, 0x6C, 0x00, 0x08, 0x06, 0x79, 0x69, 0x65, 0x6C, 0x64, 0x73, 0x00, 0x0B,
+    0x04, 0x62, 0x75, 0x6C, 0x6B, 0x00, 0x0C, 0x04, 0x66, 0x69, 0x6C, 0x6C, 0x00, 0x0D, 0x04, 0x72, 0x65,
+    0x66, 0x73, 0x00, 0x0E, 0x09, 0x08, 0x01, 0x00, 0x41, 0x00, 0x0B, 0x02, 0x04, 0x00, 0x0A, 0xA5, 0x03,
+    0x0B, 0x07, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B, 0x4B, 0x01, 0x01, 0x7F, 0x03, 0x40, 0x02, 0x40,
+    0x02, 0x40, 0x02, 0x40, 0x20, 0x00, 0x41, 0x04, 0x70, 0x0E, 0x02, 0x00, 0x01, 0x02, 0x0B, 0x20, 0x01,
+    0x41, 0x01, 0x6A, 0x21, 0x01, 0x0C, 0x01, 0x0B, 0x20, 0x01, 0x41, 0x03, 0x6C, 0x21, 0x01, 0x0B, 0x20,
+    0x00, 0x41, 0x08, 0x71, 0x04, 0x40, 0x20, 0x01, 0x20, 0x00, 0x73, 0x21, 0x01, 0x05, 0x01, 0x0B, 0x20,
+    0x00, 0x41, 0x01, 0x6B, 0x21, 0x00, 0x20, 0x00, 0x41, 0x00, 0x4A, 0x0D, 0x00, 0x0B, 0x20, 0x01, 0x0B,
+    0x20, 0x01, 0x01, 0x7F, 0x03, 0x40, 0x20, 0x01, 0x10, 0x04, 0x20, 0x00, 0x41, 0x00, 0x11, 0x01, 0x00,
+    0x6A, 0x21, 0x01, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00, 0x0B, 0x20, 0x01, 0x0B, 0x16,
+    0x00, 0x20, 0x00, 0x04, 0x7F, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x20, 0x01, 0x20, 0x00, 0x6A, 0x12, 0x07,
+    0x05, 0x20, 0x01, 0x0B, 0x0B, 0x0B, 0x00, 0x20, 0x00, 0x41, 0x00, 0x10, 0x07, 0x41, 0x01, 0x6A, 0x0B,
+    0x09, 0x00, 0x20, 0x00, 0x41, 0x0A, 0x6A, 0x12, 0x00, 0x0B, 0x09, 0x00, 0x20, 0x00, 0x41, 0x01, 0x13,
+    0x01, 0x00, 0x0B, 0x28, 0x01, 0x01, 0x7F, 0x03, 0x40, 0x20, 0x01, 0x41, 0x03, 0x6C, 0x20, 0x00, 0x10,
+    0x00, 0x6A, 0x20, 0x00, 0x10, 0x09, 0x20, 0x01, 0x10, 0x0A, 0x6A, 0x6A, 0x21, 0x01, 0x20, 0x00, 0x41,
+    0x01, 0x6B, 0x22, 0x00, 0x0D, 0x00, 0x0B, 0x20, 0x01, 0x0B, 0x59, 0x00, 0x41, 0xE4, 0x00, 0x41, 0x07,
+    0x20, 0x00, 0xFC, 0x0B, 0x00, 0x41, 0xA0, 0x9C, 0x01, 0x41, 0xDA, 0x00, 0x20, 0x00, 0xFC, 0x0A, 0x00,
+    0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0xC0, 0x00, 0xFC, 0x0B, 0x00, 0x41, 0xC0, 0x00, 0x41, 0xE0, 0x9C,
+    0x01, 0x41, 0xC0, 0x00, 0xFC, 0x0A, 0x00, 0x00, 0x41, 0x80, 0x01, 0x41, 0x01, 0x41, 0xC0, 0x00, 0xFC,
+    0x0B, 0x00, 0x41, 0x01, 0x40, 0x00, 0x1A, 0x41, 0xA0, 0x8D, 0x06, 0x40, 0x00, 0x41, 0xFF, 0x00, 0x28,
+    0x02, 0x00, 0x20, 0x00, 0x41, 0x96, 0x9C, 0x01, 0x6A, 0x28, 0x02, 0x00, 0x6A, 0x6A, 0x0B, 0x10, 0x00,
+    0x41, 0x00, 0x41, 0x09, 0x20, 0x00, 0xFC, 0x0B, 0x00, 0x41, 0x05, 0x2D, 0x00, 0x00, 0x0B, 0x63, 0x04,
+    0x01, 0x6E, 0x01, 0x6F, 0x01, 0x70, 0x01, 0x7F, 0x20, 0x00, 0x10, 0x02, 0x21, 0x01, 0xD2, 0x04, 0x21,
+    0x03, 0x41, 0xE4, 0x00, 0x10, 0x02, 0x41, 0xE8, 0x07, 0x10, 0x02, 0x03, 0x06, 0x20, 0x01, 0x41, 0x05,
+    0x10, 0x02, 0x20, 0x02, 0xD1, 0x1C, 0x01, 0x6E, 0x21, 0x01, 0x1A, 0x20, 0x04, 0x41, 0xD0, 0x0F, 0x6A,
+    0x10, 0x02, 0x20, 0x04, 0x41, 0x01, 0x6A, 0x21, 0x04, 0x10, 0x01, 0x41, 0x01, 0x10, 0x00, 0x1A, 0x20,
+    0x04, 0x20, 0x00, 0x48, 0x0D, 0x00, 0x0B, 0x10, 0x03, 0x21, 0x04, 0x10, 0x03, 0x20, 0x04, 0x6A, 0x21,
+    0x04, 0x20, 0x04, 0x20, 0x01, 0x10, 0x03, 0x20, 0x03, 0xD1, 0x6A, 0x6A, 0x0B,
+};
+
+/* Checks that calls of name on m, an instance in a runtime that meters fuel, return expected and use the same fuel
+ * whether or not they are stopped, for any reason. */
+static void wasm_test_stops_check(test_ctx* t, wasm_module_t* m, wasm_test_stops_host_t* host, const char* name,
+                                  int32_t arg, int32_t expected) {
+    static const uint64_t steps[] = { 1, 2, 3, 7, 1000 };
+    wasm_test_stops_t stops;
+    int32_t result;
+    uint64_t used;
+    size_t i;
+
+    host->yields = 0;
+    host->interrupts = 0;
+    used = wasm_test_stops_run(t, m, host, name, arg, UINT64_C(1) << 40, &stops, &result);
+    CHECK_MSG(t, result == expected, "%s(%d): expected %d, got %d", name, (int)arg, (int)expected, (int)result);
+    CHECK(t, stops.fuel == 0 && stops.yields == 0 && stops.interrupts == 0);
+    for (i = 0; i < 2 * COUNTOF(steps); i++) {
+        uint64_t step = steps[i / 2u];
+        uint64_t step_used;
+
+        host->yields = (int)(i % 2u);
+        host->interrupts = (int)(i % 2u);
+        step_used = wasm_test_stops_run(t, m, host, name, arg, step, &stops, &result);
+        CHECK_MSG(t, result == expected, "%s(%d) in steps of %u: expected %d, got %d", name, (int)arg, (unsigned)step,
+                  (int)expected, (int)result);
+        CHECK_MSG(t, step_used == used, "%s(%d) in steps of %u used %llu units, not %llu", name, (int)arg,
+                  (unsigned)step, (unsigned long long)step_used, (unsigned long long)used);
+        CHECK(t, step > 1 || stops.fuel > 0);
+    }
+    host->yields = 0;
+    host->interrupts = 0;
+}
+
+TEST(test_run_stops_change_neither_results_nor_fuel) {
+    static const struct {
+        const char* name;
+        int32_t arg;
+    } cases[] = { { "switch", 30 }, { "calls", 1 }, { "calls", 40 },   { "tail", 50 }, { "yields", 6 },
+                  { "bulk", 6000 }, { "bulk", 640 }, { "fill", 60000 }, { "refs", 1 },  { "refs", 12 } };
+    int source;
+
+    for (source = 0; source < 2; source++) { /* whether the runtime that compiled the module meters fuel */
+        wasm_builder_t mod = { 0 };
+        wasm_test_stops_host_t hosts[2];
+        wasm_runtime_t* rts[2];
+        wasm_module_t* instances[2];
+        wasm_module_t* compiled;
+        size_t i;
+        int k;
+
+        emit_header(&mod);
+        emit_bytes(&mod, wasm_test_stops_sections, sizeof(wasm_test_stops_sections));
+        for (k = 0; k < 2; k++) rts[k] = wasm_test_stops_runtime(t, &hosts[k], k);
+        compiled = wasm_compile(rts[source], mod.buf, mod.len);
+        CHECK_MSG(t, compiled != NULL, "%s", wasm_runtime_error_message(rts[source]));
+        for (k = 0; k < 2; k++) {
+            instances[k] = compiled ? wasm_instantiate(rts[k], compiled, NULL) : NULL;
+            CHECK_MSG(t, instances[k] != NULL, "%s", wasm_runtime_error_message(rts[k]));
+        }
+        wasm_module_free(compiled);
+        for (i = 0; instances[0] && instances[1] && i < COUNTOF(cases); i++) {
+            wasm_test_stops_t stops;
+            int32_t expected;
+            int32_t result;
+
+            wasm_test_stops_run(t, instances[0], &hosts[0], cases[i].name, cases[i].arg, 0, &stops, &expected);
+            hosts[0].yields = 1;
+            hosts[0].interrupts = 1;
+            wasm_test_stops_run(t, instances[0], &hosts[0], cases[i].name, cases[i].arg, 0, &stops, &result);
+            WASM_CHECK_I32(t, result, expected);
+            hosts[0].yields = 0;
+            hosts[0].interrupts = 0;
+            wasm_test_stops_check(t, instances[1], &hosts[1], cases[i].name, cases[i].arg, expected);
+        }
+        for (k = 0; k < 2; k++) {
+            wasm_module_free(instances[k]);
+            wasm_runtime_free(rts[k]);
+        }
+    }
+}
+
+TEST(test_run_a_large_charge_is_paid_before_the_instruction_runs) {
+    wasm_test_stops_host_t host;
+    wasm_test_stops_t stops;
+    wasm_runtime_t* rt = wasm_test_stops_runtime(t, &host, 1);
+    wasm_module_t* m = wasm_test_load_sections(rt, wasm_test_stops_sections, sizeof(wasm_test_stops_sections));
+    wasm_value_t arg = wasm_i32(60000);
+    wasm_value_t result = wasm_i32(0);
+    int32_t value;
+    uint64_t whole;
+    uint64_t tiny;
+
+    CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
+    if (m) {
+        const uint8_t* data = wasm_memory_data(m, 0);
+
+        whole = wasm_test_stops_run(t, m, &host, "fill", 60000, UINT64_C(1) << 40, &stops, &value);
+        tiny = wasm_test_stops_run(t, m, &host, "fill", 1, UINT64_C(1) << 40, &stops, &value);
+        WASM_CHECK_I64(t, (int64_t)(whole - tiny), 60000 / 64);
+        wasm_memory_data(m, 0)[5] = 0;
+
+        WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, 20));
+        CHECK(t, wasm_call(m, "fill", &arg, 1, &result, 1) == WASM_ERR_OUT_OF_FUEL);
+        CHECK(t, wasm_runtime_fuel(rt) == 0);
+        CHECK(t, wasm_runtime_resume(rt, NULL, 0, &result, 1) == WASM_ERR_OUT_OF_FUEL);
+        WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, 100));
+        CHECK(t, wasm_runtime_resume(rt, NULL, 0, &result, 1) == WASM_ERR_OUT_OF_FUEL);
+        CHECK(t, wasm_runtime_fuel(rt) == 0 && wasm_runtime_suspended(rt) == WASM_ERR_OUT_OF_FUEL);
+        WASM_CHECK_I32(t, data[5], 0);
+        WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, whole));
+        WASM_CHECK_OK(t, wasm_runtime_resume(rt, NULL, 0, &result, 1));
+        WASM_CHECK_I32(t, result.of.i32, 9);
+        WASM_CHECK_I64(t, (int64_t)wasm_runtime_fuel(rt), 120);
+
+        WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, 20));
+        CHECK(t, wasm_call(m, "fill", &arg, 1, &result, 1) == WASM_ERR_OUT_OF_FUEL);
+        wasm_runtime_cancel(rt);
+        arg = wasm_i32(1);
+        WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, tiny));
+        WASM_CHECK_OK(t, wasm_call(m, "fill", &arg, 1, &result, 1));
+        CHECK(t, wasm_runtime_fuel(rt) == 0);
+    }
+    wasm_module_free(m);
+    wasm_runtime_free(rt);
+}
+
+/* (module
+     (type $s (struct (field i32)))
+     (type $i (func (param i32) (result i32)))
+     (import "h" "yield" (func $yield (type $i)))
+     (import "h" "interrupt" (func $interrupt))
+     (import "h" "make" (func $make (param i32) (result anyref)))
+     (import "h" "read" (func $read (param anyref) (result i32)))
+     (memory 1)
+     (func (export "wide") (param $n i32) (result i32)
+       (local $a anyref) (local $x i64) (local i64 x66000) (local $b anyref) (local $y i64) (local $i i32)
+       (local.set $a (call $make (local.get $n)))
+       (local.set $b (call $make (i32.const 50)))
+       (local.set $x (i64.const 3)) (local.set $y (i64.const 4))
+       (local.get $b)
+       (call $make (i32.const 1000))
+       (loop $l (param anyref) (result anyref)
+         (drop)
+         (call $make (i32.add (local.get $i) (i32.const 2000)))
+         (local.set $i (i32.add (local.get $i) (i32.const 1)))
+         (memory.fill (i32.const 0) (local.get $i) (i32.mul (local.get $i) (i32.const 100)))
+         (call $interrupt)
+         (local.set $y (i64.add (local.get $y) (i64.extend_i32_s (call $yield (local.get $i)))))
+         (br_if $l (i32.lt_s (local.get $i) (local.get $n))))
+       (call $read) (local.set $i)
+       (call $read) (local.get $i) (i32.add) (local.set $i)
+       (i32.add (i32.add (local.get $i) (i32.wrap_i64 (i64.add (local.get $x) (local.get $y))))
+         (i32.add (call $read (local.get $a)) (call $read (local.get $b)))))
+)
+   with 66000 where the text has the locals. */
+static const uint8_t wasm_test_stops_wide_sections[] = {
+    0x01, 0x1C, 0x06, 0x5F, 0x01, 0x7F, 0x00, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x00, 0x00, 0x60, 0x01,
+    0x7F, 0x01, 0x6E, 0x60, 0x01, 0x6E, 0x01, 0x7F, 0x60, 0x01, 0x6E, 0x01, 0x6E, 0x02, 0x2B, 0x04, 0x01,
+    0x68, 0x05, 0x79, 0x69, 0x65, 0x6C, 0x64, 0x00, 0x01, 0x01, 0x68, 0x09, 0x69, 0x6E, 0x74, 0x65, 0x72,
+    0x72, 0x75, 0x70, 0x74, 0x00, 0x02, 0x01, 0x68, 0x04, 0x6D, 0x61, 0x6B, 0x65, 0x00, 0x03, 0x01, 0x68,
+    0x04, 0x72, 0x65, 0x61, 0x64, 0x00, 0x04, 0x03, 0x02, 0x01, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07,
+    0x08, 0x01, 0x04, 0x77, 0x69, 0x64, 0x65, 0x00, 0x04, 0x0A, 0xA1, 0x01, 0x01, 0x9E, 0x01, 0x05, 0x01,
+    0x6E, 0xD1, 0x83, 0x04, 0x7E, 0x01, 0x6E, 0x01, 0x7E, 0x01, 0x7F, 0x20, 0x00, 0x10, 0x02, 0x21, 0x01,
+    0x41, 0x32, 0x10, 0x02, 0x21, 0xD3, 0x83, 0x04, 0x42, 0x03, 0x21, 0x02, 0x42, 0x04, 0x21, 0xD4, 0x83,
+    0x04, 0x20, 0xD3, 0x83, 0x04, 0x41, 0xE8, 0x07, 0x10, 0x02, 0x03, 0x05, 0x1A, 0x20, 0xD5, 0x83, 0x04,
+    0x41, 0xD0, 0x0F, 0x6A, 0x10, 0x02, 0x20, 0xD5, 0x83, 0x04, 0x41, 0x01, 0x6A, 0x21, 0xD5, 0x83, 0x04,
+    0x41, 0x00, 0x20, 0xD5, 0x83, 0x04, 0x20, 0xD5, 0x83, 0x04, 0x41, 0xE4, 0x00, 0x6C, 0xFC, 0x0B, 0x00,
+    0x10, 0x01, 0x20, 0xD4, 0x83, 0x04, 0x20, 0xD5, 0x83, 0x04, 0x10, 0x00, 0xAC, 0x7C, 0x21, 0xD4, 0x83,
+    0x04, 0x20, 0xD5, 0x83, 0x04, 0x20, 0x00, 0x48, 0x0D, 0x00, 0x0B, 0x10, 0x03, 0x21, 0xD5, 0x83, 0x04,
+    0x10, 0x03, 0x20, 0xD5, 0x83, 0x04, 0x6A, 0x21, 0xD5, 0x83, 0x04, 0x20, 0xD5, 0x83, 0x04, 0x20, 0x02,
+    0x20, 0xD4, 0x83, 0x04, 0x7C, 0xA7, 0x6A, 0x20, 0x01, 0x10, 0x03, 0x20, 0xD3, 0x83, 0x04, 0x10, 0x03,
+    0x6A, 0x6A, 0x0B,
+};
+
+TEST(test_run_wide_frames_stop_and_resume) {
+    int32_t expected = 0;
+    int meter;
+
+    for (meter = 0; meter < 2; meter++) {
+        wasm_test_stops_host_t host;
+        wasm_test_stops_t stops;
+        wasm_runtime_t* rt = wasm_test_stops_runtime(t, &host, meter);
+        wasm_module_t* m = wasm_test_load_sections(rt, wasm_test_stops_wide_sections,
+                                                   sizeof(wasm_test_stops_wide_sections));
+        int32_t result;
+
+        CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
+        if (m && !meter) {
+            wasm_test_stops_run(t, m, &host, "wide", 4, 0, &stops, &expected);
+            host.yields = 1;
+            host.interrupts = 1;
+            wasm_test_stops_run(t, m, &host, "wide", 4, 0, &stops, &result);
+            WASM_CHECK_I32(t, result, expected);
+            CHECK(t, stops.yields == 4);
+        } else if (m) {
+            wasm_test_stops_check(t, m, &host, "wide", 4, expected);
+        }
+        wasm_module_free(m);
+        wasm_runtime_free(rt);
+    }
+}
+
+/* Bytes of a module built in heap memory. */
+typedef struct wasm_test_bytes_t {
+    uint8_t* data;
+    uint32_t len;
+    uint32_t cap;
+} wasm_test_bytes_t;
+
+static void wasm_test_put(wasm_test_bytes_t* b, const void* bytes, uint32_t len) {
+    if (b->cap - b->len < len) {
+        b->cap = (b->cap + len) * 2u;
+        b->data = (uint8_t*)realloc(b->data, b->cap);
+        if (!b->data) abort();
+    }
+    if (len > 0) memcpy(b->data + b->len, bytes, len);
+    b->len += len;
+}
+
+/* Emits op and its u32 immediate. */
+static void wasm_test_put_op(wasm_test_bytes_t* b, uint8_t op, uint32_t imm) {
+    wasm_builder_t bytes = { 0 };
+
+    emit(&bytes, op);
+    emit_leb128_u32(&bytes, imm);
+    wasm_test_put(b, bytes.buf, bytes.len);
+}
+
+static void wasm_test_put_section(wasm_test_bytes_t* b, uint8_t id, const wasm_test_bytes_t* body) {
+    wasm_test_put_op(b, id, body->len);
+    wasm_test_put(b, body->data, body->len);
+}
+
+TEST(test_run_parameters_past_the_scratch_slots_survive_stops) {
+    /* (type (struct (field i32))) (type (func (param i32) (result anyref))) (type (func (param anyref) (result i32)))
+     * (type (func)), and the type of wide follows */
+    static const uint8_t types[] = { 0x05, 0x5F, 0x01, 0x7F, 0x00, 0x60, 0x01, 0x7F, 0x01, 0x6E,
+                                     0x60, 0x01, 0x6E, 0x01, 0x7F, 0x60, 0x00, 0x00, 0x60 };
+    static const uint8_t imports[] = { 0x03, 0x01, 'h', 0x04, 'm', 'a', 'k', 'e', 0x00, 0x01, 0x01, 'h',
+                                       0x04, 'r', 'e', 'a', 'd', 0x00, 0x02, 0x01, 'h', 0x09, 'i', 'n',
+                                       't', 'e', 'r', 'r', 'u', 'p', 't', 0x00, 0x03 };
+    static const uint8_t funcs[] = { 0x02, 0x04, 0x04 };
+    static const uint8_t exports[] = { 0x01, 0x04, 'w', 'i', 'd', 'e', 0x00, 0x03 };
+    enum { NUM_I64 = 65540 };
+    wasm_test_bytes_t mod = { NULL, 0, 0 };
+    wasm_test_bytes_t sec = { NULL, 0, 0 };
+    wasm_test_bytes_t body = { NULL, 0, 0 };
+    wasm_value_t* args = (wasm_value_t*)calloc(NUM_I64 + 1u, sizeof(*args));
+    wasm_test_stops_host_t host;
+    wasm_runtime_t* rt = wasm_test_stops_runtime(t, &host, 1);
+    wasm_module_t* m;
+    uint32_t i;
+
+    if (!args) abort();
+    wasm_test_put(&mod, "\0asm\1\0\0\0", 8);
+    wasm_test_put(&sec, types, sizeof(types));
+    {
+        wasm_builder_t count = { 0 };
+
+        emit_leb128_u32(&count, NUM_I64 + 1u);
+        wasm_test_put(&sec, count.buf, count.len);
+    }
+    for (i = 0; i < NUM_I64; i++) wasm_test_put(&sec, "\x7E", 1);
+    wasm_test_put(&sec, "\x6E\x01\x7F", 3);
+    wasm_test_put_section(&mod, 1, &sec);
+    sec.len = 0;
+    wasm_test_put(&sec, imports, sizeof(imports));
+    wasm_test_put_section(&mod, 2, &sec);
+    sec.len = 0;
+    wasm_test_put(&sec, funcs, sizeof(funcs));
+    wasm_test_put_section(&mod, 3, &sec);
+    sec.len = 0;
+    wasm_test_put(&sec, exports, sizeof(exports));
+    wasm_test_put_section(&mod, 7, &sec);
+
+    /* wide: (call $interrupt), its parameters, and (call $sum); sum: parameters 1 and NUM_I64 - 1 and the field of the
+     * last, added up */
+    wasm_test_put(&body, "\0", 1);
+    wasm_test_put_op(&body, 0x10, 2);
+    for (i = 0; i <= NUM_I64; i++) wasm_test_put_op(&body, 0x20, i);
+    wasm_test_put_op(&body, 0x10, 4);
+    wasm_test_put(&body, "\x0B", 1);
+    sec.len = 0;
+    wasm_test_put(&sec, "\2", 1);
+    {
+        wasm_builder_t size = { 0 };
+
+        emit_leb128_u32(&size, body.len);
+        wasm_test_put(&sec, size.buf, size.len);
+    }
+    wasm_test_put(&sec, body.data, body.len);
+    body.len = 0;
+    wasm_test_put(&body, "\0", 1);
+    wasm_test_put_op(&body, 0x20, 1);
+    wasm_test_put(&body, "\xA7", 1);
+    wasm_test_put_op(&body, 0x20, NUM_I64 - 1u);
+    wasm_test_put(&body, "\xA7\x6A", 2);
+    wasm_test_put_op(&body, 0x20, NUM_I64);
+    wasm_test_put_op(&body, 0x10, 1);
+    wasm_test_put(&body, "\x6A\x0B", 2);
+    {
+        wasm_builder_t size = { 0 };
+
+        emit_leb128_u32(&size, body.len);
+        wasm_test_put(&sec, size.buf, size.len);
+    }
+    wasm_test_put(&sec, body.data, body.len);
+    wasm_test_put_section(&mod, 10, &sec);
+
+    m = wasm_load(rt, mod.data, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
+    for (i = 0; i < NUM_I64; i++) args[i] = wasm_i64(0);
+    args[1] = wasm_i64(100);
+    args[NUM_I64 - 1] = wasm_i64(20);
+    host.interrupts = 1;
+    for (i = 0; m && i < 2; i++) {
+        wasm_value_t field = wasm_i32(3);
+        wasm_value_t result = wasm_i32(0);
+        uint64_t step = i ? 40000 : UINT64_MAX;
+        wasm_error_t err;
+        uint32_t stops = 0;
+
+        WASM_CHECK_OK(t, wasm_struct_new(m, 0, &field, 1, &args[NUM_I64]));
+        WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, step));
+        err = wasm_call(m, "wide", args, NUM_I64 + 1u, &result, 1);
+        while (wasm_runtime_suspended(rt) != WASM_OK && stops++ < 100u) {
+            wasm_gc_collect(rt);
+            WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, step));
+            err = wasm_runtime_resume(rt, NULL, 0, &result, 1);
+        }
+        WASM_CHECK_OK(t, err);
+        CHECK(t, stops > 0);
+        WASM_CHECK_I32(t, result.of.i32, 123);
+    }
+    wasm_module_free(m);
+    wasm_runtime_free(rt);
+    free(args);
+    free(mod.data);
+    free(sec.data);
+    free(body.data);
+}
+
+TEST(test_run_collections_find_references_in_deep_stacks) {
+    /* As in wasm_test_stops_sections up to the functions, whose only one is (func (export "deep") (param i32) (result i32)
+     * (local anyref i32)): it pushes a new struct, null, or i64 HEIGHT times, yields, and adds up the fields. */
+    static const uint8_t head[] = { 0x01, 0x14, 0x04, 0x5F, 0x01, 0x7F, 0x00, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x01,
+                                    0x7F, 0x01, 0x6E, 0x60, 0x01, 0x6E, 0x01, 0x7F, 0x02, 0x1D, 0x03, 0x01, 'h', 0x05,
+                                    'y', 'i', 'e', 'l', 'd', 0x00, 0x01, 0x01, 'h', 0x04, 'm', 'a', 'k', 'e', 0x00, 0x02,
+                                    0x01, 'h', 0x04, 'r', 'e', 'a', 'd', 0x00, 0x03, 0x03, 0x02, 0x01, 0x01, 0x07, 0x08,
+                                    0x01, 0x04, 'd', 'e', 'e', 'p', 0x00, 0x03 };
+    enum { HEIGHT = 3000 };
+    wasm_test_bytes_t mod = { NULL, 0, 0 };
+    wasm_test_bytes_t sec = { NULL, 0, 0 };
+    wasm_test_bytes_t body = { NULL, 0, 0 };
+    wasm_builder_t size = { 0 };
+    wasm_test_stops_host_t host;
+    wasm_test_stops_t stops;
+    wasm_runtime_t* rt = wasm_test_stops_runtime(t, &host, 0);
+    wasm_module_t* m;
+    int32_t expected = 0;
+    int32_t result = 0;
+    uint32_t i;
+
+    wasm_test_put(&mod, "\0asm\1\0\0\0", 8);
+    wasm_test_put(&mod, head, sizeof(head));
+    wasm_test_put(&body, "\2\1\x6E\1\x7F", 5);
+    for (i = 0; i < HEIGHT; i++) {
+        if (i % 3u == 0) {
+            wasm_test_put(&body, "\x42\7", 2);
+        } else if (i % 7u == 0) {
+            wasm_test_put(&body, "\xD0\x6E", 2);
+        } else {
+            wasm_test_put_op(&body, 0x41, i % 60u);
+            wasm_test_put_op(&body, 0x10, 1);
+            expected += (int32_t)(i % 60u);
+        }
+        if (i % 1000u == 999u) wasm_test_put(&body, "\x41\0\x10\0\x1A", 5);
+    }
+    for (i = HEIGHT; i-- > 0;) {
+        if (i % 3u == 0 || i % 7u == 0)
+            wasm_test_put(&body, "\x1A", 1);
+        else
+            wasm_test_put(&body, "\x10\2\x20\2\x6A\x21\2", 7);
+        if (i % 1000u == 1u) wasm_test_put(&body, "\x41\0\x10\0\x1A", 5);
+    }
+    wasm_test_put(&body, "\x20\2\x0B", 3);
+    wasm_test_put(&sec, "\1", 1);
+    emit_leb128_u32(&size, body.len);
+    wasm_test_put(&sec, size.buf, size.len);
+    wasm_test_put(&sec, body.data, body.len);
+    wasm_test_put_section(&mod, 10, &sec);
+
+    m = wasm_load(rt, mod.data, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
+    if (m) {
+        host.yields = 1;
+        wasm_test_stops_run(t, m, &host, "deep", 0, 0, &stops, &result);
+        WASM_CHECK_I32(t, result, expected);
+        CHECK(t, stops.yields == 6);
+    }
+    wasm_module_free(m);
+    wasm_runtime_free(rt);
+    free(mod.data);
+    free(sec.data);
+    free(body.data);
+}
+
+/* (module
+     (import "m" "yields" (func $yields (param i32) (result i32)))
+     (import "m" "bulk" (func $bulk (param i32) (result i32)))
+     (memory 1)
+     (data (i32.const 0) "\05")
+     (func (export "outer") (param i32) (result i32)
+       (i32.add (call $yields (local.get 0)) (i32.load8_u (i32.const 0))))
+     (func (export "outer-tail") (param i32) (result i32) (return_call $yields (local.get 0)))
+     (func (export "outer-bulk") (param i32) (result i32)
+       (i32.add (call $bulk (local.get 0)) (i32.load8_u (i32.const 0))))) */
+static const uint8_t wasm_test_stops_outer_sections[] = {
+    0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x02, 0x15, 0x02, 0x01, 0x6D, 0x06, 0x79, 0x69, 0x65,
+    0x6C, 0x64, 0x73, 0x00, 0x00, 0x01, 0x6D, 0x04, 0x62, 0x75, 0x6C, 0x6B, 0x00, 0x00, 0x03, 0x04, 0x03,
+    0x00, 0x00, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x23, 0x03, 0x05, 0x6F, 0x75, 0x74, 0x65, 0x72,
+    0x00, 0x02, 0x0A, 0x6F, 0x75, 0x74, 0x65, 0x72, 0x2D, 0x74, 0x61, 0x69, 0x6C, 0x00, 0x03, 0x0A, 0x6F,
+    0x75, 0x74, 0x65, 0x72, 0x2D, 0x62, 0x75, 0x6C, 0x6B, 0x00, 0x04, 0x0A, 0x22, 0x03, 0x0C, 0x00, 0x20,
+    0x00, 0x10, 0x00, 0x41, 0x00, 0x2D, 0x00, 0x00, 0x6A, 0x0B, 0x06, 0x00, 0x20, 0x00, 0x12, 0x00, 0x0B,
+    0x0C, 0x00, 0x20, 0x00, 0x10, 0x01, 0x41, 0x00, 0x2D, 0x00, 0x00, 0x6A, 0x0B, 0x0B, 0x07, 0x01, 0x00,
+    0x41, 0x00, 0x0B, 0x01, 0x05,
+};
+
+TEST(test_run_calls_stopped_in_other_modules_resume_or_end_with_them) {
+    int free_inner;
+
+    for (free_inner = 0; free_inner < 2; free_inner++) {
+        static const char* const names[] = { "outer", "outer-tail", "outer-bulk" };
+        wasm_test_stops_host_t host;
+        wasm_test_stops_t stops;
+        wasm_runtime_t* rt = wasm_test_stops_runtime(t, &host, 1);
+        wasm_module_t* modules[2];
+        wasm_value_t arg = wasm_i32(3);
+        wasm_value_t result;
+        size_t i;
+
+        modules[1] = wasm_test_load_sections(rt, wasm_test_stops_sections, sizeof(wasm_test_stops_sections));
+        CHECK(t, modules[1] && wasm_register_module(rt, "m", modules[1]) == WASM_OK);
+        modules[0] = wasm_test_load_sections(rt, wasm_test_stops_outer_sections, sizeof(wasm_test_stops_outer_sections));
+        CHECK_MSG(t, modules[0] != NULL, "%s", wasm_runtime_error_message(rt));
+        if (modules[0] && modules[1]) {
+            for (i = 0; i < COUNTOF(names); i++) {
+                int32_t expected;
+
+                wasm_test_stops_run(t, modules[1], &host, i == 2 ? "bulk" : "yields", 100, UINT64_C(1) << 40, &stops,
+                                    &expected);
+                wasm_test_stops_check(t, modules[0], &host, names[i], 100, i == 1 ? expected : expected + 5);
+            }
+            host.yields = 1;
+            WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, UINT64_MAX));
+            CHECK(t, wasm_call(modules[0], "outer", &arg, 1, &result, 1) == WASM_YIELD);
+            WASM_CHECK_I32(t, (int32_t)wasm_runtime_call_depth(rt), 2);
+            wasm_module_free(modules[free_inner]);
+            modules[free_inner] = NULL;
+            CHECK(t, wasm_runtime_suspended(rt) == WASM_OK);
+            WASM_CHECK_I32(t, (int32_t)wasm_runtime_call_depth(rt), 0);
+        }
+        wasm_module_free(modules[0]);
+        wasm_module_free(modules[1]);
+        wasm_runtime_free(rt);
+    }
+}
+
+/* (module
+     (import "h" "flip" (func $flip (param v128) (result v128)))
+     (global $g (mut v128) (v128.const i64x2 5 6))
+     (global $n (mut i32) (i32.const 0))
+     (type $p (func (param v128 v128) (result v128 i32 v128)))
+     (func $swap (type $p) (local.get 1) (i32.const 7) (local.get 0))
+     (func (export "pick") (param $c i32) (param $a v128) (param $b v128) (result v128)
+       (select (result v128) (local.get $a) (local.get $b) (local.get $c)))
+     (func (export "pick-untyped") (param $c i32) (param $a v128) (param $b v128) (result v128)
+       (select (local.get $a) (local.get $b) (local.get $c)))
+     (func (export "unset") (param $c i32) (param $a v128) (param $b v128) (result v128) (local $x i32) (local $z v128) (local $y i64)
+       (if (local.get $c) (then (local.set $z (local.get $b))))
+       (local.get $z))
+     (func (export "swap") (param $c i32) (param $a v128) (param $b v128) (result v128) (local $x v128) (local $k i64)
+       (call $swap (local.get $a) (local.get $b))
+       (local.set $x) (global.set $n) (drop)
+       (local.get $x))
+     (func (export "blocks") (param $c i32) (param $a v128) (param $b v128) (result v128) (local $s i32)
+       (local.set $s (i32.const 1))
+       (block $o (result i32 v128 i64)
+         (i32.const 11) (i64.const 12) (i32.const 1) (local.get $a) (i64.const 13)
+         (br_if $o (local.get $c))
+         (drop) (drop) (drop) (drop) (drop)
+         (i32.const 2) (local.get $b) (i64.const 14))
+       (drop) (global.set $g) (drop)
+       (loop $l (param) (local.set $s (i32.sub (local.get $s) (i32.const 1))) (br_if $l (local.get $s)))
+       (global.get $g))
+     (func (export "loop") (param $c i32) (param $a v128) (param $b v128) (result v128)
+       (local.get $a) (local.get $b)
+       (loop $l (param v128 v128) (result v128)
+         (local.set $a) (local.set $b)
+         (local.get $a) (local.get $b)
+         (local.set $c (i32.sub (local.get $c) (i32.const 1)))
+         (br_if $l (i32.gt_s (local.get $c) (i32.const 0)))
+         (drop)))
+     (func (export "host") (param $c i32) (param $a v128) (param $b v128) (result v128)
+       (if (result v128) (local.get $c) (then (return_call $flip (local.get $b))) (else (call $flip (local.tee $b (local.get $a))))))
+     (func (export "tee") (param $c i32) (param $a v128) (param $b v128) (result v128) (local $x v128)
+       (local.get $a) (drop (local.tee $a (local.get $b))) (local.set $x) (drop (global.get $g)) (local.get $x))
+     (func (export "many") (param $c i32) (param $a v128) (param $b v128) (result v128)
+       (block $o (result v128 v128 v128 v128 v128)
+         (i64.const 1) (local.get $a) (local.get $b) (local.get $a) (local.get $b) (local.get $a)
+         (br $o))
+       (local.set $a) (drop) (drop) (local.set $b) (drop) (local.get $b))
+) */
+static const uint8_t wasm_test_v128_sections[] = {
+    0x01, 0x29, 0x06, 0x60, 0x02, 0x7B, 0x7B, 0x03, 0x7B, 0x7F, 0x7B, 0x60, 0x01, 0x7B, 0x01, 0x7B, 0x60,
+    0x03, 0x7F, 0x7B, 0x7B, 0x01, 0x7B, 0x60, 0x00, 0x03, 0x7F, 0x7B, 0x7E, 0x60, 0x02, 0x7B, 0x7B, 0x01,
+    0x7B, 0x60, 0x00, 0x05, 0x7B, 0x7B, 0x7B, 0x7B, 0x7B, 0x02, 0x0A, 0x01, 0x01, 0x68, 0x04, 0x66, 0x6C,
+    0x69, 0x70, 0x00, 0x01, 0x03, 0x0B, 0x0A, 0x00, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x06, 0x1B, 0x02, 0x7B, 0x01, 0xFD, 0x0C, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0B, 0x7F, 0x01, 0x41, 0x00, 0x0B, 0x07, 0x4A, 0x09, 0x04, 0x70,
+    0x69, 0x63, 0x6B, 0x00, 0x02, 0x0C, 0x70, 0x69, 0x63, 0x6B, 0x2D, 0x75, 0x6E, 0x74, 0x79, 0x70, 0x65,
+    0x64, 0x00, 0x03, 0x05, 0x75, 0x6E, 0x73, 0x65, 0x74, 0x00, 0x04, 0x04, 0x73, 0x77, 0x61, 0x70, 0x00,
+    0x05, 0x06, 0x62, 0x6C, 0x6F, 0x63, 0x6B, 0x73, 0x00, 0x06, 0x04, 0x6C, 0x6F, 0x6F, 0x70, 0x00, 0x07,
+    0x04, 0x68, 0x6F, 0x73, 0x74, 0x00, 0x08, 0x03, 0x74, 0x65, 0x65, 0x00, 0x09, 0x04, 0x6D, 0x61, 0x6E,
+    0x79, 0x00, 0x0A, 0x0A, 0xE5, 0x01, 0x0A, 0x08, 0x00, 0x20, 0x01, 0x41, 0x07, 0x20, 0x00, 0x0B, 0x0B,
+    0x00, 0x20, 0x01, 0x20, 0x02, 0x20, 0x00, 0x1C, 0x01, 0x7B, 0x0B, 0x09, 0x00, 0x20, 0x01, 0x20, 0x02,
+    0x20, 0x00, 0x1B, 0x0B, 0x13, 0x03, 0x01, 0x7F, 0x01, 0x7B, 0x01, 0x7E, 0x20, 0x00, 0x04, 0x40, 0x20,
+    0x02, 0x21, 0x04, 0x0B, 0x20, 0x04, 0x0B, 0x13, 0x02, 0x01, 0x7B, 0x01, 0x7E, 0x20, 0x01, 0x20, 0x02,
+    0x10, 0x01, 0x21, 0x03, 0x24, 0x01, 0x1A, 0x20, 0x03, 0x0B, 0x38, 0x01, 0x01, 0x7F, 0x41, 0x01, 0x21,
+    0x03, 0x02, 0x03, 0x41, 0x0B, 0x42, 0x0C, 0x41, 0x01, 0x20, 0x01, 0x42, 0x0D, 0x20, 0x00, 0x0D, 0x00,
+    0x1A, 0x1A, 0x1A, 0x1A, 0x1A, 0x41, 0x02, 0x20, 0x02, 0x42, 0x0E, 0x0B, 0x1A, 0x24, 0x00, 0x1A, 0x03,
+    0x40, 0x20, 0x03, 0x41, 0x01, 0x6B, 0x21, 0x03, 0x20, 0x03, 0x0D, 0x00, 0x0B, 0x23, 0x00, 0x0B, 0x20,
+    0x00, 0x20, 0x01, 0x20, 0x02, 0x03, 0x04, 0x21, 0x01, 0x21, 0x02, 0x20, 0x01, 0x20, 0x02, 0x20, 0x00,
+    0x41, 0x01, 0x6B, 0x21, 0x00, 0x20, 0x00, 0x41, 0x00, 0x4A, 0x0D, 0x00, 0x1A, 0x0B, 0x0B, 0x12, 0x00,
+    0x20, 0x00, 0x04, 0x7B, 0x20, 0x02, 0x12, 0x00, 0x05, 0x20, 0x01, 0x22, 0x02, 0x10, 0x00, 0x0B, 0x0B,
+    0x12, 0x01, 0x01, 0x7B, 0x20, 0x01, 0x20, 0x02, 0x22, 0x01, 0x1A, 0x21, 0x03, 0x23, 0x00, 0x1A, 0x20,
+    0x03, 0x0B, 0x1C, 0x00, 0x02, 0x05, 0x42, 0x01, 0x20, 0x01, 0x20, 0x02, 0x20, 0x01, 0x20, 0x02, 0x20,
+    0x01, 0x0C, 0x00, 0x0B, 0x21, 0x01, 0x1A, 0x1A, 0x21, 0x02, 0x1A, 0x20, 0x02, 0x0B,
+};
+
+TEST(test_run_moves_v128_values_through_every_place) {
+    /* Whether each export returns a, b, a reversed, b reversed, or zero for a parameter of 0, 1, and 2. */
+    static const struct {
+        const char* name;
+        char expected[4];
+    } cases[] = { { "pick", "baa" }, { "pick-untyped", "baa" }, { "unset", "0bb" }, { "swap", "aaa" }, { "blocks", "baa" },
+                  { "loop", "bba" }, { "host", "ABB" },         { "tee", "aaa" },   { "many", "bbb" } };
+    wasm_test_stops_host_t host;
+    wasm_runtime_t* rt = wasm_test_stops_runtime(t, &host, 1);
+    wasm_module_t* m = wasm_test_load_sections(rt, wasm_test_v128_sections, sizeof(wasm_test_v128_sections));
+    size_t i;
+
+    CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
+    for (i = 0; m && i < COUNTOF(cases) * 6u; i++) {
+        const char* name = cases[i / 6u].name;
+        int32_t c = (int32_t)(i % 3u);
+        char which = cases[i / 6u].expected[c];
+        uint64_t step = i % 6u < 3u ? 1u : UINT64_C(1) << 40;
+        wasm_value_t args[3];
+        wasm_value_t result;
+        uint8_t expected[16] = { 0 };
+        wasm_error_t err;
+        uint32_t j;
+
+        memset(args, 0, sizeof(args));
+        args[0] = wasm_i32(c);
+        args[1].type = args[2].type = WASM_TYPE_V128;
+        for (j = 0; j < 16; j++) {
+            args[1].of.v128[j] = (uint8_t)(j + 1u);
+            args[2].of.v128[j] = (uint8_t)(0xF0u - j);
+        }
+        for (j = 0; which != '0' && j < 16; j++) {
+            uint32_t at = which == 'A' || which == 'B' ? 15u - j : j;
+
+            expected[j] = args[which == 'a' || which == 'A' ? 1 : 2].of.v128[at];
+        }
+        memset(&result, 0, sizeof(result));
+        WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, step));
+        err = wasm_call(m, name, args, 3, &result, 1);
+        for (j = 0; err == WASM_ERR_OUT_OF_FUEL && j < 1000u; j++) {
+            WASM_CHECK_OK(t, wasm_runtime_set_fuel(rt, step));
+            err = wasm_runtime_resume(rt, NULL, 0, &result, 1);
+        }
+        WASM_CHECK_OK(t, err);
+        CHECK_MSG(t, result.type == WASM_TYPE_V128 && memcmp(result.of.v128, expected, 16) == 0,
+                  "%s(%d): expected %c", name, (int)c, which);
+    }
+    wasm_module_free(m);
+    wasm_runtime_free(rt);
+}
+
+#if WASM_REGISTER_VM
+TEST(test_run_finds_the_clauses_that_cover_an_instruction) {
+    /* The try blocks of words 10 to 20 and, around it, 5 to 30, the first of which delegates past 8 to 25. */
+    static const wasm__catch_t catches[] = {
+        { 10, 14, WASM__CATCH_TAG, 1, 0, 40 },      { 10, 14, WASM__CATCH_ALL, 0, 0, 50 },
+        { 10, 20, WASM__CATCH_DELEGATE, 0, 0, 4 },  { 8, 25, WASM__CATCH_ALL_REF, 0, 0, 60 },
+        { 5, 30, WASM__CATCH_TAG_REF, 2, 0, 70 },
+    };
+    static const struct {
+        uint32_t at; /* word an op starts at */
+        uint32_t from;
+        uint32_t clause;
+    } cases[] = { { 4, 0, 5 },  { 5, 0, 4 },  { 8, 0, 3 },  { 10, 0, 0 }, { 10, 1, 1 }, { 13, 0, 0 },
+                  { 10, 2, 4 }, { 14, 0, 4 }, { 19, 0, 4 }, { 20, 0, 3 }, { 20, 4, 4 }, { 25, 0, 4 },
+                  { 29, 0, 4 }, { 30, 0, 5 }, { 10, 5, 5 } };
+    wasm__code_t ops[64];
+    wasm_func_t func;
+    size_t i;
+
+    memset(&func, 0, sizeof(func));
+    func.ops = ops;
+    func.catches = (wasm__catch_t*)catches;
+    func.num_catches = COUNTOF(catches);
+    for (i = 0; i < COUNTOF(cases); i++) {
+        uint32_t clause = wasm__find_catch(&func, ops + cases[i].at + 1, cases[i].from);
+
+        CHECK_MSG(t, clause == cases[i].clause, "word %u from %u: expected clause %u, got %u", (unsigned)cases[i].at,
+                  (unsigned)cases[i].from, (unsigned)cases[i].clause, (unsigned)clause);
+    }
+}
+#endif
+
 #if WASM_REGISTER_VM
 TEST(test_run_names_unsupported_instructions) {
     /* (func (export "f") (atomic.fence)) (func (export "g") (result i32) (return (i32.const 3)) (atomic.fence)) */
@@ -592,7 +1460,15 @@ static const test_case exec_run_cases[] = {
 #endif
     { "calls: other modules run on their own memory, also through tail calls and tables", test_run_calls_across_modules_switch_memories },
     { "gc: collections find and move the references locals and operands of running frames hold", test_run_collections_find_references_in_frames },
+    { "stops: calls stopped by fuel, yields, and interrupts return and cost the same as others", test_run_stops_change_neither_results_nor_fuel },
+    { "stops: an instruction runs once the fuel for its size is paid", test_run_a_large_charge_is_paid_before_the_instruction_runs },
+    { "stops: frames of more than 65536 slots resume with their references", test_run_wide_frames_stop_and_resume },
+    { "stops: more than 65536 parameters survive stops at the call", test_run_parameters_past_the_scratch_slots_survive_stops },
+    { "stops: collections find each of thousands of references on the operand stack", test_run_collections_find_references_in_deep_stacks },
+    { "stops: calls into other modules resume there, and freeing either module cancels them", test_run_calls_stopped_in_other_modules_resume_or_end_with_them },
+    { "v128: locals, operands, globals, blocks, and calls keep both halves", test_run_moves_v128_values_through_every_place },
 #if WASM_REGISTER_VM
+    { "exceptions: the search for a clause goes from inner to outer blocks and follows delegates", test_run_finds_the_clauses_that_cover_an_instruction },
     { "unsupported instructions: their functions load and trap with their name when called", test_run_names_unsupported_instructions },
 #endif
 };

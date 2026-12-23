@@ -85,6 +85,7 @@ config.max_total_memory_bytes = 1024u * 1024u * 1024u;
 config.max_table_elements = 1000000;
 config.max_gc_heap_bytes = 512u * 1024u * 1024u;
 config.max_cont_stacks = 10000;
+config.meter_fuel = 0;
 config.features = WASM_FEATURES_ALL & ~WASM_FEATURE_THREADS;
 
 rt = wasm_runtime_new(wasm_libc_allocator(), &config);
@@ -299,9 +300,13 @@ Most operations return `wasm_error_t`; loading returns `NULL` on failure. Loads 
 
 A guest that calls WASI `proc_exit` stops at once: the call (or `wasm_load`, from a start function) fails with `WASM_ERR_EXIT`, and `wasm_runtime_exit_code` returns the status it passed.
 
-Fuel metering is disabled until a budget is set:
+A runtime created with `wasm_config_t.meter_fuel` counts the fuel its calls use and stops a call that needs more than is left:
 
 ```c
+wasm_config_default(&config);
+config.meter_fuel = 1;
+rt = wasm_runtime_new(wasm_libc_allocator(), &config);
+/* ... */
 wasm_runtime_set_fuel(rt, 1000000);
 err = wasm_call(mod, "run", NULL, 0, NULL, 0);
 if (err == WASM_ERR_OUT_OF_FUEL) {
@@ -310,7 +315,7 @@ if (err == WASM_ERR_OUT_OF_FUEL) {
 }
 ```
 
-Every instruction except `block`, `loop`, and `end` costs one unit. Bulk instructions also cost a unit per 64 bytes (`memory.fill`, `memory.copy`, `memory.init`, `memory.grow`) or per 8 elements (table and array bulk instructions, `table.grow`, and `array.new` and its variants) they touch. `wasm_runtime_disable_fuel` turns metering off again.
+Every instruction except `block`, `loop`, and `end` costs one unit. Bulk instructions also cost a unit per 64 bytes (`memory.fill`, `memory.copy`, `memory.init`, `memory.grow`) or per 8 elements (table and array bulk instructions, `table.grow`, and `array.new` and its variants) they touch. A metering runtime starts with `UINT64_MAX` units, and `wasm_runtime_fuel` returns what is left. After a trap, instructions near it that did not run may count as used. `wasm_runtime_set_fuel` fails with `WASM_ERR_MALFORMED` on a runtime that does not meter fuel. A compiled module can be instantiated in either kind of runtime.
 
 To stop a guest from another thread, call `wasm_runtime_interrupt`. The running call stops with `WASM_ERR_INTERRUPTED` at its next loop iteration, function entry, atomic wait, or WASI sleep; if no call is running, the next one fails before it starts.
 
@@ -338,6 +343,7 @@ while (err == WASM_ERR_OUT_OF_FUEL && wasm_runtime_suspended(rt)) {
 A yielding host function's results are passed to `wasm_runtime_resume`, which checks them against the import's result types; after a fuel or interrupt stop it takes none. Its `results` buffer receives the call's results, also for a call started with `wasm_call_fmt`, whose result pointers are left unwritten. A resumed call may stop again.
 
 - Fuel and interrupt stops fall between instructions; the call continues with the instruction it stopped before, and `memory.atomic.wait` waits again.
+- A fuel stop leaves 0 units, and the call may owe more, such as for the size of a bulk instruction. Resuming pays that first and stops again if the fuel does not cover it. A call uses the same fuel in total however often it stops.
 - `wasm_runtime_resume` clears a pending interrupt.
 - Only the outermost call suspends, also when it stops inside a continuation; `wasm_runtime_resume` continues inside that continuation. Calls made by host functions and start functions run by `wasm_load` or `wasm_instantiate` fail with the stop's code.
 - An interrupt observed inside a host function, such as WASI sleep, fails the call.

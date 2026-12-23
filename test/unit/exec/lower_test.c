@@ -464,8 +464,57 @@ TEST(test_lowering_runs_wide_frames) {
     }
 }
 
+/* (module (func (export "sum") (param $x i64) (param $c i32) (result i64)
+       (i64.mul (local.get $x) (i64.const 3))
+       (i64.const 2) (i64.rotr (local.get $x) (local.get $x)) (i64.mul) (i64.add)
+       (i32.mul (local.get $c) (i32.sub (local.get $c) (i32.const 1)))
+       (br_if 0) (i64.const 5) (i64.add))
+     (func (export "offset") (param $x i64) (param $c i32) (result i64)
+       (i64.const 7) (i64.const 2) (i64.rotr (local.get $x) (local.get $x)) (i64.add) (i64.add)
+       (i32.mul (local.get $c) (i32.sub (local.get $c) (i32.const 1)))
+       (br_if 0) (i64.const 5) (i64.add))) */
+static const uint8_t wasm_test_left_constant_sections[] = {
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7E, 0x7F, 0x01, 0x7E, 0x03, 0x03, 0x02, 0x00, 0x00, 0x07, 0x10, 0x02,
+    0x03, 0x73, 0x75, 0x6D, 0x00, 0x00, 0x06, 0x6F, 0x66, 0x66, 0x73, 0x65, 0x74, 0x00, 0x01, 0x0A, 0x3A,
+    0x02, 0x1D, 0x00, 0x20, 0x00, 0x42, 0x03, 0x7E, 0x42, 0x02, 0x20, 0x00, 0x20, 0x00, 0x8A, 0x7E, 0x7C,
+    0x20, 0x01, 0x20, 0x01, 0x41, 0x01, 0x6B, 0x6C, 0x0D, 0x00, 0x42, 0x05, 0x7C, 0x0B, 0x1A, 0x00, 0x42,
+    0x07, 0x42, 0x02, 0x20, 0x00, 0x20, 0x00, 0x8A, 0x7C, 0x7C, 0x20, 0x01, 0x20, 0x01, 0x41, 0x01, 0x6B,
+    0x6C, 0x0D, 0x00, 0x42, 0x05, 0x7C, 0x0B,
+};
+
+/* An operation with a constant on its left leaves an operand that reads slots well above its own. */
+TEST(test_lowering_keeps_operands_with_constants_on_the_left) {
+    static const int64_t values[] = { 1, 7, -1, INT64_C(4611686018427387904), INT64_C(-81985529216486896) };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    size_t i;
+
+    wasm_init(&rt);
+    m = wasm_test_load_sections(&rt, wasm_test_left_constant_sections, sizeof(wasm_test_left_constant_sections));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    for (i = 0; m && i < COUNTOF(values) * 2u; i++) {
+        int32_t c = i % 2u ? 3 : 1; /* the branch returns if c * (c - 1) is not 0 */
+        uint64_t x = (uint64_t)values[i / 2u];
+        uint32_t by = (uint32_t)x & 63u;
+        uint64_t rotated = by ? (x >> by) | (x << (64u - by)) : x;
+        uint64_t rest = c == 1 ? 5u : 0u;
+        wasm_value_t args[2];
+        wasm_value_t result = wasm_i64(0);
+
+        args[0] = wasm_i64((int64_t)x);
+        args[1] = wasm_i32(c);
+        WASM_CHECK_OK(t, wasm_call(m, "sum", args, 2, &result, 1));
+        WASM_CHECK_I64(t, result.of.i64, (int64_t)(x * 3u + rotated * 2u + rest));
+        WASM_CHECK_OK(t, wasm_call(m, "offset", args, 2, &result, 1));
+        WASM_CHECK_I64(t, result.of.i64, (int64_t)(rotated + 9u + rest));
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 static const test_case exec_lower_cases[] = {
     { "lowering: operands keep their values in every place and width", test_lowering_keeps_operand_values },
+    { "lowering: operations with a constant on the left keep the values they wait for", test_lowering_keeps_operands_with_constants_on_the_left },
     { "lowering: a local set below hundreds of pending reads leaves them alone", test_lowering_keeps_pending_operands_of_deep_stacks },
     { "lowering: frames of more than 65536 slots run every kind of instruction", test_lowering_runs_wide_frames },
 };

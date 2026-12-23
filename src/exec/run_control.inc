@@ -121,7 +121,7 @@ WASM__BR_TABLE(br_table_s, WASM__U(WASM__W0))
 WASM__BR_TABLE(br_table_a, a)
 #undef WASM__BR_TABLE
 
-/* The block it starts is paid for when the call goes on, so resuming skips it. */
+/* A stop leaves the block's cost as a debt, and resuming goes on past the op. */
 WASM__OP(charge) {
     const uint64_t units = pc[1];
     if (WASM__UNLIKELY(rt->fuel < units)) {

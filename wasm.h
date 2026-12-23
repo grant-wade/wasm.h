@@ -18673,6 +18673,7 @@ WASM_PRIVATE wasm_error_t wasm__prepare_function(wasm_module_t* mod, uint32_t fu
 
 
 
+
 /* Ops that each run a straight-line sequence of instructions left in place after their first
  * opcode word: name, first instruction's opcode, instructions run, and word offset of the last.
  * L is local.get, C i32.const, J i64.const, D f64.const, V v128.const, S local.set, T local.tee,
@@ -18889,6 +18890,17 @@ typedef struct wasm__body_info_t {
 WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t func_idx, const wasm__body_info_t* info);
 
 WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm_func_t* dst, const wasm_func_t* src);
+
+/* Whether functions translated in from run the same in rt. */
+WASM_INLINE int wasm__translation_fits(const wasm_runtime_t* rt, const wasm_runtime_t* from) {
+#if WASM_REGISTER_VM
+    return rt->meters_fuel == from->meters_fuel;
+#else
+    (void)rt;
+    (void)from;
+    return 1;
+#endif
+}
 
 WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t* func);
 
@@ -20680,7 +20692,8 @@ static wasm_module_t* wasm__load_module(wasm_runtime_t* rt,
         WASM__LOAD_FAIL("validate_structural");
     }
 
-    if (compiled && compiled->num_funcs == mod->num_funcs && compiled->loaded_features == mod->loaded_features) {
+    if (compiled && compiled->num_funcs == mod->num_funcs && compiled->loaded_features == mod->loaded_features &&
+        wasm__translation_fits(rt, compiled->rt)) {
         uint32_t fi;
 
         for (fi = mod->num_func_imports; fi < mod->num_funcs; fi++) {
@@ -25139,9 +25152,8 @@ WASM_PRIVATE void wasm__lower_charge_more(wasm__lower_t* t, uint64_t units);
  * own slot if the collector traces any. */
 WASM_PRIVATE void wasm__lower_settle_refs(wasm__lower_t* t);
 
-/* Emits op, whose handler is a WASM__C_OP, for an instruction on the top count operands. Its operand word holds where
- * in the frame they start, and the results go, in the lower half and imm in the upper. The op's further words and
- * wasm__lower_c_results must follow. */
+/* Emits op, a WASM__C_OP, for the top count operands: its operand word holds their first slot, where its results go too,
+ * and imm in the upper half. The op's further words and wasm__lower_c_results must follow. */
 WASM_PRIVATE void wasm__lower_c_op(wasm__lower_t* t, uint32_t op, uint32_t count, uint32_t imm);
 
 /* Replaces the top count operands with the results of the op wasm__lower_c_op emitted. */
@@ -25356,7 +25368,12 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op);
 #define WASM_SRC_EXEC_RUN_H
 
 
+
 #if WASM_REGISTER_VM
+/* Runs an instruction for a WASM__C_OP: fp is slot 0 of the top frame of rt->exec, and pc is at the op. It may collect
+ * and move the stacks. */
+typedef wasm_error_t (*wasm__c_op_t)(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+
 /* Returns the handler word of op, one of ops.h's. */
 WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
 #endif
@@ -25607,9 +25624,16 @@ WASM_PRIVATE wasm__operand_t wasm__lower_pop(wasm__lower_t* t) {
     return t->stack[t->sp];
 }
 
+/* Returns whether e, not yet computed, reads an operand slot that a push may overwrite unseen by wasm__lower_guard. */
+static int wasm__lower_reads_far(const wasm__operand_t* e) {
+    if (e->kind <= WASM__E_CONST) return 0;
+    return (e->kind != WASM__E_SCALED && e->slot > e->home + 1u) || (e->kind != WASM__E_OFFSET && e->index > e->home + 1u);
+}
+
 WASM_PRIVATE void wasm__lower_push(wasm__lower_t* t, wasm__operand_t e) {
     e.home = wasm__lower_next_home(t);
     t->stack[t->sp++] = e;
+    if (wasm__lower_reads_far(&t->stack[t->sp - 1u])) wasm__lower_settle(t, &t->stack[t->sp - 1u]);
     if (t->sp - t->settled > WASM__PENDING_WINDOW) {
         wasm__operand_t* oldest = &t->stack[t->settled++];
 
@@ -27366,7 +27390,7 @@ WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t) {
         uint32_t target = base + (uint32_t)(t->code[word] >> 32);
         uint32_t hops;
 
-        if (target <= base) continue; /* a stop there is mapped by the mark of the loop */
+        if (target <= base) continue; /* a stop on a loop branch reports the mark at the loop's own start */
         for (hops = 0; hops < 8u && t->code[target] == br; hops++) target += (uint32_t)(t->code[target + 1u] >> 32);
         if (hops > 0) t->code[word] = wasm__lower_with_distance(t->code[word], base, target);
     }
@@ -33106,9 +33130,6 @@ static WASM__NOINLINE void wasm__run_set_global(wasm_runtime_t* rt, wasm_global_
     wasm__global_set_value(global, wasm__value_from_slot(rt, global->type, &global->ref_type, s));
 }
 
-/* Runs of the instructions that call out, for WASM__C_OP: fp is slot 0 of the frame on top of rt->exec, and pc is
- * at the op. Stacks may move meanwhile. */
-
 static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
     wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
     uint32_t func_idx = (uint32_t)(pc[1] >> 32);
@@ -33273,22 +33294,15 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
         WASM__DISPATCH();    \
     } while (0)
 
-/* Runs an op of len words with fn, one of the functions declared for WASM__C_OP, which may collect, move the stacks,
- * and return
- * - WASM_OK, to go on with the next op;
- * - WASM_ERR_OUT_OF_FUEL or WASM_ERR_INTERRUPTED, without having had an effect, to stop and run the op again when the
- *   call is resumed;
- * - WASM__ERR_CALL_FRAME, to start the function of the top frame, which wasm__run_push_frame has pushed;
- * - WASM__ERR_RESUME_FRAME, to go on at the pc of the top frame of rt->exec, with rt->call_result in the accumulators;
- * - WASM__ERR_EXCEPTION, with the exception pending, to unwind; or
- * - any other error, to trap.
- * The accumulators do not survive it. */
+/* Handles name, an op of len words, by calling fn, a wasm__c_op_t. On WASM_ERR_OUT_OF_FUEL and WASM_ERR_INTERRUPTED,
+ * which fn must return before it has an effect, the call stops, and resuming it runs the op again. */
 #define WASM__C_OP(name, fn, len)                                                \
     WASM__OP(name) {                                                             \
+        const wasm__c_op_t run_ = (fn);                                          \
         cf->pc = pc + 1;                                                         \
         rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
         rt->exec->sp = cf->base + cf->func->num_slots;                           \
-        rt->run_error = fn(rt, fp, pc);                                          \
+        rt->run_error = run_(rt, fp, pc);                                        \
         cf = WASM__TOP_FRAME();                                                  \
         if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();      \
         fp = rt->exec->stack + cf->base;                                         \
@@ -33403,8 +33417,8 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
 #pragma GCC diagnostic ignored "-Wuninitialized"
 #endif
 
-/* Runs from pc in frame cf, with rt->call_result in the accumulators, until the frames above the host's caller are gone or one stops. If rt is NULL,
- * returns the addresses of the handlers instead, where dispatch uses them. */
+/* Runs from pc in frame cf, rt->call_result in the accumulators, until the frames above the host's caller are gone or
+ * one stops. If rt is NULL, returns the addresses of the handlers instead, where dispatch uses them. */
 static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf,
                                                         const uint64_t* pc) {
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
@@ -33765,7 +33779,7 @@ WASM__BR_TABLE(br_table_s, WASM__U(WASM__W0))
 WASM__BR_TABLE(br_table_a, a)
 #undef WASM__BR_TABLE
 
-/* The block it starts is paid for when the call goes on, so resuming skips it. */
+/* A stop leaves the block's cost as a debt, and resuming goes on past the op. */
 WASM__OP(charge) {
     const uint64_t units = pc[1];
     if (WASM__UNLIKELY(rt->fuel < units)) {
@@ -34322,8 +34336,8 @@ static void wasm__run_load_results(wasm_runtime_t* rt, const wasm_functype_t* ty
     }
 }
 
-/* If clause, one of cf's function's, catches rt's pending exception, stores the values it passes on and sets cf's pc
- * to where it goes on; returns 0 if it does not. */
+/* Makes cf go on at clause, one of its function's, with the values it passes on, if it catches the pending exception;
+ * returns 0 if it does not. */
 static int wasm__run_catch(wasm_runtime_t* rt, wasm__call_frame_t* cf, const wasm__catch_t* clause) {
     (void)rt;
     (void)cf;
@@ -34351,9 +34365,8 @@ static int wasm__run_unwind(wasm_runtime_t* rt, const wasm__exec_stack_t* base_s
     return 0;
 }
 
-/* Runs from pc in the top frame of rt->exec, base_stack or a continuation's, until the frames above base_frame_sp of
- * base_stack have returned or one stops. If the call can be resumed, a stop leaves them with rt->suspended set;
- * otherwise base_stack holds what it did below them, with any results at base, on return. */
+/* Runs from pc in the top frame of rt->exec until the frames above base_frame_sp of base_stack are done, leaving their
+ * results at slot base, or, with rt->suspended set and the frames in place, stop in a call that can be resumed. */
 static wasm_error_t wasm__run_frames(wasm_runtime_t* rt, wasm__exec_stack_t* base_stack, uint32_t base_frame_sp,
                                      uint32_t base, const uint64_t* pc) {
     wasm_error_t err;

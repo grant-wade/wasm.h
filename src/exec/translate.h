@@ -3,6 +3,7 @@
 
 #include "../internal/config.h"
 #include "../module.h"
+#include "../runtime.h"
 
 /* Ops that each run a straight-line sequence of instructions left in place after their first
  * opcode word: name, first instruction's opcode, instructions run, and word offset of the last.
@@ -220,6 +221,17 @@ typedef struct wasm__body_info_t {
 WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t func_idx, const wasm__body_info_t* info);
 
 WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm_func_t* dst, const wasm_func_t* src);
+
+/* Whether functions translated in from run the same in rt. */
+WASM_INLINE int wasm__translation_fits(const wasm_runtime_t* rt, const wasm_runtime_t* from) {
+#if WASM_REGISTER_VM
+    return rt->meters_fuel == from->meters_fuel;
+#else
+    (void)rt;
+    (void)from;
+    return 1;
+#endif
+}
 
 WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t* func);
 

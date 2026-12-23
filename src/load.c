@@ -232,7 +232,8 @@ static wasm_module_t* wasm__load_module(wasm_runtime_t* rt,
         WASM__LOAD_FAIL("validate_structural");
     }
 
-    if (compiled && compiled->num_funcs == mod->num_funcs && compiled->loaded_features == mod->loaded_features) {
+    if (compiled && compiled->num_funcs == mod->num_funcs && compiled->loaded_features == mod->loaded_features &&
+        wasm__translation_fits(rt, compiled->rt)) {
         uint32_t fi;
 
         for (fi = mod->num_func_imports; fi < mod->num_funcs; fi++) {

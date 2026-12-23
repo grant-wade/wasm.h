@@ -253,9 +253,16 @@ WASM_PRIVATE wasm__operand_t wasm__lower_pop(wasm__lower_t* t) {
     return t->stack[t->sp];
 }
 
+/* Returns whether e, not yet computed, reads an operand slot that a push may overwrite unseen by wasm__lower_guard. */
+static int wasm__lower_reads_far(const wasm__operand_t* e) {
+    if (e->kind <= WASM__E_CONST) return 0;
+    return (e->kind != WASM__E_SCALED && e->slot > e->home + 1u) || (e->kind != WASM__E_OFFSET && e->index > e->home + 1u);
+}
+
 WASM_PRIVATE void wasm__lower_push(wasm__lower_t* t, wasm__operand_t e) {
     e.home = wasm__lower_next_home(t);
     t->stack[t->sp++] = e;
+    if (wasm__lower_reads_far(&t->stack[t->sp - 1u])) wasm__lower_settle(t, &t->stack[t->sp - 1u]);
     if (t->sp - t->settled > WASM__PENDING_WINDOW) {
         wasm__operand_t* oldest = &t->stack[t->settled++];
 

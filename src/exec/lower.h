@@ -212,9 +212,8 @@ WASM_PRIVATE void wasm__lower_charge_more(wasm__lower_t* t, uint64_t units);
  * own slot if the collector traces any. */
 WASM_PRIVATE void wasm__lower_settle_refs(wasm__lower_t* t);
 
-/* Emits op, whose handler is a WASM__C_OP, for an instruction on the top count operands. Its operand word holds where
- * in the frame they start, and the results go, in the lower half and imm in the upper. The op's further words and
- * wasm__lower_c_results must follow. */
+/* Emits op, a WASM__C_OP, for the top count operands: its operand word holds their first slot, where its results go too,
+ * and imm in the upper half. The op's further words and wasm__lower_c_results must follow. */
 WASM_PRIVATE void wasm__lower_c_op(wasm__lower_t* t, uint32_t op, uint32_t count, uint32_t imm);
 
 /* Replaces the top count operands with the results of the op wasm__lower_c_op emitted. */

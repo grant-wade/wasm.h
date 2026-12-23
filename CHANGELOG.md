@@ -4,10 +4,18 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 ## [Unreleased]
 
+### Breaking
+
+- `wasm_config_t.meter_fuel` chooses fuel metering when a runtime is created, and `wasm_runtime_set_fuel` returns `wasm_error_t` and fails on a runtime that does not meter fuel.
+- `wasm_runtime_disable_fuel` was removed; `UINT64_MAX` units, which a metering runtime starts with, do not limit a call.
+- In Zig, `Config.fuel` turns metering on, `Runtime.setFuel` returns an error union, and `Runtime.disableFuel` was removed.
+
 ### Changed
 
+- A call stopped by the fuel for the size of a bulk instruction owes the rest, which resuming it pays.
+
 - Scalar loads and stores, `v128.load`, and `v128.store` on 64-bit memories run inside the interpreter loop.
-- `memory.copy` and `memory.fill` within memory 0 run inside the interpreter loop when fuel is disabled.
+- `memory.copy` and `memory.fill` within memory 0 run inside the interpreter loop on runtimes that do not meter fuel.
 - `global.get` and `global.set` of i32 and i64 globals run inside the interpreter loop.
 - Common sequences of i64 arithmetic, comparisons, and 64-bit memory accesses run as single interpreter ops.
 

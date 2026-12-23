@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !void {
 
 Stack sizes follow the C fields described in the [embedding guide](EMBEDDING.md#configuration): `initial_stack_values`, `initial_call_depth`, `cont_initial_stack_values`, and `cont_initial_call_depth` set the sizes stacks start with, and `max_stack_values`, `max_call_depth`, `cont_stack_values`, and `cont_call_depth` the limits they grow to.
 
-`Config.features` is a `Features` packed struct, bit-compatible with `WASM_FEATURE_*`, whose fields all default to true: `.features = .{ .threads = false }` turns off just threads. `Features.all` and `Features.standard` mirror `WASM_FEATURES_ALL` and `WASM_FEATURES_STANDARD`, and `Runtime.features` returns a runtime's features. `Config.fuel` sets an initial fuel budget. For untrusted modules, these fields set limits, where 0 is unlimited:
+`Config.features` is a `Features` packed struct, bit-compatible with `WASM_FEATURE_*`, whose fields all default to true: `.features = .{ .threads = false }` turns off just threads. `Features.all` and `Features.standard` mirror `WASM_FEATURES_ALL` and `WASM_FEATURES_STANDARD`, and `Runtime.features` returns a runtime's features. `Config.fuel` makes the runtime meter fuel, starting with that budget. For untrusted modules, these fields set limits, where 0 is unlimited:
 
 | Field | Limit |
 | --- | --- |
@@ -303,13 +303,13 @@ start.call(.{}) catch |err| switch (err) {
 };
 ```
 
-`Runtime.setFuel` limits execution, and `disableFuel` turns metering off. `Runtime.interrupt`, which is safe to call from any thread, stops the running call. A call that stops with `error.OutOfFuel`, `error.Interrupted`, or `error.Yield` stays suspended, following the C rules in [Resuming calls](EMBEDDING.md#resuming-calls). `TypedFunc.start` calls a function and returns an `Outcome`: `.done` with its result, or `.suspended` with the reason. `resumeWith` continues the call with a tuple of the yielding host function's results, empty after a fuel or interrupt stop:
+`Runtime.setFuel` limits execution on a runtime created with `Config.fuel`, and fails with `error.Malformed` on others. `Runtime.interrupt`, which is safe to call from any thread, stops the running call. A call that stops with `error.OutOfFuel`, `error.Interrupted`, or `error.Yield` stays suspended, following the C rules in [Resuming calls](EMBEDDING.md#resuming-calls). `TypedFunc.start` calls a function and returns an `Outcome`: `.done` with its result, or `.suspended` with the reason. `resumeWith` continues the call with a tuple of the yielding host function's results, empty after a fuel or interrupt stop:
 
 ```zig
-rt.setFuel(10_000);
+try rt.setFuel(10_000);
 var outcome = try run.start(.{});
 while (outcome == .suspended) {
-    rt.setFuel(10_000);
+    try rt.setFuel(10_000);
     outcome = try run.resumeWith(.{});
 }
 const result = outcome.done;

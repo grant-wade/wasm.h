@@ -359,9 +359,6 @@ static WASM__NOINLINE void wasm__run_set_global(wasm_runtime_t* rt, wasm_global_
     wasm__global_set_value(global, wasm__value_from_slot(rt, global->type, &global->ref_type, s));
 }
 
-/* Runs of the instructions that call out, for WASM__C_OP: fp is slot 0 of the frame on top of rt->exec, and pc is
- * at the op. Stacks may move meanwhile. */
-
 static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
     wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
     uint32_t func_idx = (uint32_t)(pc[1] >> 32);
@@ -526,22 +523,15 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
         WASM__DISPATCH();    \
     } while (0)
 
-/* Runs an op of len words with fn, one of the functions declared for WASM__C_OP, which may collect, move the stacks,
- * and return
- * - WASM_OK, to go on with the next op;
- * - WASM_ERR_OUT_OF_FUEL or WASM_ERR_INTERRUPTED, without having had an effect, to stop and run the op again when the
- *   call is resumed;
- * - WASM__ERR_CALL_FRAME, to start the function of the top frame, which wasm__run_push_frame has pushed;
- * - WASM__ERR_RESUME_FRAME, to go on at the pc of the top frame of rt->exec, with rt->call_result in the accumulators;
- * - WASM__ERR_EXCEPTION, with the exception pending, to unwind; or
- * - any other error, to trap.
- * The accumulators do not survive it. */
+/* Handles name, an op of len words, by calling fn, a wasm__c_op_t. On WASM_ERR_OUT_OF_FUEL and WASM_ERR_INTERRUPTED,
+ * which fn must return before it has an effect, the call stops, and resuming it runs the op again. */
 #define WASM__C_OP(name, fn, len)                                                \
     WASM__OP(name) {                                                             \
+        const wasm__c_op_t run_ = (fn);                                          \
         cf->pc = pc + 1;                                                         \
         rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
         rt->exec->sp = cf->base + cf->func->num_slots;                           \
-        rt->run_error = fn(rt, fp, pc);                                          \
+        rt->run_error = run_(rt, fp, pc);                                        \
         cf = WASM__TOP_FRAME();                                                  \
         if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();      \
         fp = rt->exec->stack + cf->base;                                         \
@@ -656,8 +646,8 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
 #pragma GCC diagnostic ignored "-Wuninitialized"
 #endif
 
-/* Runs from pc in frame cf, with rt->call_result in the accumulators, until the frames above the host's caller are gone or one stops. If rt is NULL,
- * returns the addresses of the handlers instead, where dispatch uses them. */
+/* Runs from pc in frame cf, rt->call_result in the accumulators, until the frames above the host's caller are gone or
+ * one stops. If rt is NULL, returns the addresses of the handlers instead, where dispatch uses them. */
 static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf,
                                                         const uint64_t* pc) {
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
@@ -828,8 +818,8 @@ static void wasm__run_load_results(wasm_runtime_t* rt, const wasm_functype_t* ty
     }
 }
 
-/* If clause, one of cf's function's, catches rt's pending exception, stores the values it passes on and sets cf's pc
- * to where it goes on; returns 0 if it does not. */
+/* Makes cf go on at clause, one of its function's, with the values it passes on, if it catches the pending exception;
+ * returns 0 if it does not. */
 static int wasm__run_catch(wasm_runtime_t* rt, wasm__call_frame_t* cf, const wasm__catch_t* clause) {
     (void)rt;
     (void)cf;
@@ -857,9 +847,8 @@ static int wasm__run_unwind(wasm_runtime_t* rt, const wasm__exec_stack_t* base_s
     return 0;
 }
 
-/* Runs from pc in the top frame of rt->exec, base_stack or a continuation's, until the frames above base_frame_sp of
- * base_stack have returned or one stops. If the call can be resumed, a stop leaves them with rt->suspended set;
- * otherwise base_stack holds what it did below them, with any results at base, on return. */
+/* Runs from pc in the top frame of rt->exec until the frames above base_frame_sp of base_stack are done, leaving their
+ * results at slot base, or, with rt->suspended set and the frames in place, stop in a call that can be resumed. */
 static wasm_error_t wasm__run_frames(wasm_runtime_t* rt, wasm__exec_stack_t* base_stack, uint32_t base_frame_sp,
                                      uint32_t base, const uint64_t* pc) {
     wasm_error_t err;

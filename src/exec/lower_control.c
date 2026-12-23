@@ -574,7 +574,7 @@ WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t) {
         uint32_t target = base + (uint32_t)(t->code[word] >> 32);
         uint32_t hops;
 
-        if (target <= base) continue; /* a stop there is mapped by the mark of the loop */
+        if (target <= base) continue; /* a stop on a loop branch reports the mark at the loop's own start */
         for (hops = 0; hops < 8u && t->code[target] == br; hops++) target += (uint32_t)(t->code[target + 1u] >> 32);
         if (hops > 0) t->code[word] = wasm__lower_with_distance(t->code[word], base, target);
     }

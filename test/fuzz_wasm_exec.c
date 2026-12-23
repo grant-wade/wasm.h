@@ -224,7 +224,10 @@ typedef struct wasm_fuzz_instance_t {
     wasm_fuzz_stubs_t stubs;
 } wasm_fuzz_instance_t;
 
-static void wasm_fuzz_instance_open(wasm_fuzz_instance_t* inst, const uint8_t* data, size_t size) {
+/* Opens an instance of data in a runtime that meters fuel or, if from is not NULL, an instance of from, data compiled
+ * in such a runtime, in one that does not. */
+static void wasm_fuzz_instance_open(wasm_fuzz_instance_t* inst, const uint8_t* data, size_t size,
+                                    const wasm_module_t* from) {
     wasm_config_t config;
 
     memset(inst, 0, sizeof(*inst));
@@ -239,7 +242,7 @@ static void wasm_fuzz_instance_open(wasm_fuzz_instance_t* inst, const uint8_t* d
     config.max_gc_heap_bytes = WASM_FUZZ_MAX_GC_HEAP_BYTES;
     config.max_cont_stacks = WASM_FUZZ_MAX_CONT_STACKS;
     config.features = WASM_FEATURES_ALL & ~WASM_FEATURE_THREADS;
-    config.meter_fuel = 1;
+    config.meter_fuel = from == NULL;
 
     inst->rt = wasm_runtime_new(wasm_libc_allocator(), &config);
     if (!inst->rt || wasm_runtime_last_error(inst->rt) != WASM_OK) return;
@@ -247,8 +250,8 @@ static void wasm_fuzz_instance_open(wasm_fuzz_instance_t* inst, const uint8_t* d
     inst->compiled = wasm_compile(inst->rt, data, size);
     if (!inst->compiled) return;
     wasm_fuzz_stub_imports(inst->rt, inst->compiled, &inst->stubs);
-    wasm_runtime_set_fuel(inst->rt, WASM_FUZZ_FUEL);
-    inst->instance = wasm_instantiate(inst->rt, inst->compiled, NULL);
+    if (!from) wasm_runtime_set_fuel(inst->rt, WASM_FUZZ_FUEL);
+    inst->instance = wasm_instantiate(inst->rt, from ? from : inst->compiled, NULL);
 }
 
 static void wasm_fuzz_instance_close(wasm_fuzz_instance_t* inst) {
@@ -279,48 +282,64 @@ static int wasm_fuzz_values_match(const wasm_value_t* a, const wasm_value_t* b) 
     }
 }
 
-/* Calls func_idx with step units of fuel at a time, resuming every stop, until the call finishes. */
+/* Calls func_idx with step units of fuel at a time, resuming every stop, until the call finishes. *used receives the
+ * fuel it took. */
 static wasm_error_t wasm_fuzz_call_in_steps(wasm_fuzz_instance_t* inst, uint32_t func_idx, const wasm_value_t* args,
                                             uint32_t num_args, wasm_value_t* results, uint32_t num_results,
-                                            uint64_t step) {
+                                            uint64_t step, uint64_t* used) {
     wasm_runtime_t* rt = inst->rt;
-    const wasm__code_t* last_pc = NULL;
-    uint32_t last_depth = 0;
     uint32_t steps = 0;
-    uint64_t fuel = step;
     wasm_error_t err;
 
-    wasm_runtime_set_fuel(rt, fuel);
+    *used = 0;
+    wasm_runtime_set_fuel(rt, step);
     wasm_fuzz_yielding_runtime = rt;
     err = wasm_call_index(inst->instance, func_idx, args, num_args, results, num_results);
     while (wasm_runtime_suspended(rt) != WASM_OK && steps++ < 1000000u) {
         wasm_value_t host_results[16];
         uint32_t num_host_results = 0;
-        const wasm__call_frame_t* top = &rt->exec->call_frames[rt->exec->call_frame_sp - 1u];
 
         if (err == WASM_YIELD) {
             num_host_results = rt->yield_type->num_results;
             if (num_host_results > 16u ||
                 !wasm_fuzz_default_results(rt->yield_type, host_results, num_host_results))
                 abort();
-        } else if (top->pc == last_pc && rt->exec->call_frame_sp == last_depth) {
-            fuel *= 2u;
-        } else {
-            fuel = step;
         }
-        last_pc = top->pc;
-        last_depth = rt->exec->call_frame_sp;
-        wasm_runtime_set_fuel(rt, fuel);
+        if (steps < 100u) wasm_gc_collect(rt);
+        *used += step - wasm_runtime_fuel(rt);
+        wasm_runtime_set_fuel(rt, step);
         err = wasm_runtime_resume(rt, host_results, num_host_results, results, num_results);
     }
     wasm_fuzz_yielding_runtime = NULL;
     if (wasm_runtime_suspended(rt) != WASM_OK) abort();
+    *used += step - wasm_runtime_fuel(rt);
     return err;
 }
 
-/* Calls each export in ref with a fixed budget, and in stepped in small fuel steps that resume after
- * every fuel stop and host yield, and aborts if the two disagree. */
-static void wasm_fuzz_call_exports(wasm_fuzz_instance_t* ref, wasm_fuzz_instance_t* stepped, uint64_t step) {
+/* Aborts unless a call on ref and the same call on other ended alike. */
+static void wasm_fuzz_compare(const wasm_fuzz_instance_t* ref, wasm_error_t err, const wasm_value_t* results,
+                              const wasm_fuzz_instance_t* other, wasm_error_t other_err,
+                              const wasm_value_t* other_results, uint32_t num_results) {
+    uint32_t i;
+
+    if (other_err != err) abort();
+    for (i = 0; err == WASM_OK && i < num_results; i++) {
+        if (!wasm_fuzz_values_match(&results[i], &other_results[i])) abort();
+    }
+    if (wasm_memory_count(ref->instance) > 0) {
+        uint64_t bytes = wasm_memory_size(ref->instance, 0);
+
+        if (bytes != wasm_memory_size(other->instance, 0) ||
+            (bytes > 0 &&
+             memcmp(wasm_memory_data(ref->instance, 0), wasm_memory_data(other->instance, 0), (size_t)bytes) != 0))
+            abort();
+    }
+}
+
+/* Calls each export in ref with a fixed budget, in stepped in small fuel steps that resume after every fuel stop and
+ * host yield, and in plain, which does not meter fuel, and aborts if they disagree. */
+static void wasm_fuzz_call_exports(wasm_fuzz_instance_t* ref, wasm_fuzz_instance_t* stepped,
+                                   wasm_fuzz_instance_t* plain, uint64_t step) {
     uint32_t calls = 0;
     uint32_t i;
 
@@ -329,7 +348,7 @@ static void wasm_fuzz_call_exports(wasm_fuzz_instance_t* ref, wasm_fuzz_instance
         const wasm_functype_t* type;
         wasm_value_t* args;
         wasm_value_t* results;
-        wasm_value_t* stepped_results;
+        wasm_value_t* other_results;
         uint32_t p;
         int callable = 1;
         int stop = 0;
@@ -339,13 +358,13 @@ static void wasm_fuzz_call_exports(wasm_fuzz_instance_t* ref, wasm_fuzz_instance
         if (!type) continue;
         args = (wasm_value_t*)calloc(type->num_params ? type->num_params : 1u, sizeof(*args));
         results = (wasm_value_t*)calloc(type->num_results ? type->num_results : 1u, sizeof(*results));
-        stepped_results = (wasm_value_t*)calloc(type->num_results ? type->num_results : 1u, sizeof(*results));
+        other_results = (wasm_value_t*)calloc(type->num_results ? type->num_results : 1u, sizeof(*results));
         for (p = 0; args && p < type->num_params; p++) {
             if (!wasm_fuzz_default_value(type->params[p], type->param_reftypes ? &type->param_reftypes[p] : NULL,
                                          &args[p]))
                 callable = 0;
         }
-        if (args && results && stepped_results && callable) {
+        if (args && results && other_results && callable) {
             wasm_error_t err;
 
             wasm_runtime_set_fuel(ref->rt, WASM_FUZZ_FUEL);
@@ -355,26 +374,21 @@ static void wasm_fuzz_call_exports(wasm_fuzz_instance_t* ref, wasm_fuzz_instance
                 wasm_runtime_cancel(ref->rt);
                 stop = 1;
             } else {
-                wasm_error_t stepped_err = wasm_fuzz_call_in_steps(stepped, func_idx, args, type->num_params,
-                                                                   stepped_results, type->num_results, step);
+                uint64_t used = WASM_FUZZ_FUEL - wasm_runtime_fuel(ref->rt);
+                uint64_t stepped_used;
+                wasm_error_t other_err = wasm_fuzz_call_in_steps(stepped, func_idx, args, type->num_params,
+                                                                 other_results, type->num_results, step, &stepped_used);
 
-                if (stepped_err != err) abort();
-                for (p = 0; err == WASM_OK && p < type->num_results; p++) {
-                    if (!wasm_fuzz_values_match(&results[p], &stepped_results[p])) abort();
-                }
-                if (wasm_memory_count(ref->instance) > 0) {
-                    uint64_t bytes = wasm_memory_size(ref->instance, 0);
-
-                    if (bytes != wasm_memory_size(stepped->instance, 0) ||
-                        (bytes > 0 && memcmp(wasm_memory_data(ref->instance, 0),
-                                             wasm_memory_data(stepped->instance, 0), (size_t)bytes) != 0))
-                        abort();
-                }
+                wasm_fuzz_compare(ref, err, results, stepped, other_err, other_results, type->num_results);
+                if (err == WASM_OK && stepped_used != used) abort();
+                other_err = wasm_call_index(plain->instance, func_idx, args, type->num_params, other_results,
+                                            type->num_results);
+                wasm_fuzz_compare(ref, err, results, plain, other_err, other_results, type->num_results);
             }
         }
         free(args);
         free(results);
-        free(stepped_results);
+        free(other_results);
         if (stop) break;
     }
 }
@@ -382,11 +396,17 @@ static void wasm_fuzz_call_exports(wasm_fuzz_instance_t* ref, wasm_fuzz_instance
 static void wasm_fuzz_exec_one(const uint8_t* data, size_t size) {
     wasm_fuzz_instance_t ref;
     wasm_fuzz_instance_t stepped;
+    wasm_fuzz_instance_t plain;
 
-    wasm_fuzz_instance_open(&ref, data, size);
-    wasm_fuzz_instance_open(&stepped, data, size);
+    wasm_fuzz_instance_open(&ref, data, size, NULL);
+    wasm_fuzz_instance_open(&stepped, data, size, NULL);
     if (!ref.instance != !stepped.instance) abort();
-    if (ref.instance) wasm_fuzz_call_exports(&ref, &stepped, 1u + size % 5u);
+    if (ref.instance) {
+        wasm_fuzz_instance_open(&plain, data, size, ref.compiled);
+        if (!plain.instance) abort();
+        wasm_fuzz_call_exports(&ref, &stepped, &plain, 1u + size % 5u);
+        wasm_fuzz_instance_close(&plain);
+    }
     wasm_fuzz_instance_close(&stepped);
     wasm_fuzz_instance_close(&ref);
 }
