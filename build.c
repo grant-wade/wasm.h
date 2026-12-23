@@ -575,7 +575,7 @@ static void private_header_check(void) {
             if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9'))) *c = '_';
         }
         char* source = fmt("%s/%s.c", dir, id);
-        char* text = fmt("#include \"%s\"\n", relative);
+        char* text = fmt("#include \"%s\"\n\ntypedef int header_check;\n", relative);
         write_if_changed(source, text);
         cbuild_add_source(ctx, t, source);
         free(id);
