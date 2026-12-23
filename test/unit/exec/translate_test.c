@@ -1996,6 +1996,39 @@ TEST(test_lowering_keeps_values_of_locals_set_once) {
     }
 }
 
+/* (module (func (export "run") (param $n i32) (result i64) (local $x i64)
+     (block $done
+       (loop $again
+         (br_if $done (i32.eqz (local.get $n)))
+         (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+         (local.set $x (block (result i64) (i64.add (i64.mul (local.get $x) (local.get $x)) (i64.const 3))))
+         (br $again)))
+     (local.get $x))) */
+static const uint8_t wasm_test_sum_before_loop_sections[] = {
+    0x01, 0x06, 0x01, 0x60, 0x01, 0x7F, 0x01, 0x7E, 0x03, 0x02, 0x01, 0x00, 0x07, 0x07, 0x01, 0x03, 0x72,
+    0x75, 0x6E, 0x00, 0x00, 0x0A, 0x29, 0x01, 0x27, 0x01, 0x01, 0x7E, 0x02, 0x40, 0x03, 0x40, 0x20, 0x00,
+    0x45, 0x0D, 0x01, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x21, 0x00, 0x02, 0x7E, 0x20, 0x01, 0x20, 0x01, 0x7E,
+    0x42, 0x03, 0x7C, 0x0B, 0x21, 0x01, 0x0C, 0x00, 0x0B, 0x0B, 0x20, 0x01, 0x0B
+};
+
+/* A sum a block leaves goes to the local that is set to it, though a branch to a loop follows. */
+TEST(test_lowering_sets_locals_to_sums_before_a_loop_branch) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm_value_t arg = wasm_i32(3);
+    wasm_value_t result = wasm_i64(0);
+
+    wasm_init(&rt);
+    m = wasm_test_load_sections(&rt, wasm_test_sum_before_loop_sections, sizeof(wasm_test_sum_before_loop_sections));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    if (m) {
+        WASM_CHECK_OK(t, wasm_call(m, "run", &arg, 1, &result, 1));
+        WASM_CHECK_I64(t, result.of.i64, (3 * 3 + 3) * (3 * 3 + 3) + 3);
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 static const test_case exec_translate_cases[] = {
     { "0xFC immediates are skipped while scanning dead branches", test_prefixed_opcode_in_dead_branch },
     { "loader: control-target scan accepts signed i32.const encodings", test_control_target_scan_accepts_signed_i32_const_leb },
@@ -2008,6 +2041,7 @@ static const test_case exec_translate_cases[] = {
     { "translation: operations with a constant on the left keep the values they wait for", test_lowering_keeps_operands_with_constants_on_the_left },
     { "translation: a loop's parameters may have any value when it repeats", test_lowering_forgets_bits_of_loop_parameters },
     { "translation: locals set once keep the value they were given", test_lowering_keeps_values_of_locals_set_once },
+    { "translation: a local is set to a sum though a branch to a loop follows", test_lowering_sets_locals_to_sums_before_a_loop_branch },
     { "translation: a local set below hundreds of pending reads leaves them alone", test_lowering_keeps_pending_operands_of_deep_stacks },
     { "translation: frames of more than 65536 slots run every kind of instruction", test_lowering_runs_wide_frames },
 };

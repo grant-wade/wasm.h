@@ -26180,7 +26180,7 @@ static void wasm__lower_set_local(wasm__lower_t* t, uint32_t slot, uint32_t inde
             if (t->acc.f64 == v.slot) t->acc.f64 = WASM__NO_SLOT;
             if (t->acc.f32 == v.slot) t->acc.f32 = WASM__NO_SLOT;
             wasm__lower_def(t, slot, t->last.cls);
-            t->last.kind = kind;
+            t->last.kind = kind == WASM__LAST_ADD ? (uint32_t)WASM__LAST_OTHER : kind;
         } else {
             wasm__lower_put(t, &v, slot);
         }
