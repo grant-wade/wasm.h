@@ -13588,16 +13588,18 @@ WASM_PRIVATE wasm__exec_stack_t* wasm__next_live_stack(const wasm_runtime_t* rt,
 #define WASM__DISPATCH_SWITCH 3 /* cases of one switch, in standard C */
 #ifdef WASM_VM_DISPATCH
 #define WASM__DISPATCH_MODE WASM_VM_DISPATCH
-#elif defined(__has_attribute) && !defined(_WIN32) && (defined(__aarch64__) || defined(__x86_64__))
+#elif defined(__has_attribute) && (defined(__aarch64__) || defined(__x86_64__)) && \
+    (defined(__clang__) || !defined(_WIN32))
 #if __has_attribute(musttail) && __has_attribute(preserve_none)
 #define WASM__DISPATCH_MODE WASM__DISPATCH_TAIL
-#else
-#define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
 #endif
-#elif defined(__GNUC__) || defined(__clang__)
+#endif
+#ifndef WASM__DISPATCH_MODE
+#if defined(__GNUC__) && !defined(__clang__)
 #define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
 #else
 #define WASM__DISPATCH_MODE WASM__DISPATCH_SWITCH
+#endif
 #endif
 
 /* Whether handlers keep the last v128 result in a vector register. */
