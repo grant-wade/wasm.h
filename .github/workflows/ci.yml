@@ -283,7 +283,7 @@ jobs:
           ASAN_OPTIONS=allocator_may_return_null=1:detect_leaks=1 \
             ./build/debug/wasm_exec_fuzzer -runs=5000 -max_len=65536 -rss_limit_mb=2048 -timeout=30 build/exec-corpus
           ASAN_OPTIONS=allocator_may_return_null=1:detect_leaks=1 \
-            ./build/debug/wasm_gen_fuzzer -runs=5000 -max_len=4096 -rss_limit_mb=2048 -timeout=30
+            ./build/debug/wasm_gen_fuzzer -runs=5000 -max_len=4096 -len_control=0 -rss_limit_mb=2048 -timeout=30
 
   zig:
     name: Zig 0.17 / ${{ matrix.runner }}
