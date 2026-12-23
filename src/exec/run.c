@@ -631,7 +631,8 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         memcpy(&sa, &low_, 4);                   \
         WASM__CLEAR_VEC();                       \
     } while (0)
-/* Runs enter32 or enter64 at pc: W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last word, traps. */
+/* Runs enter32 or enter64 at pc: W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last
+ * word, traps. */
 #define WASM__ENTER_FRAME(T)                                         \
     do {                                                             \
         const uint64_t w = pc[1];                                    \

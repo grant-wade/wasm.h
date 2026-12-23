@@ -24946,7 +24946,7 @@ WASM_PRIVATE int wasm__lower_scan_locals(wasm__lower_t* t, uint32_t num_params);
  * of the local that sees it can stand for v. */
 WASM_PRIVATE int wasm__lower_forward(wasm__lower_t* t, uint32_t slot, const wasm__operand_t* v);
 
-/* Must run at a set of the local at slot to v, before anything writes it: gives the locals that stand for it no longer
+/* Must run at a set of the local at slot to v, before anything writes it: gives the locals that stand for it up to here
  * their values. Returns whether it also did the set. */
 WASM_PRIVATE int wasm__lower_end_copies(wasm__lower_t* t, uint32_t slot, const wasm__operand_t* v);
 
@@ -32171,7 +32171,8 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         memcpy(&sa, &low_, 4);                   \
         WASM__CLEAR_VEC();                       \
     } while (0)
-/* Runs enter32 or enter64 at pc: W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last word, traps. */
+/* Runs enter32 or enter64 at pc: W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last
+ * word, traps. */
 #define WASM__ENTER_FRAME(T)                                         \
     do {                                                             \
         const uint64_t w = pc[1];                                    \

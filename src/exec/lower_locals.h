@@ -30,7 +30,7 @@ WASM_PRIVATE int wasm__lower_scan_locals(wasm__lower_t* t, uint32_t num_params);
  * of the local that sees it can stand for v. */
 WASM_PRIVATE int wasm__lower_forward(wasm__lower_t* t, uint32_t slot, const wasm__operand_t* v);
 
-/* Must run at a set of the local at slot to v, before anything writes it: gives the locals that stand for it no longer
+/* Must run at a set of the local at slot to v, before anything writes it: gives the locals that stand for it up to here
  * their values. Returns whether it also did the set. */
 WASM_PRIVATE int wasm__lower_end_copies(wasm__lower_t* t, uint32_t slot, const wasm__operand_t* v);
 

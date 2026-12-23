@@ -18,11 +18,12 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 - Functions are translated to register code, and `wasm_bench` runs in about half the time (release build).
 - Host functions that take and return at most eight numbers each way are called in about half the time.
+- `memory.copy` and `memory.fill` of constant and small sizes take less time.
 
 ### Added
 
 - `WASM_VM_DISPATCH` and `./cbuild --vm-dispatch` choose how the interpreter's handlers reach each other.
-- `bench/workloads.c`, C programs to compile to Wasm and benchmark.
+- `bench/workloads.c` and `bench/heldout.c`, C programs to compile to Wasm and benchmark.
 
 ### Fixed
 
