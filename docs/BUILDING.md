@@ -145,7 +145,7 @@ To fuzz the module loader with Clang and ASan/UBSan:
 ./build/debug/wasm_gen_fuzzer -max_len=4096 -timeout=30
 ```
 
-`wasm_fuzz` generates them from seeds, with any compiler. `digest` prints a line for each seed that is the same with every compiler, dispatch mode, and little-endian 64-bit host. `write` writes the module of a seed, or of an input `wasm_gen_fuzzer` saved, to a file, and `shrink` one that fails still but lacks the functions, statements, and operands it can do without:
+`wasm_fuzz` generates them from seeds, with any compiler. `run` checks the modules of a range of seeds, and `digest` also prints a line for each, which is the same for every compiler, dispatch mode, and little-endian 64-bit host. `check`, `log`, `write`, and `shrink` take a seed or a file with an input of `wasm_gen_fuzzer`: `log` prints what the calls did, and `write` writes the module. `shrink` writes what is left of a failing module without the functions, statements, and operands it fails without, or, given another build of `wasm_fuzz`, of a module whose logs differ between the two:
 
 ```sh
 ./cbuild --release -t wasm_fuzz
@@ -153,4 +153,5 @@ To fuzz the module loader with Clang and ASan/UBSan:
 ./build/release/wasm_fuzz digest 1 1000 > digests.txt
 ./build/release/wasm_fuzz write 42 module.wasm
 ./build/release/wasm_fuzz shrink 42 small.wasm
+./build/release/wasm_fuzz shrink 42 small.wasm ./build/release-switch/wasm_fuzz
 ```
