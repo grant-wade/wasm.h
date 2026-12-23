@@ -26807,8 +26807,8 @@ static uint64_t wasm__lower_with_distance(uint64_t word, uint32_t base, uint32_t
 static void wasm__lower_set_distance(wasm__lower_t* t, uint32_t word, uint32_t base, uint32_t target) {
     void* branches = t->branches;
 
-    if (!wasm__lower_reserve(t, &branches, &t->branches_cap, t->num_branches + 2u, sizeof(*t->branches))) return;
     if (t->failed) return;
+    if (!wasm__lower_reserve(t, &branches, &t->branches_cap, t->num_branches + 2u, sizeof(*t->branches))) return;
     t->branches = (uint32_t*)branches;
     t->branches[t->num_branches++] = word;
     t->branches[t->num_branches++] = base;
