@@ -27,6 +27,7 @@
 #include "exec/simd_test.c"
 #include "exec/stack_test.c"
 #include "exec/translate_test.c"
+#include "exec/unwind_test.c"
 #include "platform/emscripten_test.c"
 #include "platform/threads_test.c"
 #include "platform/wasi_bind_test.c"
