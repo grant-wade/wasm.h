@@ -17,7 +17,7 @@
 #endif
 #endif
 #ifndef WASM__DISPATCH_MODE
-#if defined(__GNUC__) && !defined(__clang__)
+#if (defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))) || (defined(__x86_64__) && defined(__clang__))
 #define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
 #else
 #define WASM__DISPATCH_MODE WASM__DISPATCH_SWITCH
