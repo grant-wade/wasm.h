@@ -36,7 +36,7 @@ WASM__OP(sget_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W1);
     WASM__NON_NULL(ref);
     WASM__CHECK_OBJECT(ref, WASM_GC_OBJ_STRUCT, WASM__WU + 16u);
-    WASM__VS(WASM__W0, wasm__vec_load(WASM__OBJECT(ref) + WASM__WU));
+    WASM__GET_V128(WASM__W0, WASM__OBJECT(ref) + WASM__WU);
     WASM__NEXT(2);
 }
 
@@ -62,7 +62,7 @@ WASM__OP(sset_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W0);
     WASM__NON_NULL(ref);
     WASM__CHECK_OBJECT(ref, WASM_GC_OBJ_STRUCT, WASM__WU + 16u);
-    wasm__vec_store(WASM__OBJECT(ref) + WASM__WU, WASM__VL(WASM__W1));
+    WASM__PUT_V128(WASM__OBJECT(ref) + WASM__WU, WASM__W1);
     WASM__NEXT(2);
 }
 
@@ -97,7 +97,7 @@ WASM__OP(aget_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W1);
     const uint32_t i = (uint32_t)WASM__U(WASM__W2);
     WASM__ELEM(16u);
-    WASM__VS(WASM__W0, wasm__vec_load(p));
+    WASM__GET_V128(WASM__W0, p);
     WASM__NEXT(2);
 }
 
@@ -120,7 +120,7 @@ WASM__OP(aset_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W0);
     const uint32_t i = (uint32_t)WASM__U(WASM__W1);
     WASM__ELEM(16u);
-    wasm__vec_store(p, WASM__VL(WASM__W2));
+    WASM__PUT_V128(p, WASM__W2);
     WASM__NEXT(2);
 }
 #undef WASM__ELEM

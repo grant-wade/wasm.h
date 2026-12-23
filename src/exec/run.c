@@ -83,6 +83,14 @@ WASM_INLINE double wasm__f64_checked(double r, double x, double y) {
     return WASM__UNLIKELY(r != r) ? wasm__f64_nan(x, y) : r;
 }
 
+/* The 16 bytes at dst and src may overlap. */
+WASM_INLINE void wasm__op_copy16(void* dst, const void* src) {
+    uint64_t words[2];
+
+    memcpy(words, src, sizeof(words));
+    memcpy(dst, words, sizeof(words));
+}
+
 /* As wasm__memory_byte_size. */
 WASM_INLINE uint64_t wasm__op_memory_size(const wasm_memory_t* memory) {
     if (WASM__UNLIKELY(memory->is_shared)) return wasm__memory_byte_size(memory);
@@ -525,6 +533,14 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
 #else
 #define WASM__VS(i, v) wasm__vec_store((uint8_t*)&fp[i], v)
 #endif
+/* Copy the v128 at p to slot i and the next one, and back. wasm__run_loop must use these, not wasm__vec_t: 32-bit MSVC
+ * without optimization overwrites the frame register of a function with 16-byte aligned locals. */
+#if WASM__VEC_ACC
+#define WASM__GET_V128(i, p) WASM__VS(i, wasm__vec_load((const uint8_t*)(p)))
+#else
+#define WASM__GET_V128(i, p) wasm__op_copy16(&fp[i], p)
+#endif
+#define WASM__PUT_V128(p, i) wasm__op_copy16(p, &fp[i])
 
 #define WASM__SET_i(i, v) WASM__U(i) = a = (v)
 #define WASM__SET_f32(i, v) (sa = (v), wasm__slot_set_f32(&fp[i], sa))
@@ -1144,6 +1160,8 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__SET_b32
 #undef WASM__SET_b64
 #undef WASM__MOVE_V128
+#undef WASM__GET_V128
+#undef WASM__PUT_V128
 #undef WASM__VS
 #undef WASM__VL
 #undef WASM__CLEAR_VEC
