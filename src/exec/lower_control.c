@@ -1,4 +1,5 @@
 #include "lower_control.h"
+#include "lower_gc.h"
 #include "lower_scalar.h"
 #include "run.h"
 #include "../internal/slot.h"
@@ -115,7 +116,8 @@ static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     cond.value = wasm__lower_pop(t);
     cond.test = t->last;
     if (cond.value.kind == WASM__E_TEMP && t->last.dst == cond.value.slot &&
-        (t->last.kind == WASM__LAST_INT_CMP || t->last.kind == WASM__LAST_FLT_CMP || t->last.kind == WASM__LAST_AND))
+        (t->last.kind == WASM__LAST_INT_CMP || t->last.kind == WASM__LAST_FLT_CMP || t->last.kind == WASM__LAST_AND ||
+         t->last.kind == WASM__LAST_REF_TEST))
         wasm__lower_undo(t);
     else
         cond.test.kind = WASM__LAST_NONE;
@@ -133,6 +135,11 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     int has_word = 0;
     uint32_t op;
 
+    if (test->kind == WASM__LAST_REF_TEST) {
+        wasm__lower_ref_branch(t, test, on_zero, is_loop);
+        wasm__lower_end_charge(t);
+        return t->last.at + 1u;
+    }
     if (test->kind == WASM__LAST_INT_CMP) {
         op = (test->is_64 ? WASM__R_b_i64_eq_ss : WASM__R_b_i32_eq_ss) +
              (on_zero ? wasm__lower_inverse_cmp(test->cmp) : test->cmp) * 14u;

@@ -16,6 +16,7 @@
 #include "stack.h"
 #include "state.h"
 #include "../atomics.h"
+#include "../internal/gc_types.h"
 #include "../link.h"
 #include "../memory_internal.h"
 #include "../module.h"
@@ -27,6 +28,7 @@
 #include "../validate/function.h"
 #include "../values.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if WASM_REGISTER_VM
@@ -194,6 +196,29 @@ static WASM__COLD void wasm__run_unsupported(wasm_runtime_t* rt, uint64_t what) 
 static WASM__COLD void wasm__run_null_function(wasm_runtime_t* rt) {
     WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null function reference");
 }
+
+static WASM__COLD void wasm__run_null_reference(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null reference");
+}
+
+static WASM__COLD void wasm__run_null_descriptor(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null descriptor reference");
+}
+
+static WASM__COLD void wasm__run_cast_failure(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "cast failure");
+}
+
+static WASM__COLD void wasm__run_descriptor_failure(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "descriptor cast failure");
+}
+
+#ifndef NDEBUG
+static WASM__COLD void wasm__run_bad_object(const wasm_gc_header_t* object) {
+    fprintf(stderr, "operand %p of a GC instruction is not an object of its type\n", (const void*)object);
+    abort();
+}
+#endif
 
 /* Makes mod the module whose memory 0 the running handlers use. */
 static void wasm__run_set_module(wasm_runtime_t* rt, const wasm_module_t* mod) {
