@@ -1859,6 +1859,41 @@ TEST(test_lowering_keeps_operands_with_constants_on_the_left) {
     wasm_destroy(&rt);
 }
 
+/* (module (func (export "run") (param $n i32) (param $x i32) (result i32) (local $sum i32)
+     (i32.and (local.get $n) (i32.const 1))
+     (loop $l (param i32)
+       (i32.and (i32.const 0xFF)) (local.set $sum (i32.add (local.get $sum)))
+       (local.get $x)
+       (br_if $l (i32.gt_s (local.tee $n (i32.sub (local.get $n) (i32.const 1))) (i32.const 0)))
+       (drop))
+     (local.get $sum))) */
+static const uint8_t wasm_test_loop_bits_sections[] = {
+    0x01, 0x0B, 0x02, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x7F, 0x00, 0x03, 0x02, 0x01, 0x00,
+    0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6E, 0x00, 0x00, 0x0A, 0x28, 0x01, 0x26, 0x01, 0x01, 0x7F, 0x20,
+    0x00, 0x41, 0x01, 0x71, 0x03, 0x01, 0x41, 0xFF, 0x01, 0x71, 0x20, 0x02, 0x6A, 0x21, 0x02, 0x20, 0x01,
+    0x20, 0x00, 0x41, 0x01, 0x6B, 0x22, 0x00, 0x41, 0x00, 0x4A, 0x0D, 0x00, 0x1A, 0x0B, 0x20, 0x02, 0x0B
+};
+
+/* What is known of a loop's parameter where the loop starts does not hold when it repeats. */
+TEST(test_lowering_forgets_bits_of_loop_parameters) {
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm_value_t args[2];
+    wasm_value_t result = wasm_i32(0);
+
+    wasm_init(&rt);
+    m = wasm_test_load_sections(&rt, wasm_test_loop_bits_sections, sizeof(wasm_test_loop_bits_sections));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    if (m) {
+        args[0] = wasm_i32(3);
+        args[1] = wasm_i32(0x1FF);
+        WASM_CHECK_OK(t, wasm_call(m, "run", args, 2, &result, 1));
+        WASM_CHECK_I32(t, result.of.i32, 1 + 2 * 0xFF);
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 static const test_case exec_translate_cases[] = {
     { "0xFC immediates are skipped while scanning dead branches", test_prefixed_opcode_in_dead_branch },
     { "loader: control-target scan accepts signed i32.const encodings", test_control_target_scan_accepts_signed_i32_const_leb },
@@ -1869,6 +1904,7 @@ static const test_case exec_translate_cases[] = {
     { "sequences: accesses to 64-bit memories return, trap, and cost the same through fuel stops", test_memory64_sequences_run_the_same_in_fuel_steps },
     { "translation: operands keep their values in every place and width", test_lowering_keeps_operand_values },
     { "translation: operations with a constant on the left keep the values they wait for", test_lowering_keeps_operands_with_constants_on_the_left },
+    { "translation: a loop's parameters may have any value when it repeats", test_lowering_forgets_bits_of_loop_parameters },
     { "translation: a local set below hundreds of pending reads leaves them alone", test_lowering_keeps_pending_operands_of_deep_stacks },
     { "translation: frames of more than 65536 slots run every kind of instruction", test_lowering_runs_wide_frames },
 };

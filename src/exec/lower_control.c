@@ -441,6 +441,7 @@ static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
     wasm__lower_settle_top(t, type.param_arity);
     if (op != 0x04) {
         if (op == 0x03) {
+            for (word = t->sp - type.param_arity; word < t->sp; word++) t->stack[word].bits = 0;
             wasm__lower_forget(t);
             wasm__lower_end_charge(t);
             wasm__lower_mark(t, (uint32_t)(t->r.ptr - t->func->code));
