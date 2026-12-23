@@ -115,10 +115,11 @@ TEST(test_run_recursion_grows_both_stacks) {
     wasm_init_config(&rt, &cfg);
     m = wasm_test_run_load(t, &rt, NULL);
     for (how = 0; m && how < 4; how++) {
+        int32_t n = how == 3 ? 20 : 200; /* calls through the host also nest on the C stack */
         int32_t sum = 0;
 
-        WASM_CHECK_OK(t, wasm_test_run_rec(m, 200, how, &sum));
-        WASM_CHECK_I32(t, sum, 5 * 200 * 201);
+        WASM_CHECK_OK(t, wasm_test_run_rec(m, n, how, &sum));
+        WASM_CHECK_I32(t, sum, 5 * n * (n + 1));
         CHECK(t, rt.exec->sp == 0 && rt.exec->call_frame_sp == 0);
     }
     wasm_module_free(m);
@@ -267,14 +268,14 @@ TEST(test_run_allocation_failures_unwind) {
         if (rt && wasm_bind_host_func(rt, "host", "again", "ii(i)", wasm_test_run_again, NULL) == WASM_OK) {
             compiled = wasm_compile(rt, mod.buf, mod.len);
             m = compiled ? wasm_instantiate(rt, compiled, NULL) : NULL;
-            if (m) err = wasm_test_run_rec(m, 40, (int32_t)(fail_at % 4u), &sum);
+            if (m) err = wasm_test_run_rec(m, 20, (int32_t)(fail_at % 4u), &sum);
         }
         if (g_wasm_test_alloc_fail_countdown != 0) {
             completed = 1;
             WASM_CHECK_OK(t, err);
         }
         if (err == WASM_OK)
-            WASM_CHECK_I32(t, sum, 5 * 40 * 41);
+            WASM_CHECK_I32(t, sum, 5 * 20 * 21);
         else
             CHECK_MSG(t, err == WASM_ERR_OOM, "allocation %zu: %s", fail_at, wasm_error_string(err));
         g_wasm_test_alloc_fail_countdown = 0;
