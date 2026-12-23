@@ -6,6 +6,8 @@
 #include "translate.h"
 #include <stdio.h>
 #include "../handles.h"
+#include "../instructions.h"
+#include "../reader.h"
 #include "../internal/gc_types.h"
 #include "../runtime.h"
 #include "../types/canonical.h"
@@ -56,6 +58,15 @@ WASM_PRIVATE uint32_t wasm__frame_stack_map(const wasm__exec_stack_t* s, uint32_
     if (!func || !func->ops || func->num_stack_maps == 0) return 0;
 #if WASM_REGISTER_VM
     offset = wasm__call_frame_offset(cf);
+    if (s->parked && frame_index + 1u == s->call_frame_sp) {
+        wasm__reader_t r;
+
+        r.ptr = func->code + offset;
+        r.end = func->code + func->code_len;
+        r.malformed = 0;
+        wasm__skip_immediates(wasm__read_u8(&r), &r);
+        offset = (uint32_t)(r.ptr - func->code);
+    }
 #else
     offset = wasm__translated_offset(func, s->parked && frame_index + 1u == s->call_frame_sp && cf->pc ? cf->pc : cf->op_at);
 #endif

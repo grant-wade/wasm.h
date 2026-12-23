@@ -89,6 +89,7 @@ struct wasm_runtime_t {
     wasm_error_t run_error;   /* what the last run stopped with */
     uint64_t ret_exit[1];     /* code a frame the host called returns to */
     uint64_t ret_reload[1];   /* code a frame another module called returns to */
+    uint64_t ret_cont[1];     /* code the first frame of a continuation returns to */
     uint64_t ret_yielded[1];  /* code that returns the results a resumed host tail call left in its caller's frame */
     const uint64_t* resume_pc; /* where the call would continue if the last run was stopped, else NULL */
 #endif

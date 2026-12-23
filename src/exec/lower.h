@@ -51,6 +51,15 @@ typedef struct wasm__block_t {
     uint32_t init_mark;  /* locals initialized when it opened */
     uint32_t table_mark; /* the br_table that last branched to it, and the word index of the jump it made */
     uint32_t table_jump;
+    uint32_t cont_type;     /* type index of the continuation its label passes last, or UINT32_MAX */
+    uint32_t landings;      /* index + 1 of the first clause in catches that lands at its label, linked by target */
+    uint32_t delegates;     /* index + 1 of the first delegate in catches to it, linked by target */
+    uint32_t catch_depth;   /* legacy catch clauses open around it */
+    uint32_t in_catch;      /* legacy try: 1 while a catch clause of its own is open */
+    uint32_t clause;        /* legacy try: index + 1 in catches of that clause */
+    uint32_t body_end;      /* legacy try: word index after its body, once in_catch */
+    uint32_t delegate_to;   /* legacy try: index + 1 of the block it delegates to */
+    const uint8_t* clauses; /* try_table: the count of its clauses in the bytecode */
 } wasm__block_t;
 
 /* A branch distance to fill in: word's upper half receives target - base. */
@@ -219,11 +228,6 @@ WASM_PRIVATE void wasm__lower_c_op(wasm__lower_t* t, uint32_t op, uint32_t count
 /* Replaces the top count operands with the results of the op wasm__lower_c_op emitted. */
 WASM_PRIVATE void wasm__lower_c_results(wasm__lower_t* t, uint32_t count, const wasm_valtype_t* types,
                                         uint32_t num_results);
-
-/* Adds a clause covering the ops emitted since word start, at which t->last.kind must have been set to
- * WASM__LAST_NONE; the clauses of inner blocks come first. */
-WASM_PRIVATE void wasm__lower_add_catch(wasm__lower_t* t, uint32_t start, uint32_t kind, uint32_t tag, uint32_t slot,
-                                        uint32_t target);
 
 /* Maps the next op to bytecode offset offset. */
 WASM_PRIVATE void wasm__lower_mark(wasm__lower_t* t, uint32_t offset);

@@ -340,10 +340,16 @@ static WASM__NOINLINE wasm_error_t wasm__run_tail_call(wasm_runtime_t* rt, wasm_
             exec->sp = base;
             rt->resume_pc = rt->ret_yielded;
         }
+        if (err == WASM__ERR_EXCEPTION) {
+            exec->sp = base;
+            exec->call_frame_sp--;
+            rt->run_error = err;
+            return WASM__ERR_RETURN_FRAME;
+        }
         return err;
     }
     if (slots > 0) memmove(&exec->stack[base], &exec->stack[base + src], slots * sizeof(*exec->stack));
-    if (callee->module != mod && ret != rt->ret_exit) ret = rt->ret_reload;
+    if (callee->module != mod && ret != rt->ret_exit && ret != rt->ret_cont) ret = rt->ret_reload;
     exec->sp = base;
     exec->call_frame_sp--;
     rt->run_error = wasm__run_push_frame(rt, callee, delta, ret);
@@ -817,49 +823,27 @@ static void wasm__run_load_results(wasm_runtime_t* rt, const wasm_functype_t* ty
     }
 }
 
-/* Makes cf go on at clause, one of its function's, with the values it passes on, if it catches the pending exception;
- * returns 0 if it does not. */
-static int wasm__run_catch(wasm_runtime_t* rt, wasm__call_frame_t* cf, const wasm__catch_t* clause) {
-    (void)rt;
-    (void)cf;
-    (void)clause;
-    return 0;
-}
-
-/* Drops the frames above the innermost one of rt->exec, down to those above base_frame_sp of base_stack, that catches
- * the pending exception; returns 0, with every frame in place, if none does. */
-static int wasm__run_unwind(wasm_runtime_t* rt, const wasm__exec_stack_t* base_stack, uint32_t base_frame_sp) {
-    wasm__exec_stack_t* exec = rt->exec;
-    uint32_t floor = exec == base_stack ? base_frame_sp : 0u;
-    uint32_t i;
-
-    for (i = exec->call_frame_sp; i > floor; i--) {
-        wasm__call_frame_t* cf = &exec->call_frames[i - 1u];
-        uint32_t clause = wasm__find_catch(cf->func, cf->pc, 0);
-
-        for (; clause < cf->func->num_catches; clause = wasm__find_catch(cf->func, cf->pc, clause + 1u)) {
-            if (!wasm__run_catch(rt, cf, &cf->func->catches[clause])) continue;
-            exec->call_frame_sp = i;
-            return 1;
-        }
-    }
-    return 0;
-}
-
 /* Runs from pc in the top frame of rt->exec until the frames above base_frame_sp of base_stack are done, leaving their
  * results at slot base, or, with rt->suspended set and the frames in place, stop in a call that can be resumed. */
 static wasm_error_t wasm__run_frames(wasm_runtime_t* rt, wasm__exec_stack_t* base_stack, uint32_t base_frame_sp,
                                      uint32_t base, const uint64_t* pc) {
+    wasm__exec_stack_t* outer_stack = rt->loop_stack;
+    uint32_t outer_floor = base_stack->frame_floor;
     wasm_error_t err;
 
+    base_stack->frame_floor = base_frame_sp + 1u;
+    rt->loop_stack = base_stack;
     rt->resume_pc = NULL;
     for (;;) {
         wasm__run_sync(rt);
         (void)wasm__run_loop(rt, &rt->exec->call_frames[rt->exec->call_frame_sp - 1u], pc);
         err = rt->run_error;
-        if (err != WASM__ERR_EXCEPTION || !wasm__run_unwind(rt, base_stack, base_frame_sp)) break;
+        if (err == WASM__ERR_EXCEPTION) err = wasm__exn_unwind(rt);
+        if (err != WASM__ERR_RESUME_FRAME) break;
         pc = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].pc;
     }
+    base_stack->frame_floor = outer_floor;
+    rt->loop_stack = outer_stack;
     if (rt->resume_pc && rt->nonresumable_depth == 0) {
         const wasm__call_frame_t* top = &rt->exec->call_frames[rt->exec->call_frame_sp - 1u];
 
@@ -872,6 +856,7 @@ static wasm_error_t wasm__run_frames(wasm_runtime_t* rt, wasm__exec_stack_t* bas
     if (err != WASM_OK && (rt->exec != base_stack || rt->exec->call_frame_sp > base_frame_sp))
         wasm__capture_backtrace(rt, base_stack, base_frame_sp);
     wasm__cont_unwind(rt, base_stack);
+    if (err != WASM_OK) wasm__exn_drop_frames(rt, base_stack, base_frame_sp);
     base_stack->call_frame_sp = base_frame_sp;
     base_stack->sp = base;
     return err;
@@ -905,6 +890,7 @@ WASM_PRIVATE wasm_error_t wasm__interp(wasm_module_t* mod, uint32_t func_idx,
     rt->ret_exit[0] = wasm__op_word(WASM__R_exit);
     rt->ret_reload[0] = wasm__op_word(WASM__R_reload);
     rt->ret_yielded[0] = wasm__op_word(WASM__R_yielded);
+    rt->ret_cont[0] = wasm__op_word(WASM__R_cont_exit);
     err = wasm__run_push_frame(rt, func, 0, rt->ret_exit);
     if (err != WASM_OK) return err;
     memset(&exec->stack[base], 0,
@@ -990,7 +976,7 @@ WASM_PRIVATE wasm_error_t wasm__interp_resume(wasm_runtime_t* rt,
 WASM_PRIVATE void wasm__interp_cancel(wasm_runtime_t* rt) {
     if (!rt || rt->suspended == WASM_OK) return;
     wasm__cont_unwind(rt, &rt->main_stack);
-    rt->main_stack.call_frame_sp = 0;
+    wasm__exn_drop_frames(rt, &rt->main_stack, 0);
     rt->main_stack.sp = 0;
     wasm__drop_fuel_debt(rt);
     rt->resume_pc = NULL;

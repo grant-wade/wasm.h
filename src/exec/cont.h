@@ -57,7 +57,20 @@ WASM_PRIVATE wasm_error_t wasm__cont_bind(wasm_runtime_t* rt, wasm__cont_object_
                                           uint32_t type_index, const wasm__slot_t* args, uint32_t slots,
                                           wasm__cont_object_t** out);
 
-#if !WASM_REGISTER_VM
+#if WASM_REGISTER_VM
+/* The stack switching instructions, each a wasm__c_op_t. */
+WASM_PRIVATE wasm_error_t wasm__cont_run_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__cont_run_bind(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__cont_run_suspend(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__cont_run_switch(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__cont_run_resume(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__cont_run_resume_throw(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__cont_run_resume_throw_ref(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+
+/* Passes the slots of the results of rt->exec's first frame, which has returned, from its base to the resume that ran
+ * it, and makes the resumer's stack current. */
+WASM_PRIVATE void wasm__cont_finish(wasm_runtime_t* rt, uint32_t slots);
+#else
 /* Starts or continues k, which has stacks, with the slots of args on top of rt->exec, whose top frame's state
  * must be saved; handlers is the resume's handler table. */
 WASM_PRIVATE wasm_error_t wasm__cont_resume(wasm_runtime_t* rt, wasm__cont_object_t* k, const wasm__slot_t* args,

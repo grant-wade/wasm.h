@@ -18,7 +18,8 @@ typedef struct wasm__reloc_t {
 typedef struct wasm__catch_t {
     uint32_t start;  /* the ops it covers, from the word at start up to the one at end */
     uint32_t end;
-    uint32_t kind;   /* one of exec/ops.h's WASM__CATCH_* */
+    uint32_t kind;   /* one of exec/ops.h's WASM__CATCH_*, with WASM__CATCH_HOLDS, and from bit WASM__CATCH_HELD_SHIFT
+                        up how many legacy catch clauses run around its target */
     uint32_t tag;    /* index of the tag it catches, if its kind names one */
     uint32_t slot;   /* slot of the frame where the values it passes on start */
     uint32_t target; /* word of ops that runs next, or for a delegate the position in catches to go on from */
@@ -51,6 +52,9 @@ struct wasm_func_t {
     uint32_t num_relocs;
     wasm__catch_t* catches; /* clauses of its try blocks, inner blocks first */
     uint32_t num_catches;
+    uint32_t num_held;  /* slots of its frame for exceptions that legacy catch clauses hold, by nesting: a
+                           wasm__exception_object_t* or 0 */
+    uint32_t held_base; /* first of them */
     uint32_t shifted_params; /* last param_slots a call moves up past the scratch slots of a wide frame */
     uint32_t operand_base; /* slot of its frame where its operand stack starts */
     uint32_t* local_slots; /* slot of each local, or NULL if they are the same */

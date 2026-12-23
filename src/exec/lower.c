@@ -454,22 +454,6 @@ WASM_PRIVATE void wasm__lower_c_results(wasm__lower_t* t, uint32_t count, const 
     wasm__lower_push_types(t, types, num_results);
 }
 
-WASM_PRIVATE void wasm__lower_add_catch(wasm__lower_t* t, uint32_t start, uint32_t kind, uint32_t tag, uint32_t slot,
-                                        uint32_t target) {
-    void* catches = t->catches;
-    wasm__catch_t* clause;
-
-    if (!wasm__lower_reserve(t, &catches, &t->catches_cap, t->num_catches + 1u, sizeof(*t->catches))) return;
-    t->catches = (wasm__catch_t*)catches;
-    clause = &t->catches[t->num_catches++];
-    clause->start = start;
-    clause->end = t->len;
-    clause->kind = kind;
-    clause->tag = tag;
-    clause->slot = wasm__lower_position(t, slot);
-    clause->target = target;
-}
-
 WASM_PRIVATE uint32_t wasm__lower_slot(wasm__lower_t* t, wasm__operand_t* e) {
     if (e->kind >= WASM__E_CONST) wasm__lower_settle(t, e);
     return e->slot;
@@ -599,15 +583,21 @@ static int wasm__lower_locals(wasm__lower_t* t, uint32_t num_params) {
         }
         t->num_local_slots += wasm__valtype_slots(func->locals[i]);
     }
+    if (t->info->num_held > 0) {
+        if (t->zero_start == WASM__NO_SLOT) t->zero_start = t->num_local_slots;
+        t->num_local_slots += t->info->num_held;
+        t->zero_end = t->num_local_slots;
+    }
     return 1;
 }
 
 /* Picks where a wide frame's scratch slots go: after the locals, or among them but not within a v128. */
 static uint32_t wasm__lower_find_gap(const wasm__lower_t* t) {
     uint32_t gap = WASM__FIELD_SLOTS - WASM__WIDE_SCRATCH;
+    uint32_t local_slots = t->num_local_slots - t->info->num_held;
     uint32_t i;
 
-    if (t->num_local_slots <= gap) return t->num_local_slots;
+    if (local_slots <= gap) return local_slots;
     for (i = 0; i < t->func->num_locals && t->local_slots[i] < gap; i++) {
         if (t->local_slots[i] + wasm__valtype_slots(t->func->locals[i]) > gap) return gap - 1u;
     }
@@ -703,6 +693,8 @@ static void wasm__lower_layout(const wasm__lower_t* t, wasm_func_t* func, uint32
     func->zero_start = start;
     func->zero_end = end;
     func->shifted_params = param_slots > t->gap ? param_slots - t->gap : 0u;
+    func->num_held = t->info->num_held;
+    func->held_base = wasm__lower_position(t, t->num_local_slots - t->info->num_held);
 }
 
 /* Returns func's frame_slots in rt, where max_blocks is the deepest nesting of its blocks. */
@@ -815,6 +807,8 @@ WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm
     dst->num_relocs = src->num_relocs;
     dst->catches = catches;
     dst->num_catches = src->num_catches;
+    dst->num_held = src->num_held;
+    dst->held_base = src->held_base;
     dst->num_slots = src->num_slots;
     dst->shifted_params = src->shifted_params;
     dst->frame_slots = wasm__lower_frame_slots(dst, src->max_label_depth, dst->module->rt);
@@ -851,6 +845,7 @@ WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t*
     func->num_op_offsets = 0;
     func->num_relocs = 0;
     func->num_catches = 0;
+    func->num_held = 0;
     func->shifted_params = 0;
     func->num_slots = 0;
     func->frame_slots = UINT32_MAX;

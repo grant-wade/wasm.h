@@ -216,6 +216,7 @@ typedef struct wasm__body_info_t {
     const uint32_t* map_refs;
     uint32_t num_map_refs;
     uint32_t max_blocks;          /* deepest nesting of blocks, counting the body */
+    uint32_t num_held;            /* most nested legacy catch clauses, down to one a rethrow names */
 } wasm__body_info_t;
 
 WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t func_idx, const wasm__body_info_t* info);

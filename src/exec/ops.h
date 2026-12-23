@@ -275,5 +275,8 @@ enum {
     WASM__CATCH_ALL_REF,
     WASM__CATCH_DELEGATE
 };
+#define WASM__CATCH_HOLDS 8u /* a legacy clause whose exception a rethrow in it needs */
+#define WASM__CATCH_KIND 7u  /* the bits of the kind */
+#define WASM__CATCH_HELD_SHIFT 4u
 
 #endif /* WASM_SRC_EXEC_OPS_H */
