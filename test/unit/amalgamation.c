@@ -22,6 +22,8 @@
 #include "exec/frames_test.c"
 #include "exec/gc_test.c"
 #include "exec/interpreter_test.c"
+#include "exec/lower_test.c"
+#include "exec/run_test.c"
 #include "exec/simd_test.c"
 #include "exec/stack_test.c"
 #include "exec/translate_test.c"
