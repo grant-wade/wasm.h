@@ -257,7 +257,7 @@ static uint64_t wasm_test_fused_call_in_steps(test_ctx* t, wasm_module_t* m, con
     return used;
 }
 
-/* Checks that name returns the same result unmetered, under one budget, and in fuel steps of 1
+/* Checks that name returns the same result with unlimited fuel, under one budget, and in fuel steps of 1
  * to 5 units, where steps of 1 run every fused op one instruction at a time, and that the metered
  * runs use the same fuel and report the same instruction at each fuel stop. */
 static void wasm_test_fused_matches_unfused(test_ctx* t, wasm_module_t* m, const char* name,
@@ -278,7 +278,7 @@ static void wasm_test_fused_matches_unfused(test_ctx* t, wasm_module_t* m, const
         if (tick) tick->calls = 0;
         memset(&result, 0, sizeof(result));
         WASM_CHECK_OK(t, wasm_call(m, name, args, num_args, &result, 1));
-        CHECK_MSG(t, memcmp(&result.of, &expected.of, sizeof(result.of)) == 0, "%s: unmetered result differs",
+        CHECK_MSG(t, memcmp(&result.of, &expected.of, sizeof(result.of)) == 0, "%s: result with unlimited fuel differs",
                   name);
     }
     for (step = 1; step <= 5; step++) {
