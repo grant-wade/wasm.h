@@ -315,6 +315,7 @@ void wasm_config_default(wasm_config_t* config) {
     config->initial_call_depth = WASM_INITIAL_CALL_DEPTH;
     config->cont_initial_stack_values = WASM_CONT_INITIAL_STACK_VALUES;
     config->cont_initial_call_depth = WASM_CONT_INITIAL_CALL_DEPTH;
+    config->meter_fuel = 0;
 }
 
 static wasm_error_t wasm__backtrace_init(wasm_runtime_t* rt, uint32_t max_depth) {
@@ -411,6 +412,8 @@ WASM_PRIVATE wasm_error_t wasm__runtime_init(wasm_runtime_t* rt, const wasm_allo
     rt->features = cfg.features;
     rt->max_labels = cfg.max_labels;
     rt->lazy_validation = cfg.lazy_validation != 0;
+    rt->meters_fuel = cfg.meter_fuel != 0;
+    rt->fuel = rt->meters_fuel ? UINT64_MAX : 0u;
     rt->max_function_locals = cfg.max_function_locals;
     rt->max_memory_bytes = cfg.max_memory_bytes;
     rt->max_total_memory_bytes = cfg.max_total_memory_bytes;
@@ -550,7 +553,7 @@ WASM_PRIVATE void wasm__runtime_destroy(wasm_runtime_t* rt) {
     wasm__free(&rt->allocator, rt->validator_heights);
     wasm__free(&rt->allocator, rt->validator_operand_types);
     wasm__free(&rt->allocator, rt->validator_maps);
-    wasm__free(&rt->allocator, rt->validator_map_bits);
+    wasm__free(&rt->allocator, rt->validator_map_refs);
     wasm__backtrace_destroy(rt);
     wasm__exec_stack_destroy(rt, &rt->main_stack);
     wasm__arena_free_spare(rt);

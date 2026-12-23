@@ -16,6 +16,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     config.initial_gc_heap_size = 256u * 1024u;
     config.frame_arena_size = 512u * 1024u;
     config.max_gc_heap_bytes = 16u * 1024u * 1024u;
+    config.meter_fuel = 1;
 
     runtime = wasm_runtime_new(wasm_libc_allocator(), &config);
     if (!runtime || wasm_runtime_last_error(runtime) != WASM_OK) {

@@ -239,6 +239,7 @@ static void wasm_fuzz_instance_open(wasm_fuzz_instance_t* inst, const uint8_t* d
     config.max_gc_heap_bytes = WASM_FUZZ_MAX_GC_HEAP_BYTES;
     config.max_cont_stacks = WASM_FUZZ_MAX_CONT_STACKS;
     config.features = WASM_FEATURES_ALL & ~WASM_FEATURE_THREADS;
+    config.meter_fuel = 1;
 
     inst->rt = wasm_runtime_new(wasm_libc_allocator(), &config);
     if (!inst->rt || wasm_runtime_last_error(inst->rt) != WASM_OK) return;

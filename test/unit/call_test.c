@@ -716,7 +716,7 @@ TEST(test_failed_calls_record_trap_codes_and_messages) {
     wasm_value_t ref;
     int32_t out = 0;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "env", "fail", "()", wasm_test_host_trap, NULL));
     WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "env", "refuse", "()", wasm_test_host_refuse, NULL));
     m = wasm_load(&rt, module_bytes, sizeof(module_bytes));
@@ -742,7 +742,7 @@ TEST(test_failed_calls_record_trap_codes_and_messages) {
     wasm_test_expect_call_error(t, &rt, "fuel", wasm_call(m, "spin", NULL, 0, NULL, 0), WASM_ERR_OUT_OF_FUEL,
                                 "out of fuel");
     wasm_runtime_cancel(&rt);
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
 
     wasm_test_expect_call_error(t, &rt, "uncaught exception", wasm_call(m, "throw", NULL, 0, NULL, 0), WASM_ERR_TRAP,
                                 "uncaught exception tag 0");
@@ -878,7 +878,7 @@ TEST(test_resume_fuel_steps_match_unmetered_runs) {
     wasm_value_t result = wasm_i64(0);
     uint32_t steps;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_load_resume_module(t, &rt, &host);
     if (!m) {
         wasm_destroy(&rt);
@@ -913,7 +913,7 @@ TEST(test_resume_fuel_steps_match_unmetered_runs) {
     WASM_CHECK_OK(t, wasm_runtime_resume(&rt, NULL, 0, &result, 1));
     WASM_CHECK_I32(t, result.of.i32, 1);
     WASM_CHECK_I64(t, (int64_t)wasm_memory_size(m, 0), 2 * 65536);
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
 
     wasm_module_free(m);
     wasm_destroy(&rt);
@@ -1076,7 +1076,7 @@ TEST(test_resume_collects_with_references_on_the_operand_stack) {
     wasm_value_t result = wasm_i32(0);
     uint32_t i;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     memset(&host, 0, sizeof(host));
     WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "host", "yield", "i(i)", wasm_test_resume_yield, &host));
     m = wasm_load(&rt, module_bytes, sizeof(module_bytes));
@@ -1118,7 +1118,7 @@ TEST(test_resume_collects_with_references_on_the_operand_stack) {
         CHECK(t, steps > 0);
         WASM_CHECK_I32(t, result.of.i32, 6 + 1003);
     }
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
 
     wasm_module_free(m);
     wasm_destroy(&rt);
@@ -1190,7 +1190,7 @@ TEST(test_resume_reentered_calls_unwind_on_fuel) {
     wasm_value_t arg = wasm_i32(1000);
     wasm_value_t result = wasm_i32(0);
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_load_resume_module(t, &rt, &host);
     if (!m) {
         wasm_destroy(&rt);
@@ -1201,7 +1201,7 @@ TEST(test_resume_reentered_calls_unwind_on_fuel) {
     CHECK(t, wasm_call(m, "outer", &arg, 1, &result, 1) == WASM_ERR_OUT_OF_FUEL);
     CHECK(t, wasm_runtime_suspended(&rt) == WASM_OK);
     host.reenter_fuel = 0;
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
     arg = wasm_i32(10);
     WASM_CHECK_OK(t, wasm_call(m, "outer", &arg, 1, &result, 1));
     WASM_CHECK_I32(t, result.of.i32, 46);

@@ -113,19 +113,38 @@ WASM__OP(const_br) {
         int64_t distance;                        \
         if (i > WASM__WU) i = WASM__WU;          \
         distance = (int64_t)pc[2 + (size_t)i] >> 32; \
-        if (distance <= 0) WASM__POLL_BRANCH();   \
         pc += distance;                          \
+        if (distance <= 0) WASM__POLL();         \
         WASM__DISPATCH();                        \
     }
 WASM__BR_TABLE(br_table_s, WASM__U(WASM__W0))
 WASM__BR_TABLE(br_table_a, a)
 #undef WASM__BR_TABLE
 
+/* The block it starts is paid for when the call goes on, so resuming skips it. */
+WASM__OP(charge) {
+    const uint64_t units = pc[1];
+    if (WASM__UNLIKELY(rt->fuel < units)) {
+        rt->fuel_debt = units - rt->fuel;
+        rt->fuel = 0;
+        rt->resume_pc = pc + 2;
+        WASM__TRAP_OP(WASM_ERR_OUT_OF_FUEL);
+    }
+    rt->fuel -= units;
+    WASM__NEXT(2);
+}
+
 WASM__OP(ret0) { WASM__RETURN(); }
 WASM__OP(ret_s) { const uint64_t w = pc[1]; WASM__U(0) = a = WASM__U(WASM__W0); WASM__RETURN(); }
 WASM__OP(ret_a) { WASM__U(0) = a; WASM__RETURN(); }
 WASM__OP(ret_f64) { const uint64_t w = pc[1]; WASM__SET_b64(0, WASM__U(WASM__W0)); WASM__RETURN(); }
 WASM__OP(ret_f32) { const uint64_t w = pc[1]; WASM__SET_b32(0, (uint32_t)WASM__U(WASM__W0)); WASM__RETURN(); }
+WASM__OP(ret_v) {
+    const uint64_t w = pc[1];
+    WASM__MOVE_V128(0, WASM__W0);
+    WASM__RETURN();
+}
+WASM__OP(yielded) { WASM__RETURN(); }
 WASM__OP(retn) {
     const uint64_t w = pc[1];
     uint32_t i;

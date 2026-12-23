@@ -46,16 +46,14 @@ WASM_PRIVATE void wasm__capture_backtrace(wasm_runtime_t* rt, const wasm__exec_s
     rt->backtrace_depth = depth;
 }
 
-WASM_PRIVATE const uint32_t* wasm__frame_stack_map(const wasm__exec_stack_t* s, uint32_t frame_index,
-                                                   uint32_t* out_slots) {
+WASM_PRIVATE uint32_t wasm__frame_stack_map(const wasm__exec_stack_t* s, uint32_t frame_index) {
     const wasm__call_frame_t* cf = &s->call_frames[frame_index];
     const wasm_func_t* func = cf->func;
     uint32_t offset;
     uint32_t lo = 0;
     uint32_t hi;
 
-    *out_slots = 0;
-    if (!func || !func->ops || func->num_stack_maps == 0) return NULL;
+    if (!func || !func->ops || func->num_stack_maps == 0) return 0;
 #if WASM_REGISTER_VM
     offset = wasm__call_frame_offset(cf);
 #else
@@ -65,14 +63,12 @@ WASM_PRIVATE const uint32_t* wasm__frame_stack_map(const wasm__exec_stack_t* s, 
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;
 
-        if (func->stack_maps[mid * 3u] < offset)
+        if (func->stack_maps[mid * 2u] <= offset)
             lo = mid + 1u;
         else
             hi = mid;
     }
-    if (lo == func->num_stack_maps || func->stack_maps[lo * 3u] != offset) return NULL;
-    *out_slots = func->stack_maps[lo * 3u + 2u];
-    return func->stack_map_bits + func->stack_maps[lo * 3u + 1u];
+    return lo > 0 ? func->stack_maps[lo * 2u - 1u] : 0u;
 }
 
 WASM_PRIVATE const wasm_functype_t* wasm__stack_start_type(const wasm__exec_stack_t* s) {
@@ -134,14 +130,18 @@ WASM_PRIVATE void wasm__check_stack_maps(const wasm_runtime_t* rt) {
             uint32_t end = i + 1u < s->call_frame_sp ? wasm__frame_base(&s->call_frames[i + 1u]) : s->sp;
             uint32_t operands = wasm__frame_operand_base(cf);
             const wasm__slot_t* locals = wasm__frame_locals(s, cf);
-            uint32_t map_slots;
-            const uint32_t* map;
+            uint32_t ref;
             uint32_t j;
 
             if (!cf->func || !cf->func->ops) continue;
-            map = wasm__frame_stack_map(s, i, &map_slots);
-            for (j = 0; map && j < map_slots && operands + j < end; j++)
-                wasm__check_ref_slot(rt, cf, "operand", j, wasm__stack_map_kind(map, j), &s->stack[operands + j]);
+            ref = wasm__frame_stack_map(s, i);
+            while (ref != 0) {
+                uint32_t slot;
+                uint32_t kind;
+
+                ref = wasm__stack_map_ref(cf->func, ref, &slot, &kind);
+                if (operands + slot < end) wasm__check_ref_slot(rt, cf, "operand", slot, kind, &s->stack[operands + slot]);
+            }
             for (j = 0; j < cf->func->num_locals && locals; j++)
                 wasm__check_ref_slot(rt, cf, "local", j, wasm__slot_kind(cf->func->locals[j]),
                                      &locals[wasm__func_local_slot(cf->func, j)]);

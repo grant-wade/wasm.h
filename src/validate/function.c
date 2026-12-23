@@ -20,65 +20,20 @@
 #include "cont.h"
 #include <string.h>
 
-/* Grows *buf to hold need words; returns 0 when out of memory. */
-static int wasm__validator_reserve(const wasm_allocator_t* a, uint32_t** buf, uint32_t* capacity, uint32_t need) {
-    uint32_t cap = *capacity ? *capacity : 64u;
-    uint32_t* grown;
-
-    if (need <= *capacity) return 1;
-    while (cap < need) {
-        if (cap > UINT32_MAX / 2u) return 0;
-        cap *= 2u;
-    }
-    grown = (uint32_t*)wasm__realloc_array(a, *buf, cap, sizeof(uint32_t));
-    if (!grown) return 0;
-    *buf = grown;
-    *capacity = cap;
-    return 1;
-}
-
-/* Records the slot kinds below the instruction at offset if any slot holds a traced reference;
- * returns 0 when out of memory. */
+/* Records the references on the operand stack before the instruction at offset if they have changed; returns 0
+ * when out of memory. */
 static int wasm__validator_record_stack_map(wasm__validator_t* v, uint32_t offset) {
     wasm_runtime_t* rt = v->mod->rt;
-    uint32_t slots = 0;
-    uint32_t words;
-    uint32_t* bits;
-    uint32_t i;
+    uint32_t top = v->stack_refs[v->sp];
 
-    if (v->stack_refs[v->sp] == 0) return 1;
-    for (i = v->sp; i > 0 && slots == 0; i--) {
-        if (wasm__slot_kind(v->stack[i - 1]) != WASM__SLOT_KIND_NONE) slots = v->stack_slots[i - 1] + 1u;
-    }
-    words = (slots + 15u) / 16u;
-    if (!wasm__validator_reserve(&rt->allocator, &rt->validator_map_bits, &rt->validator_map_bits_capacity,
-                                 v->num_map_bits + words) ||
-        !wasm__validator_reserve(&rt->allocator, &rt->validator_maps, &rt->validator_maps_capacity,
-                                 v->num_maps * 3u + 3u))
+    if (top == v->last_map) return 1;
+    if (!wasm__validator_reserve(&rt->allocator, &rt->validator_maps, &rt->validator_maps_capacity,
+                                 v->num_maps * 2u + 2u))
         return 0;
-    bits = rt->validator_map_bits + v->num_map_bits;
-    memset(bits, 0, words * sizeof(uint32_t));
-    for (i = 0; i < v->sp && v->stack_slots[i] < slots; i++) {
-        uint32_t slot = v->stack_slots[i];
-
-        bits[slot / 16u] |= wasm__slot_kind(v->stack[i]) << ((slot % 16u) * WASM__SLOT_KIND_BITS);
-    }
-    if (v->num_maps > 0 && slots <= v->last_map_slots) {
-        const uint32_t* last = rt->validator_map_bits + v->last_map_bits;
-
-        for (i = 0; i < slots && wasm__stack_map_kind(last, i) == wasm__stack_map_kind(bits, i); i++) {
-        }
-        if (i == slots) bits = NULL;
-    }
-    if (bits) {
-        v->last_map_bits = v->num_map_bits;
-        v->last_map_slots = slots;
-        v->num_map_bits += words;
-    }
-    rt->validator_maps[v->num_maps * 3u] = offset;
-    rt->validator_maps[v->num_maps * 3u + 1u] = v->last_map_bits;
-    rt->validator_maps[v->num_maps * 3u + 2u] = slots;
+    rt->validator_maps[v->num_maps * 2u] = offset;
+    rt->validator_maps[v->num_maps * 2u + 1u] = top;
     v->num_maps++;
+    v->last_map = top;
     return 1;
 }
 
@@ -1533,8 +1488,8 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
     info.max_height = v.max_slots;
     info.maps = mod->rt->validator_maps;
     info.num_maps = v.num_maps;
-    info.map_bits = mod->rt->validator_map_bits;
-    info.num_map_bits = v.num_map_bits;
+    info.map_refs = mod->rt->validator_map_refs;
+    info.num_map_refs = v.num_map_refs;
     info.max_blocks = v.max_fp;
     err = wasm__translate_function(mod, func_idx, &info);
     if (err != WASM_OK) {

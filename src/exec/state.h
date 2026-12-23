@@ -1,6 +1,7 @@
 #ifndef WASM_EXEC_STATE_H
 #define WASM_EXEC_STATE_H
 
+#include "../memory_internal.h"
 #include "../module.h"
 #include "../reader.h"
 #include "../runtime.h"
@@ -106,18 +107,61 @@ WASM_INLINE uint32_t wasm__func_local_slot(const wasm_func_t* func, uint32_t ind
  * unit per WASM__FUEL_BYTES_PER_UNIT bytes or WASM__FUEL_ELEMS_PER_UNIT elements they touch. */
 #define WASM__FUEL_BYTES_PER_UNIT 64u
 #define WASM__FUEL_ELEMS_PER_UNIT 8u
-#define WASM__CHARGE_FUEL(rt, units)                    \
-    do {                                                \
-        if ((rt)->fuel_enabled) {                       \
-            uint64_t wasm__units = (uint64_t)(units);   \
-            if ((rt)->fuel < wasm__units) {             \
-                (rt)->fuel = 0;                         \
-                WASM__TRAP(WASM_ERR_OUT_OF_FUEL);       \
-            }                                           \
-            (rt)->fuel -= wasm__units;                  \
-        }                                               \
+#define WASM__CHARGE_BYTES(rt, bytes)                                                             \
+    do {                                                                                          \
+        err = wasm__charge_fuel((rt), (uint64_t)(bytes) / WASM__FUEL_BYTES_PER_UNIT);             \
+        if (err != WASM_OK) goto cleanup;                                                         \
     } while (0)
-#define WASM__CHARGE_BYTES(rt, bytes) WASM__CHARGE_FUEL(rt, (uint64_t)(bytes) / WASM__FUEL_BYTES_PER_UNIT)
-#define WASM__CHARGE_ELEMS(rt, count) WASM__CHARGE_FUEL(rt, (uint64_t)(count) / WASM__FUEL_ELEMS_PER_UNIT)
+#define WASM__CHARGE_ELEMS(rt, count)                                                             \
+    do {                                                                                          \
+        err = wasm__charge_fuel((rt), (uint64_t)(count) / WASM__FUEL_ELEMS_PER_UNIT);             \
+        if (err != WASM_OK) goto cleanup;                                                         \
+    } while (0)
+
+/* Charges the running instruction units for its size, before it has any effect. On WASM_ERR_OUT_OF_FUEL the call
+ * must stop, and the instruction runs again, charging nothing, once the debt this leaves is paid. */
+WASM_INLINE wasm_error_t wasm__charge_fuel(wasm_runtime_t* rt, uint64_t units) {
+    if (!rt->meters_fuel) return WASM_OK;
+    if (rt->fuel_prepaid) {
+        rt->fuel_prepaid = 0;
+        return WASM_OK;
+    }
+    if (units <= rt->fuel) {
+        rt->fuel -= units;
+        return WASM_OK;
+    }
+    rt->fuel_debt = units - rt->fuel;
+    rt->fuel = 0;
+    rt->fuel_prepaid = 1;
+    return WASM_ERR_OUT_OF_FUEL;
+}
+
+/* Returns units wasm__charge_fuel took for an instruction that then had no effect. */
+WASM_INLINE void wasm__refund_fuel(wasm_runtime_t* rt, uint64_t units) {
+    if (rt->meters_fuel) rt->fuel = units > UINT64_MAX - rt->fuel ? UINT64_MAX : rt->fuel + units;
+}
+
+/* Pays the suspended call's debt; returns WASM_ERR_OUT_OF_FUEL if some is left. */
+WASM_INLINE wasm_error_t wasm__pay_fuel_debt(wasm_runtime_t* rt) {
+    uint64_t paid = rt->fuel < rt->fuel_debt ? rt->fuel : rt->fuel_debt;
+
+    rt->fuel -= paid;
+    rt->fuel_debt -= paid;
+    return rt->fuel_debt > 0 ? WASM_ERR_OUT_OF_FUEL : WASM_OK;
+}
+
+/* Forgets what a call that will not be resumed owes. */
+WASM_INLINE void wasm__drop_fuel_debt(wasm_runtime_t* rt) {
+    rt->fuel_debt = 0;
+    rt->fuel_prepaid = 0;
+}
+
+/* Returns the units memory.grow of memory by pages costs, 0 if that passes its maximum. */
+WASM_INLINE uint64_t wasm__grow_units(const wasm_memory_t* memory, uint64_t pages) {
+    uint64_t page_size = memory->page_size ? memory->page_size : WASM_PAGE_SIZE;
+
+    if (pages > memory->max_pages - wasm__memory_pages(memory)) return 0;
+    return pages > UINT64_MAX / page_size ? UINT64_MAX : pages * page_size / WASM__FUEL_BYTES_PER_UNIT;
+}
 
 #endif /* WASM_EXEC_STATE_H */

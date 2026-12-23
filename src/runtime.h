@@ -89,9 +89,13 @@ struct wasm_runtime_t {
     wasm_error_t run_error;   /* what the last run stopped with */
     uint64_t ret_exit[1];     /* code a frame the host called returns to */
     uint64_t ret_reload[1];   /* code a frame another module called returns to */
+    uint64_t ret_yielded[1];  /* code that returns the results a resumed host tail call left in its caller's frame */
+    const uint64_t* resume_pc; /* where the call would continue if the last run was stopped, else NULL */
 #endif
     uint64_t fuel;
-    int fuel_enabled;
+    uint64_t fuel_debt; /* units a suspended call was charged beyond the fuel it had */
+    int fuel_prepaid;   /* the instruction a suspended call repeats has charged for its size */
+    int meters_fuel;
     size_t interrupt_requested; /* set by wasm_runtime_interrupt from any thread; accessed atomically */
     uint64_t features;
     int lazy_validation;
@@ -151,14 +155,14 @@ struct wasm_runtime_t {
     size_t validator_local_init_capacity;
     uint32_t validator_stack_capacity; /* entries the validator stack arrays hold */
     uint32_t* validator_stack_slots; /* slot height below each validator stack entry */
-    uint32_t* validator_stack_refs;  /* reference entries below each validator stack entry */
+    uint32_t* validator_stack_refs;  /* topmost stack map reference below each validator stack entry */
     uint32_t* validator_heights; /* slot height before each byte offset of the body being validated */
     uint8_t* validator_operand_types; /* type drop and select operate on, at their byte offsets */
     uint32_t validator_heights_capacity;
     uint32_t* validator_maps;     /* stack maps of the body being validated, as in wasm_func_t */
     uint32_t validator_maps_capacity;
-    uint32_t* validator_map_bits;
-    uint32_t validator_map_bits_capacity;
+    uint32_t* validator_map_refs;
+    uint32_t validator_map_refs_capacity;
     uint32_t backtrace_depth;
     uint32_t backtrace_capacity;
     uint32_t max_labels;

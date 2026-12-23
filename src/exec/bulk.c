@@ -244,6 +244,7 @@ WASM_PRIVATE wasm_error_t wasm__exec_bulk(wasm_module_t* mod, wasm__call_frame_t
             wasm_table_t* table;
             uint64_t old_size;
             uint64_t delta;
+            uint64_t units = 0;
 
             if (table_idx >= mod->num_tables) WASM__TRAP(WASM_ERR_MALFORMED);
             table = wasm__table_at(mod, table_idx);
@@ -251,13 +252,12 @@ WASM_PRIVATE wasm_error_t wasm__exec_bulk(wasm_module_t* mod, wasm__call_frame_t
             delta_value = WASM__POP(rt);
             init_value = wasm__pop_value(rt, table->reftype, &table->reftype_info);
             delta = wasm__slot_index(delta_value, table->is_64);
-            if (rt->fuel_enabled && rt->fuel < delta / WASM__FUEL_ELEMS_PER_UNIT &&
-                (table->max_size == UINT64_MAX || delta <= table->max_size - table->size)) {
-                rt->fuel = 0;
-                WASM__TRAP(WASM_ERR_OUT_OF_FUEL);
-            }
+            if (table->max_size == UINT64_MAX || delta <= table->max_size - table->size)
+                units = delta / WASM__FUEL_ELEMS_PER_UNIT;
+            err = wasm__charge_fuel(rt, units);
+            if (err != WASM_OK) goto cleanup;
             old_size = wasm__table_grow(rt, table, delta, init_value);
-            if (old_size != UINT64_MAX) WASM__CHARGE_ELEMS(rt, delta);
+            if (old_size == UINT64_MAX) wasm__refund_fuel(rt, units);
             wasm__slot_set_index(WASM__PUSH(rt), old_size, table->is_64);
             break;
         }

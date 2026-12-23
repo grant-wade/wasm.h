@@ -67,6 +67,8 @@ void wasm_test_init_with_config_checked(test_ctx* t,
                                         const wasm_config_t* config,
                                         const char* test_name);
 
+void wasm_test_init_metered_checked(test_ctx* t, wasm_runtime_t* rt, const char* test_name);
+
 void wasm_test_init_features_checked(test_ctx* t,
                                      wasm_runtime_t* rt,
                                      uint64_t features,
@@ -82,6 +84,8 @@ void wasm_test_verify_case_cleanup(test_ctx* t);
                                        (rt),     \
                                        (config), \
                                        ((t) && (t)->case_name) ? (t)->case_name : __func__)
+
+#define wasm_init_metered(rt) wasm_test_init_metered_checked(t, (rt), ((t) && (t)->case_name) ? (t)->case_name : __func__)
 
 #define wasm_init_features(rt, features) \
     wasm_test_init_features_checked(t, (rt), (features), ((t) && (t)->case_name) ? (t)->case_name : __func__)

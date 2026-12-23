@@ -216,6 +216,14 @@ void wasm_test_init_with_config_checked(test_ctx* t,
               rt->error_msg[0] ? rt->error_msg : wasm_error_string(err));
 }
 
+void wasm_test_init_metered_checked(test_ctx* t, wasm_runtime_t* rt, const char* test_name) {
+    wasm_config_t config;
+
+    wasm_config_default(&config);
+    config.meter_fuel = 1;
+    wasm_test_init_with_config_checked(t, rt, &config, test_name);
+}
+
 void wasm_test_init_features_checked(test_ctx* t,
                                      wasm_runtime_t* rt,
                                      uint64_t features,
@@ -492,6 +500,6 @@ uint32_t wasm_test_run_in_fuel_steps(test_ctx* t, wasm_module_t* m, const char* 
     }
     CHECK_MSG(t, err == WASM_OK, "%s stopped with %s: %s", name, wasm_error_string(err), rt->error_msg);
     CHECK(t, wasm_runtime_suspended(rt) == WASM_OK);
-    wasm_runtime_disable_fuel(rt);
+    wasm_runtime_set_fuel(rt, UINT64_MAX);
     return steps;
 }

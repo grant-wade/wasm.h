@@ -506,7 +506,7 @@ pub const Config = struct {
     max_cont_stacks: ?u32 = null,
     /// Proposals enabled for loaded modules.
     features: Features = .{},
-    /// Sets an initial fuel budget; see `Runtime.setFuel`.
+    /// Meters the fuel calls use, starting with this much; see `Runtime.setFuel`.
     fuel: ?u64 = null,
 };
 
@@ -749,6 +749,7 @@ pub const Runtime = opaque {
         if (config.max_gc_heap_bytes) |v| cfg.max_gc_heap_bytes = v;
         if (config.max_cont_stacks) |v| cfg.max_cont_stacks = v;
         cfg.features = config.features.bits();
+        cfg.meter_fuel = @intFromBool(config.fuel != null);
         if (cfg.max_stack_values == 0 or cfg.max_call_depth == 0 or cfg.max_labels == 0 or
             cfg.cont_stack_values == 0 or cfg.cont_call_depth == 0 or config.features.reserved != 0) return error.Malformed;
         const b = try AllocatorBridge.box(allocator);
@@ -757,7 +758,7 @@ pub const Runtime = opaque {
             allocator.destroy(b);
             return error.OutOfMemory;
         });
-        if (config.fuel) |units| rt.setFuel(units);
+        if (config.fuel) |units| rt.setFuel(units) catch unreachable;
         return rt;
     }
 
@@ -1021,9 +1022,10 @@ pub const Runtime = opaque {
         return .{ .runtime = rt, .slot = @ptrCast(slot) };
     }
 
-    /// Limits execution to `fuel` units; a call that runs out stops with `error.OutOfFuel`.
-    pub fn setFuel(rt: *Runtime, fuel_units: u64) void {
-        c.wasm_runtime_set_fuel(rt.raw(), fuel_units);
+    /// Sets the fuel calls may use; a call that needs more stops with `error.OutOfFuel`. Fails with
+    /// `error.Malformed` unless `Config.fuel` was set.
+    pub fn setFuel(rt: *Runtime, fuel_units: u64) Error!void {
+        try check(c.wasm_runtime_set_fuel(rt.raw(), fuel_units));
     }
 
     /// Makes the running call stop with `error.Interrupted` at its next loop iteration, function
@@ -1033,11 +1035,7 @@ pub const Runtime = opaque {
         c.wasm_runtime_interrupt(rt.raw());
     }
 
-    /// Stops metering until `setFuel` is called again.
-    pub fn disableFuel(rt: *Runtime) void {
-        c.wasm_runtime_disable_fuel(rt.raw());
-    }
-
+    /// The fuel left, or 0 if the runtime does not meter it.
     pub fn fuel(rt: *Runtime) u64 {
         return c.wasm_runtime_fuel(rt.raw());
     }

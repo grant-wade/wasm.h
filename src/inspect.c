@@ -330,18 +330,14 @@ wasm_error_t wasm_runtime_call_frame(const wasm_runtime_t* rt, uint32_t depth, w
     return WASM_OK;
 }
 
-void wasm_runtime_set_fuel(wasm_runtime_t* rt, uint64_t fuel) {
-    if (!rt) return;
-
+wasm_error_t wasm_runtime_set_fuel(wasm_runtime_t* rt, uint64_t fuel) {
+    if (!rt) return WASM_ERR_MALFORMED;
+    if (!rt->meters_fuel) {
+        WASM__SET_ERR(rt, WASM_ERR_MALFORMED, "%s", "fuel requires a runtime configured with meter_fuel");
+        return WASM_ERR_MALFORMED;
+    }
     rt->fuel = fuel;
-    rt->fuel_enabled = 1;
-}
-
-void wasm_runtime_disable_fuel(wasm_runtime_t* rt) {
-    if (!rt) return;
-
-    rt->fuel = 0;
-    rt->fuel_enabled = 0;
+    return WASM_OK;
 }
 
 uint64_t wasm_runtime_fuel(const wasm_runtime_t* rt) {

@@ -659,8 +659,7 @@ TEST(test_public_api_tolerates_null_handles) {
     wasm_runtime_backtrace(NULL, text, sizeof(text));
     CHECK(t, wasm_runtime_call_depth(NULL) == 0);
     CHECK(t, wasm_runtime_call_frame(NULL, 0, NULL, &index, &out_u32) != WASM_OK);
-    wasm_runtime_set_fuel(NULL, 1);
-    wasm_runtime_disable_fuel(NULL);
+    CHECK(t, wasm_runtime_set_fuel(NULL, 1) == WASM_ERR_MALFORMED);
     CHECK(t, wasm_runtime_fuel(NULL) == 0);
     CHECK(t, wasm_module_runtime(NULL) == NULL);
     wasm_module_set_userdata(NULL, NULL);
@@ -736,7 +735,7 @@ TEST(test_public_fuel_helpers_account_for_finite_calls) {
         emit_section(&mod, 10, sec.buf, sec.len);
     }
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_load(&rt, mod.buf, mod.len);
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (m == NULL) {
@@ -744,14 +743,14 @@ TEST(test_public_fuel_helpers_account_for_finite_calls) {
         return;
     }
 
-    WASM_CHECK_I64(t, (int64_t)wasm_runtime_fuel(&rt), 0);
+    CHECK(t, wasm_runtime_fuel(&rt) == UINT64_MAX);
 
     err = wasm_call(m, "run", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
     if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 42);
-    WASM_CHECK_I64(t, (int64_t)wasm_runtime_fuel(&rt), 0);
+    CHECK(t, wasm_runtime_fuel(&rt) == UINT64_MAX - 1u);
 
-    wasm_runtime_set_fuel(&rt, 1);
+    WASM_CHECK_OK(t, wasm_runtime_set_fuel(&rt, 1));
     err = wasm_call(m, "run", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
     if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 42);
@@ -759,12 +758,23 @@ TEST(test_public_fuel_helpers_account_for_finite_calls) {
     CHECK(t, wasm_call(m, "run", NULL, 0, &result, 1) == WASM_ERR_OUT_OF_FUEL);
     wasm_runtime_cancel(&rt);
 
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
     err = wasm_call(m, "run", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
     if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 42);
 
     wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
+TEST(test_public_fuel_requires_a_metering_runtime) {
+    wasm_runtime_t rt;
+
+    wasm_init(&rt);
+    CHECK(t, wasm_runtime_set_fuel(&rt, 100) == WASM_ERR_MALFORMED);
+    CHECK(t, wasm_runtime_last_error(&rt) == WASM_ERR_MALFORMED);
+    CHECK_MSG(t, strstr(wasm_runtime_error_message(&rt), "meter_fuel") != NULL, "%s", wasm_runtime_error_message(&rt));
+    CHECK(t, wasm_runtime_fuel(&rt) == 0);
     wasm_destroy(&rt);
 }
 
@@ -824,7 +834,7 @@ TEST(test_public_fuel_helpers_trap_in_infinite_loop) {
         emit_section(&mod, 10, sec.buf, sec.len);
     }
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_load(&rt, mod.buf, mod.len);
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (m == NULL) {
@@ -1091,6 +1101,7 @@ static const test_case inspect_cases[] = {
     { "wasmgc: public helpers expose GC types and host allocators", test_gc_public_type_helpers_and_host_allocators },
     { "public api: NULL handles are rejected without crashing", test_public_api_tolerates_null_handles },
     { "public api: fuel helpers meter finite execution", test_public_fuel_helpers_account_for_finite_calls },
+    { "public api: setting fuel fails on a runtime that does not meter it", test_public_fuel_requires_a_metering_runtime },
     { "public api: fuel helpers stop infinite loops", test_public_fuel_helpers_trap_in_infinite_loop },
 };
 const test_suite inspect_suite = { "inspect", inspect_cases, COUNTOF(inspect_cases) };

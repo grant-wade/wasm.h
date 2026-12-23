@@ -17,6 +17,9 @@ WASM_PRIVATE void wasm__validator_restore_entry_local_init(wasm__validator_t* v,
 
 WASM_PRIVATE void wasm__validator_destroy(wasm__validator_t* v);
 
+/* Grows *buf to hold need words; returns 0 when out of memory. */
+WASM_PRIVATE int wasm__validator_reserve(const wasm_allocator_t* a, uint32_t** buf, uint32_t* capacity, uint32_t need);
+
 WASM_PRIVATE wasm_error_t wasm__validator_init(wasm__validator_t* v, wasm_module_t* mod, uint32_t func_idx);
 
 WASM_PRIVATE wasm_error_t wasm__validator_error(wasm__validator_t* v,

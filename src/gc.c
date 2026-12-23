@@ -228,8 +228,7 @@ static void wasm__gc_stack_slots(wasm__gc_mark_stack_t* stack, wasm_runtime_t* r
         uint32_t end = i + 1u < s->call_frame_sp ? wasm__frame_base(&s->call_frames[i + 1u]) : s->sp;
         uint32_t operands = wasm__frame_operand_base(cf);
         wasm__slot_t* locals = wasm__frame_locals(s, cf);
-        uint32_t map_slots;
-        const uint32_t* map;
+        uint32_t ref;
         uint32_t j;
 
 #if !WASM_REGISTER_VM
@@ -243,9 +242,14 @@ static void wasm__gc_stack_slots(wasm__gc_mark_stack_t* stack, wasm_runtime_t* r
         }
 #endif
         if (!cf->func || !cf->func->ops) continue;
-        map = wasm__frame_stack_map(s, i, &map_slots);
-        for (j = 0; map && j < map_slots && operands + j < end; j++)
-            wasm__gc_frame_slot(stack, rt, &s->stack[operands + j], wasm__stack_map_kind(map, j));
+        ref = wasm__frame_stack_map(s, i);
+        while (ref != 0) {
+            uint32_t slot;
+            uint32_t kind;
+
+            ref = wasm__stack_map_ref(cf->func, ref, &slot, &kind);
+            if (operands + slot < end) wasm__gc_frame_slot(stack, rt, &s->stack[operands + slot], kind);
+        }
         for (j = 0; locals && j < cf->func->num_locals; j++)
             wasm__gc_frame_slot(stack, rt, &locals[wasm__func_local_slot(cf->func, j)],
                                 wasm__slot_kind(cf->func->locals[j]));

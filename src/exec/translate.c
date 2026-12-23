@@ -1344,15 +1344,15 @@ WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t 
     wasm_func_t* func = &mod->funcs[func_idx];
     const wasm_functype_t* ft = wasm__module_functype(mod, func->type_idx);
     uint32_t* maps;
-    uint32_t* map_bits;
+    uint32_t* map_refs;
     wasm_error_t err = WASM_OK;
 
     if (!ft) return WASM_ERR_MALFORMED;
     memset(&t, 0, sizeof(t));
     t.allocator = &mod->rt->allocator;
     wasm__x_local_slots(&t, func);
-    maps = wasm__x_copy_words(t.allocator, info->maps, info->num_maps * 3u, &t.failed);
-    map_bits = wasm__x_copy_words(t.allocator, info->map_bits, info->num_map_bits, &t.failed);
+    maps = wasm__x_copy_words(t.allocator, info->maps, info->num_maps * 2u, &t.failed);
+    map_refs = wasm__x_copy_words(t.allocator, info->map_refs, info->num_map_refs * 2u, &t.failed);
     if (t.failed) err = WASM_ERR_OOM;
     if (err == WASM_OK) err = wasm__x_body(&t, mod, func, info);
     if (err == WASM_OK) {
@@ -1361,7 +1361,7 @@ WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t 
     }
     if (err != WASM_OK) {
         wasm__free(t.allocator, maps);
-        wasm__free(t.allocator, map_bits);
+        wasm__free(t.allocator, map_refs);
         wasm__x_free(&t);
         return err;
     }
@@ -1381,8 +1381,8 @@ WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t 
     func->result_slots = wasm__valtypes_slots(ft->results, ft->num_results);
     func->stack_maps = maps;
     func->num_stack_maps = info->num_maps;
-    func->stack_map_bits = map_bits;
-    func->num_stack_map_bits = info->num_map_bits;
+    func->stack_map_refs = map_refs;
+    func->num_stack_map_refs = info->num_map_refs;
     t.ops = NULL;
     t.offsets = NULL;
     t.local_slots = NULL;
@@ -1395,21 +1395,21 @@ WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm
     uint32_t* offsets = NULL;
     uint32_t* local_slots = NULL;
     uint32_t* maps = NULL;
-    uint32_t* map_bits = NULL;
+    uint32_t* map_refs = NULL;
     int failed = 0;
 
     if (src->ops) {
         ops = wasm__x_copy_words(a, src->ops, src->num_ops, &failed);
         offsets = wasm__x_copy_words(a, src->op_offsets, src->num_op_offsets * 2u, &failed);
         local_slots = src->local_slots ? wasm__x_copy_words(a, src->local_slots, src->num_locals, &failed) : NULL;
-        maps = wasm__x_copy_words(a, src->stack_maps, src->num_stack_maps * 3u, &failed);
-        map_bits = wasm__x_copy_words(a, src->stack_map_bits, src->num_stack_map_bits, &failed);
+        maps = wasm__x_copy_words(a, src->stack_maps, src->num_stack_maps * 2u, &failed);
+        map_refs = wasm__x_copy_words(a, src->stack_map_refs, src->num_stack_map_refs * 2u, &failed);
         if (failed) {
             wasm__free(a, ops);
             wasm__free(a, offsets);
             wasm__free(a, local_slots);
             wasm__free(a, maps);
-            wasm__free(a, map_bits);
+            wasm__free(a, map_refs);
             return WASM_ERR_OOM;
         }
     }
@@ -1427,8 +1427,8 @@ WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm
     dst->result_slots = src->result_slots;
     dst->stack_maps = maps;
     dst->num_stack_maps = src->num_stack_maps;
-    dst->stack_map_bits = map_bits;
-    dst->num_stack_map_bits = src->num_stack_map_bits;
+    dst->stack_map_refs = map_refs;
+    dst->num_stack_map_refs = src->num_stack_map_refs;
     return WASM_OK;
 }
 
@@ -1437,12 +1437,12 @@ WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t*
     wasm__free(a, func->op_offsets);
     wasm__free(a, func->local_slots);
     wasm__free(a, func->stack_maps);
-    wasm__free(a, func->stack_map_bits);
+    wasm__free(a, func->stack_map_refs);
     func->ops = NULL;
     func->op_offsets = NULL;
     func->local_slots = NULL;
     func->stack_maps = NULL;
-    func->stack_map_bits = NULL;
+    func->stack_map_refs = NULL;
     func->num_ops = 0;
     func->num_op_offsets = 0;
     func->max_handlers = 0;
@@ -1450,7 +1450,7 @@ WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t*
     func->num_local_slots = 0;
     func->frame_bytes = 0;
     func->num_stack_maps = 0;
-    func->num_stack_map_bits = 0;
+    func->num_stack_map_refs = 0;
 }
 
 WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uint32_t* op) {

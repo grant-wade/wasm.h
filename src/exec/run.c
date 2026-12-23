@@ -1,14 +1,21 @@
 #include "run.h"
 #include "../internal/config.h"
+#include "atomic.h"
+#include "bulk.h"
 #include "calls.h"
 #include "cont.h"
+#include "exceptions.h"
 #include "frames.h"
+#include "gc.h"
 #include "interpreter.h"
+#include "lower.h"
 #include "numeric.h"
 #include "ops.h"
+#include "simd.h"
 #include "slots.h"
 #include "stack.h"
 #include "state.h"
+#include "../atomics.h"
 #include "../link.h"
 #include "../memory_internal.h"
 #include "../module.h"
@@ -177,9 +184,7 @@ WASM_INLINE int wasm__run_interrupted(const wasm_runtime_t* rt) {
 static WASM__COLD void wasm__run_unsupported(wasm_runtime_t* rt, uint64_t what) {
     uint32_t op = (uint32_t)what;
 
-    if (op == 0)
-        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "the register VM does not support v128 values");
-    else if (op >= 0xFB)
+    if (op >= 0xFB)
         WASM__SET_ERR(rt, WASM_ERR_TRAP, "the register VM does not support instruction 0x%02X 0x%02X", (unsigned)op,
                       (unsigned)(what >> 32));
     else
@@ -234,6 +239,11 @@ static wasm_error_t wasm__run_push_frame(wasm_runtime_t* rt, wasm_func_t* func, 
     err = wasm__exec_stack_reserve(rt, exec, func->num_slots);
     if (err == WASM_OK) err = wasm__exec_stack_reserve_frame(rt, exec);
     if (err != WASM_OK) return err;
+    if (func->shifted_params > 0) {
+        wasm__slot_t* shifted = &exec->stack[exec->sp + func->param_slots - func->shifted_params];
+
+        memmove(shifted + WASM__WIDE_SCRATCH, shifted, func->shifted_params * sizeof(*shifted));
+    }
 
     cf = &exec->call_frames[exec->call_frame_sp++];
     cf->pc = func->ops;
@@ -252,7 +262,8 @@ static void wasm__run_keep_result(wasm_runtime_t* rt, const wasm__slot_t* result
     rt->call_result.u64 = count > 0 ? result->u64 : 0u;
 }
 
-/* Calls import on the arguments at rt->exec->sp, leaving its results there. */
+/* Calls import on the arguments at rt->exec->sp, leaving its results there. If it yields and the call can be
+ * resumed, returns WASM_YIELD, and rt->resume_pc must be set. */
 static wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import) {
     wasm__exec_stack_t* exec = rt->exec;
     const wasm_functype_t* type = wasm__module_functype(import->module, import->type_idx);
@@ -264,8 +275,13 @@ static wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* i
         exec->sp = base;
         wasm__run_keep_result(rt, &exec->stack[base], type->num_results);
     } else if (err == WASM_YIELD) {
-        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "host function yielded outside a resumable call");
-        return WASM_ERR_TRAP;
+        if (rt->nonresumable_depth > 0) {
+            WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "host function yielded outside a resumable call");
+            return WASM_ERR_TRAP;
+        }
+        rt->yield_module = import->module;
+        rt->yield_type = type;
+        WASM__SET_ERR(rt, WASM_YIELD, "%s", "host function yielded");
     }
     return err;
 }
@@ -291,7 +307,11 @@ static WASM__NOINLINE wasm_error_t wasm__run_call(wasm_runtime_t* rt, wasm__call
     cf->pc = next;
     exec->call_frame_sp = (uint32_t)(cf - exec->call_frames) + 1u;
     exec->sp = cf->base + delta;
-    if (callee->is_import && !wasm__run_resolve(&callee)) return wasm__run_host_func(rt, callee);
+    if (callee->is_import && !wasm__run_resolve(&callee)) {
+        err = wasm__run_host_func(rt, callee);
+        if (err == WASM_YIELD) rt->resume_pc = next;
+        return err;
+    }
     err = wasm__run_push_frame(rt, callee, delta, callee->module == mod ? next : rt->ret_reload);
     wasm__run_sync(rt);
     return err == WASM_OK ? WASM__ERR_CALL_FRAME : err;
@@ -319,6 +339,10 @@ static WASM__NOINLINE wasm_error_t wasm__run_tail_call(wasm_runtime_t* rt, wasm_
         if (err == WASM_OK)
             memmove(&exec->stack[base], &exec->stack[base + src],
                     wasm__valtypes_slots(type->results, type->num_results) * sizeof(*exec->stack));
+        if (err == WASM_YIELD) {
+            exec->sp = base;
+            rt->resume_pc = rt->ret_yielded;
+        }
         return err;
     }
     if (slots > 0) memmove(&exec->stack[base], &exec->stack[base + src], slots * sizeof(*exec->stack));
@@ -335,7 +359,13 @@ static WASM__NOINLINE void wasm__run_set_global(wasm_runtime_t* rt, wasm_global_
     wasm__global_set_value(global, wasm__value_from_slot(rt, global->type, &global->ref_type, s));
 }
 
-static WASM__NOINLINE wasm_error_t wasm__run_ref_func(wasm_module_t* mod, uint32_t func_idx, wasm__slot_t* s) {
+/* Runs of the instructions that call out, for WASM__C_OP: fp is slot 0 of the frame on top of rt->exec, and pc is
+ * at the op. Stacks may move meanwhile. */
+
+static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
+    uint32_t func_idx = (uint32_t)(pc[1] >> 32);
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
     wasm_value_t value;
     wasm_error_t err;
 
@@ -348,28 +378,47 @@ static WASM__NOINLINE wasm_error_t wasm__run_ref_func(wasm_module_t* mod, uint32
     return err;
 }
 
-/* Runs memory.copy within memory; returns 0 without effect if it is out of bounds. */
-static WASM__NOINLINE int wasm__run_copy(wasm_memory_t* memory, const wasm__slot_t* dst_slot,
-                                         const wasm__slot_t* src_slot, const wasm__slot_t* len_slot) {
+static wasm_error_t wasm__run_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_memory_t* memory = rt->memory0;
     uint64_t size = wasm__memory_byte_size(memory);
-    uint64_t dst = wasm__slot_index(dst_slot, memory->is_64);
-    uint64_t src = wasm__slot_index(src_slot, memory->is_64);
-    uint64_t len = wasm__slot_index(len_slot, memory->is_64);
+    uint64_t dst = wasm__slot_index(&fp[(uint16_t)pc[1]], memory->is_64);
+    uint64_t src = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 16)], memory->is_64);
+    uint64_t len = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 32)], memory->is_64);
+    wasm_error_t err;
 
-    if (!wasm__range_in_bounds_u64(src, len, size) || !wasm__range_in_bounds_u64(dst, len, size)) return 0;
-    if (len > 0) memmove(memory->data + dst, memory->data + src, (size_t)len);
-    return 1;
+    if (!wasm__range_in_bounds_u64(src, len, size) || !wasm__range_in_bounds_u64(dst, len, size))
+        return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, len / WASM__FUEL_BYTES_PER_UNIT);
+    if (err == WASM_OK && len > 0) memmove(memory->data + dst, memory->data + src, (size_t)len);
+    return err;
 }
 
-/* Runs memory.fill of memory; returns 0 without effect if it is out of bounds. */
-static WASM__NOINLINE int wasm__run_fill(wasm_memory_t* memory, const wasm__slot_t* dst_slot,
-                                         const wasm__slot_t* value, const wasm__slot_t* len_slot) {
-    uint64_t dst = wasm__slot_index(dst_slot, memory->is_64);
-    uint64_t len = wasm__slot_index(len_slot, memory->is_64);
+static wasm_error_t wasm__run_fill(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_memory_t* memory = rt->memory0;
+    uint64_t dst = wasm__slot_index(&fp[(uint16_t)pc[1]], memory->is_64);
+    uint32_t value = wasm__slot_u32(&fp[(uint16_t)(pc[1] >> 16)]);
+    uint64_t len = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 32)], memory->is_64);
+    wasm_error_t err;
 
-    if (!wasm__range_in_bounds_u64(dst, len, wasm__memory_byte_size(memory))) return 0;
-    if (len > 0) memset(memory->data + dst, (int)(wasm__slot_u32(value) & 0xFFu), (size_t)len);
-    return 1;
+    if (!wasm__range_in_bounds_u64(dst, len, wasm__memory_byte_size(memory))) return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, len / WASM__FUEL_BYTES_PER_UNIT);
+    if (err == WASM_OK && len > 0) memset(memory->data + dst, (int)(value & 0xFFu), (size_t)len);
+    return err;
+}
+
+static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_memory_t* memory = rt->memory0;
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    uint64_t pages = wasm__slot_index(s, memory->is_64);
+    uint64_t units = wasm__grow_units(memory, pages);
+    wasm_error_t err = wasm__charge_fuel(rt, units);
+    int64_t old;
+
+    if (err != WASM_OK) return err;
+    old = wasm_memory_grow(rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module, 0, pages);
+    if (old < 0) wasm__refund_fuel(rt, units);
+    wasm__slot_set_index(s, (uint64_t)old, memory->is_64);
+    return WASM_OK;
 }
 
 /* Handlers share pc, fp (slot 0 of the frame), cf (its record), mem and msize (memory 0), and the accumulators a
@@ -412,16 +461,13 @@ static WASM__NOINLINE int wasm__run_fill(wasm_memory_t* memory, const wasm__slot
     } while (0)
 #define WASM__JUMP(poll)                 \
     do {                                 \
-        if (poll) WASM__POLL_BRANCH();   \
         pc += WASM__WI;                  \
+        if (poll) WASM__POLL();          \
         WASM__DISPATCH();                \
     } while (0)
-/* A frame's pc is one word past the start of the op it stopped at, or func->ops before its first. */
-#define WASM__POLL_BRANCH()                       \
-    if (WASM__UNLIKELY(wasm__run_interrupted(rt))) { \
-        pc += 1;                                  \
-        WASM__INTERRUPTED();                      \
-    }
+/* Stops before the op at pc, the first of a loop or function, if the host asked for it. */
+#define WASM__POLL() \
+    if (WASM__UNLIKELY(wasm__run_interrupted(rt))) WASM__INTERRUPTED()
 #define WASM__TRAP_OP(code)            \
     do {                               \
         rt->run_error = (code);        \
@@ -448,8 +494,6 @@ static WASM__NOINLINE int wasm__run_fill(wasm_memory_t* memory, const wasm__slot
         memcpy(&fa, &a, 8);                      \
         memcpy(&sa, &low_, 4);                   \
     } while (0)
-#define WASM__POLL_ENTRY() \
-    if (WASM__UNLIKELY(wasm__run_interrupted(rt))) WASM__INTERRUPTED()
 /* Starts callee, whose frame cf and fp are at. */
 #define WASM__START()                                               \
     do {                                                            \
@@ -462,7 +506,7 @@ static WASM__NOINLINE int wasm__run_fill(wasm_memory_t* memory, const wasm__slot
             WASM__KEEP_LOOP(zero_);                                 \
         }                                                           \
         pc = callee->ops;                                           \
-        WASM__POLL_ENTRY();                                         \
+        WASM__POLL();                                               \
         WASM__DISPATCH();                                           \
     } while (0)
 /* Starts the function of cf, a frame wasm__run_push_frame made. */
@@ -471,7 +515,7 @@ static WASM__NOINLINE int wasm__run_fill(wasm_memory_t* memory, const wasm__slot
         WASM__LOAD_FRAME();    \
         fa = 0;                \
         sa = 0;                \
-        WASM__POLL_ENTRY();    \
+        WASM__POLL();          \
         WASM__DISPATCH();      \
     } while (0)
 #define WASM__RETURN()       \
@@ -482,17 +526,54 @@ static WASM__NOINLINE int wasm__run_fill(wasm_memory_t* memory, const wasm__slot
         WASM__DISPATCH();    \
     } while (0)
 
+/* Runs an op of len words with fn, one of the functions declared for WASM__C_OP, which may collect, move the stacks,
+ * and return
+ * - WASM_OK, to go on with the next op;
+ * - WASM_ERR_OUT_OF_FUEL or WASM_ERR_INTERRUPTED, without having had an effect, to stop and run the op again when the
+ *   call is resumed;
+ * - WASM__ERR_CALL_FRAME, to start the function of the top frame, which wasm__run_push_frame has pushed;
+ * - WASM__ERR_RESUME_FRAME, to go on at the pc of the top frame of rt->exec, with rt->call_result in the accumulators;
+ * - WASM__ERR_EXCEPTION, with the exception pending, to unwind; or
+ * - any other error, to trap.
+ * The accumulators do not survive it. */
+#define WASM__C_OP(name, fn, len)                                                \
+    WASM__OP(name) {                                                             \
+        cf->pc = pc + 1;                                                         \
+        rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
+        rt->exec->sp = cf->base + cf->func->num_slots;                           \
+        rt->run_error = fn(rt, fp, pc);                                          \
+        cf = WASM__TOP_FRAME();                                                  \
+        if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();      \
+        fp = rt->exec->stack + cf->base;                                         \
+        WASM__LOAD_MEMORY();                                                     \
+        a = 0;                                                                   \
+        fa = 0;                                                                  \
+        sa = 0;                                                                  \
+        WASM__NEXT(len);                                                         \
+    }
+
 /* Bodies of the handlers that end or retry an op. */
 #define WASM__STOP_BODY                                                          \
     cf->pc = pc + 1;                                                             \
     rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;       \
     WASM__LEAVE();
 #define WASM__INTERRUPTED_BODY                                                   \
-    cf->pc = pc;                                                                 \
-    rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;       \
+    rt->resume_pc = pc;                                                          \
     (void)wasm__runtime_take_interrupt(rt);                                      \
-    rt->run_error = WASM_ERR_INTERRUPTED;                                        \
-    WASM__LEAVE();
+    WASM__TRAP_OP(WASM_ERR_INTERRUPTED);
+#define WASM__C_OP_STOPPED_BODY                                                  \
+    if (rt->run_error == WASM__ERR_CALL_FRAME) {                                 \
+        wasm__run_sync(rt);                                                      \
+        WASM__START_FRAME();                                                     \
+    }                                                                            \
+    if (rt->run_error == WASM__ERR_RESUME_FRAME) {                               \
+        wasm__run_sync(rt);                                                      \
+        WASM__LOAD_FRAME();                                                      \
+        WASM__LOAD_RESULT();                                                     \
+        WASM__DISPATCH();                                                        \
+    }                                                                            \
+    if (rt->run_error == WASM_ERR_OUT_OF_FUEL || rt->run_error == WASM_ERR_INTERRUPTED) rt->resume_pc = pc; \
+    WASM__STOP();
 #define WASM__OUT_OF_BOUNDS_BODY                                                 \
     if (mem != rt->memory0->data || msize != wasm__memory_byte_size(rt->memory0)) { \
         WASM__LOAD_MEMORY();                                                     \
@@ -512,6 +593,7 @@ typedef WASM__RUN_CC void (*wasm__handler_t)(WASM__RUN_PARAMS);
 #define WASM__STOP() __attribute__((musttail)) return wasm__run_stop(WASM__RUN_ARGS)
 #define WASM__INTERRUPTED() __attribute__((musttail)) return wasm__run_stop_interrupted(WASM__RUN_ARGS)
 #define WASM__OUT_OF_BOUNDS() __attribute__((musttail)) return wasm__run_out_of_bounds(WASM__RUN_ARGS)
+#define WASM__C_OP_STOPPED() __attribute__((musttail)) return wasm__run_c_op_stopped(WASM__RUN_ARGS)
 /* Runs the op at pc with the handler of name, which must come before in the source. */
 #define WASM__HAND_TO(name) __attribute__((musttail)) return wasm__op_##name(WASM__RUN_ARGS)
 #define WASM__LEAVE()        \
@@ -539,10 +621,15 @@ static WASM__COLD WASM__RUN_CC void wasm__run_out_of_bounds(WASM__RUN_PARAMS) {
     WASM__OUT_OF_BOUNDS_BODY
 }
 
+static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
+    WASM__C_OP_STOPPED_BODY
+}
+
 #else /* one function holds every handler */
 #define WASM__STOP() goto stop
 #define WASM__INTERRUPTED() goto interrupted
 #define WASM__OUT_OF_BOUNDS() goto out_of_bounds
+#define WASM__C_OP_STOPPED() goto c_op_stopped
 #define WASM__LEAVE() return NULL
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
 /* Without the empty statement clang takes minutes to compile wasm__run_loop. */
@@ -569,7 +656,7 @@ static WASM__COLD WASM__RUN_CC void wasm__run_out_of_bounds(WASM__RUN_PARAMS) {
 #pragma GCC diagnostic ignored "-Wuninitialized"
 #endif
 
-/* Runs from pc in frame cf until the frames above the host's caller are gone or one stops. If rt is NULL,
+/* Runs from pc in frame cf, with rt->call_result in the accumulators, until the frames above the host's caller are gone or one stops. If rt is NULL,
  * returns the addresses of the handlers instead, where dispatch uses them. */
 static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf,
                                                         const uint64_t* pc) {
@@ -583,9 +670,9 @@ static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm
     wasm__slot_t* fp;
     uint8_t* mem;
     uint64_t msize;
-    uint64_t a = 0;
-    double fa = 0;
-    float sa = 0;
+    uint64_t a;
+    double fa;
+    float sa;
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
 
     if (!rt) return labels;
@@ -594,6 +681,7 @@ static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm
 #endif
     fp = rt->exec->stack + cf->base;
     WASM__LOAD_MEMORY();
+    WASM__LOAD_RESULT();
     WASM__DISPATCH();
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_SWITCH
 dispatch:
@@ -606,6 +694,12 @@ run_op:
 #include "run_scalar.inc"
 #include "run_control.inc"
 #include "run_memory.inc"
+#include "run_gc.inc"
+#include "run_bulk.inc"
+#include "run_exceptions.inc"
+#include "run_cont.inc"
+#include "run_simd.inc"
+#include "run_atomic.inc"
 
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_TAIL
 #pragma GCC diagnostic pop
@@ -623,9 +717,13 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 static WASM__NOINLINE void wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf, const uint64_t* pc) {
     uint8_t* mem;
     uint64_t msize;
+    uint64_t a;
+    double fa;
+    float sa;
 
     WASM__LOAD_MEMORY();
-    ((wasm__handler_t)(uintptr_t)pc[0])(pc, rt->exec->stack + cf->base, cf, mem, msize, rt, 0, 0, 0);
+    WASM__LOAD_RESULT();
+    ((wasm__handler_t)(uintptr_t)pc[0])(pc, rt->exec->stack + cf->base, cf, mem, msize, rt, a, fa, sa);
 }
 #undef WASM__RUN_CC
 #undef WASM__RUN_PARAMS
@@ -643,6 +741,8 @@ interrupted:
     WASM__INTERRUPTED_BODY
 out_of_bounds:
     WASM__OUT_OF_BOUNDS_BODY
+c_op_stopped:
+    WASM__C_OP_STOPPED_BODY
 }
 
 WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
@@ -660,23 +760,25 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__OP
 #undef WASM__HAND_TO
 #undef WASM__LEAVE
+#undef WASM__C_OP_STOPPED
+#undef WASM__C_OP
 #undef WASM__OUT_OF_BOUNDS
 #undef WASM__INTERRUPTED
 #undef WASM__STOP
 #undef WASM__DISPATCH
+#undef WASM__C_OP_STOPPED_BODY
 #undef WASM__OUT_OF_BOUNDS_BODY
 #undef WASM__INTERRUPTED_BODY
 #undef WASM__STOP_BODY
 #undef WASM__RETURN
 #undef WASM__START_FRAME
 #undef WASM__START
-#undef WASM__POLL_ENTRY
 #undef WASM__LOAD_RESULT
 #undef WASM__LOAD_FRAME
 #undef WASM__TOP_FRAME
 #undef WASM__LOAD_MEMORY
 #undef WASM__TRAP_OP
-#undef WASM__POLL_BRANCH
+#undef WASM__POLL
 #undef WASM__JUMP
 #undef WASM__NEXT
 #undef WASM__TRUNC
@@ -686,6 +788,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__SET_f64
 #undef WASM__SET_b32
 #undef WASM__SET_b64
+#undef WASM__MOVE_V128
 #undef WASM__U
 #undef WASM__WI
 #undef WASM__WU
@@ -696,9 +799,9 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__KEEP_LOOP
 #undef WASM__UNLIKELY
 
-/* Stores args in the slots of the frame on top of rt->exec. */
+/* Stores args in the parameters of the frame on top of rt->exec. */
 static wasm_error_t wasm__run_store_args(wasm_runtime_t* rt, const wasm_value_t* args, uint32_t count) {
-    uint32_t base = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].base;
+    const wasm__call_frame_t* cf = &rt->exec->call_frames[rt->exec->call_frame_sp - 1u];
     uint32_t i;
 
     for (i = 0; i < count; i++) {
@@ -706,7 +809,7 @@ static wasm_error_t wasm__run_store_args(wasm_runtime_t* rt, const wasm_value_t*
         wasm_error_t err = wasm__anyref_from_host(rt, &value);
 
         if (err != WASM_OK) return err;
-        base += wasm__slot_from_value(&rt->exec->stack[base], &value);
+        wasm__slot_from_value(&rt->exec->stack[cf->base + wasm__func_local_slot(cf->func, i)], &value);
     }
     return WASM_OK;
 }
@@ -723,6 +826,67 @@ static void wasm__run_load_results(wasm_runtime_t* rt, const wasm_functype_t* ty
         base += wasm__valtype_slots(type->results[i]);
         results[i] = wasm__anyref_to_host(rt, value);
     }
+}
+
+/* If clause, one of cf's function's, catches rt's pending exception, stores the values it passes on and sets cf's pc
+ * to where it goes on; returns 0 if it does not. */
+static int wasm__run_catch(wasm_runtime_t* rt, wasm__call_frame_t* cf, const wasm__catch_t* clause) {
+    (void)rt;
+    (void)cf;
+    (void)clause;
+    return 0;
+}
+
+/* Drops the frames above the innermost one of rt->exec, down to those above base_frame_sp of base_stack, that catches
+ * the pending exception; returns 0, with every frame in place, if none does. */
+static int wasm__run_unwind(wasm_runtime_t* rt, const wasm__exec_stack_t* base_stack, uint32_t base_frame_sp) {
+    wasm__exec_stack_t* exec = rt->exec;
+    uint32_t floor = exec == base_stack ? base_frame_sp : 0u;
+    uint32_t i;
+
+    for (i = exec->call_frame_sp; i > floor; i--) {
+        wasm__call_frame_t* cf = &exec->call_frames[i - 1u];
+        uint32_t clause = wasm__find_catch(cf->func, cf->pc, 0);
+
+        for (; clause < cf->func->num_catches; clause = wasm__find_catch(cf->func, cf->pc, clause + 1u)) {
+            if (!wasm__run_catch(rt, cf, &cf->func->catches[clause])) continue;
+            exec->call_frame_sp = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Runs from pc in the top frame of rt->exec, base_stack or a continuation's, until the frames above base_frame_sp of
+ * base_stack have returned or one stops. If the call can be resumed, a stop leaves them with rt->suspended set;
+ * otherwise base_stack holds what it did below them, with any results at base, on return. */
+static wasm_error_t wasm__run_frames(wasm_runtime_t* rt, wasm__exec_stack_t* base_stack, uint32_t base_frame_sp,
+                                     uint32_t base, const uint64_t* pc) {
+    wasm_error_t err;
+
+    rt->resume_pc = NULL;
+    for (;;) {
+        wasm__run_sync(rt);
+        (void)wasm__run_loop(rt, &rt->exec->call_frames[rt->exec->call_frame_sp - 1u], pc);
+        err = rt->run_error;
+        if (err != WASM__ERR_EXCEPTION || !wasm__run_unwind(rt, base_stack, base_frame_sp)) break;
+        pc = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].pc;
+    }
+    if (rt->resume_pc && rt->nonresumable_depth == 0) {
+        const wasm__call_frame_t* top = &rt->exec->call_frames[rt->exec->call_frame_sp - 1u];
+
+        if (err != WASM_YIELD) rt->exec->sp = top->base + top->func->num_slots;
+        rt->suspended = err;
+        return err;
+    }
+    rt->resume_pc = NULL;
+    wasm__drop_fuel_debt(rt);
+    if (err != WASM_OK && (rt->exec != base_stack || rt->exec->call_frame_sp > base_frame_sp))
+        wasm__capture_backtrace(rt, base_stack, base_frame_sp);
+    wasm__cont_unwind(rt, base_stack);
+    base_stack->call_frame_sp = base_frame_sp;
+    base_stack->sp = base;
+    return err;
 }
 
 WASM_PRIVATE wasm_error_t wasm__interp(wasm_module_t* mod, uint32_t func_idx,
@@ -750,25 +914,22 @@ WASM_PRIVATE wasm_error_t wasm__interp(wasm_module_t* mod, uint32_t func_idx,
     }
 
     if (wasm__runtime_take_interrupt(rt)) return WASM_ERR_INTERRUPTED;
-    if (rt->fuel_enabled) {
-        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "the register VM does not meter fuel");
-        return WASM_ERR_TRAP;
-    }
     rt->ret_exit[0] = wasm__op_word(WASM__R_exit);
     rt->ret_reload[0] = wasm__op_word(WASM__R_reload);
+    rt->ret_yielded[0] = wasm__op_word(WASM__R_yielded);
     err = wasm__run_push_frame(rt, func, 0, rt->ret_exit);
     if (err != WASM_OK) return err;
-    memset(&exec->stack[base], 0, func->param_slots * sizeof(*exec->stack));
+    memset(&exec->stack[base], 0,
+           (func->param_slots + (func->shifted_params > 0 ? WASM__WIDE_SCRATCH : 0u)) * sizeof(*exec->stack));
     exec->sp = base + func->num_slots;
     err = wasm__run_store_args(rt, args, num_args < type->num_params ? num_args : type->num_params);
-    if (err == WASM_OK) {
-        wasm__run_sync(rt);
-        (void)wasm__run_loop(rt, &exec->call_frames[base_frame_sp], func->ops);
-        err = rt->run_error;
-        if (err != WASM_OK && exec->call_frame_sp > base_frame_sp) wasm__capture_backtrace(rt, exec, base_frame_sp);
+    if (err != WASM_OK) {
+        exec->call_frame_sp = base_frame_sp;
+        exec->sp = base;
+        return err;
     }
-    exec->call_frame_sp = base_frame_sp;
-    exec->sp = base;
+    rt->call_result.u64 = 0;
+    err = wasm__run_frames(rt, exec, base_frame_sp, base, func->ops);
     if (err == WASM_OK) wasm__run_load_results(rt, type, base, results);
     return err;
 }
@@ -776,19 +937,92 @@ WASM_PRIVATE wasm_error_t wasm__interp(wasm_module_t* mod, uint32_t func_idx,
 WASM_PRIVATE wasm_error_t wasm__interp_resume(wasm_runtime_t* rt,
                                         const wasm_value_t* host_results, uint32_t num_host_results,
                                         wasm_value_t* results, uint32_t num_results) {
-    (void)host_results;
-    (void)num_host_results;
-    (void)results;
-    (void)num_results;
-    WASM__SET_ERR(rt, WASM_ERR_MALFORMED, "%s", "no call is suspended");
-    return WASM_ERR_MALFORMED;
+    wasm__exec_stack_t* exec = rt->exec;
+    wasm__exec_stack_t* root = &rt->main_stack;
+    const wasm_functype_t* yield_type = rt->yield_type;
+    const wasm_functype_t* root_type;
+    const wasm_func_t* root_func;
+    uint32_t expected;
+    uint32_t slots;
+    uint32_t i;
+    wasm_error_t err;
+
+    if (rt->suspended == WASM_OK || root->call_frame_sp == 0) {
+        WASM__SET_ERR(rt, WASM_ERR_MALFORMED, "%s", "no call is suspended");
+        return WASM_ERR_MALFORMED;
+    }
+    root_func = root->call_frames[0].func;
+    root_type = wasm__module_functype(root_func->module, root_func->type_idx);
+    if (num_results < root_type->num_results || (root_type->num_results > 0 && !results)) {
+        WASM__SET_ERR(rt, WASM_ERR_TYPE_MISMATCH, "resume expects %u results, got %u",
+                      (unsigned)root_type->num_results, (unsigned)num_results);
+        return WASM_ERR_TYPE_MISMATCH;
+    }
+    expected = rt->suspended == WASM_YIELD ? yield_type->num_results : 0u;
+    if (num_host_results != expected || (expected > 0 && !host_results)) {
+        WASM__SET_ERR(rt, WASM_ERR_TYPE_MISMATCH, "resume expects %u host results, got %u",
+                      (unsigned)expected, (unsigned)num_host_results);
+        return WASM_ERR_TYPE_MISMATCH;
+    }
+    for (i = 0; i < expected; i++) {
+        if (!wasm__runtime_value_matches_type(rt->yield_module, &host_results[i], yield_type->results[i],
+                                              yield_type->result_reftypes ? &yield_type->result_reftypes[i] : NULL)) {
+            WASM__SET_ERR(rt, WASM_ERR_TYPE_MISMATCH,
+                          "host function result %u does not match its declared type", (unsigned)i);
+            return WASM_ERR_TYPE_MISMATCH;
+        }
+    }
+    if (wasm__pay_fuel_debt(rt) != WASM_OK) return WASM_ERR_OUT_OF_FUEL;
+    if (expected > 0) {
+        err = wasm__exec_stack_reserve(rt, exec, wasm__valtypes_slots(yield_type->results, expected));
+        if (err != WASM_OK) {
+            wasm__interp_cancel(rt);
+            if (err == WASM_ERR_STACK_OVERFLOW)
+                WASM__SET_ERR(rt, WASM_ERR_STACK_OVERFLOW, "%s", "no stack space for the host function's results");
+            return err;
+        }
+    }
+    for (i = 0, slots = 0; i < expected; i++) {
+        wasm_value_t value = host_results[i];
+
+        err = wasm__anyref_from_host(rt, &value);
+        if (err != WASM_OK) return err;
+        slots += wasm__slot_from_value(&exec->stack[exec->sp + slots], &value);
+    }
+    wasm__run_keep_result(rt, expected > 0 ? &exec->stack[exec->sp] : NULL, expected);
+    rt->suspended = WASM_OK;
+    rt->yield_module = NULL;
+    rt->yield_type = NULL;
+    wasm__atomic_store_size(&rt->interrupt_requested, 0u);
+    err = wasm__run_frames(rt, root, 0, 0, rt->resume_pc);
+    if (err == WASM_OK) wasm__run_load_results(rt, root_type, 0, results);
+    return err;
 }
 
 WASM_PRIVATE void wasm__interp_cancel(wasm_runtime_t* rt) {
-    (void)rt;
+    if (!rt || rt->suspended == WASM_OK) return;
+    wasm__cont_unwind(rt, &rt->main_stack);
+    rt->main_stack.call_frame_sp = 0;
+    rt->main_stack.sp = 0;
+    wasm__drop_fuel_debt(rt);
+    rt->resume_pc = NULL;
+    rt->suspended = WASM_OK;
+    rt->yield_module = NULL;
+    rt->yield_type = NULL;
 }
 
 WASM_PRIVATE void wasm__interp_cancel_using(wasm_runtime_t* rt, const wasm_module_t* mod) {
-    if (rt) wasm__cont_invalidate_using(rt, mod);
+    const wasm__exec_stack_t* s;
+    uint32_t i;
+    int is_used;
+
+    if (!rt) return;
+    wasm__cont_invalidate_using(rt, mod);
+    if (rt->suspended == WASM_OK) return;
+    is_used = rt->yield_module == mod;
+    for (s = wasm__next_live_stack(rt, NULL); s; s = wasm__next_live_stack(rt, s)) {
+        for (i = 0; i < s->call_frame_sp; i++) is_used |= wasm__frame_module(&s->call_frames[i]) == mod;
+    }
+    if (is_used) wasm__interp_cancel(rt);
 }
 #endif /* WASM_REGISTER_VM */

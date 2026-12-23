@@ -253,7 +253,7 @@ static uint64_t wasm_test_fused_call_in_steps(test_ctx* t, wasm_module_t* m, con
     CHECK_MSG(t, err == WASM_OK, "%s in steps of %u stopped with %s: %s", name, (unsigned)step,
               wasm_error_string(err), rt->error_msg);
     used += step - wasm_runtime_fuel(rt);
-    wasm_runtime_disable_fuel(rt);
+    wasm_runtime_set_fuel(rt, UINT64_MAX);
     return used;
 }
 
@@ -378,7 +378,7 @@ static void wasm_test_fused_sweep(test_ctx* t, const wasm_builder_t* mod, const 
     uint32_t i;
     uint32_t j;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_load(&rt, mod->buf, mod->len);
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (!m) {
@@ -854,7 +854,7 @@ TEST(test_fused_ops_match_unfused_execution) {
         uint32_t offset = 0;
         uint32_t interrupts = 0;
 
-        wasm_init(&rt);
+        wasm_init_metered(&rt);
         memset(&tick, 0, sizeof(tick));
         WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "host", "tick", "i(i)", wasm_test_tick, &tick));
         m = wasm_load(&rt, module_bytes, sizeof(module_bytes));
@@ -922,7 +922,7 @@ TEST(test_fused_ops_match_unfused_execution) {
                     wasm_runtime_set_fuel(&rt, 1);
                     err = wasm_runtime_resume(&rt, NULL, 0, &result, 1);
                 }
-                wasm_runtime_disable_fuel(&rt);
+                wasm_runtime_set_fuel(&rt, UINT64_MAX);
                 CHECK(t, err == WASM_ERR_OUT_OF_BOUNDS);
                 WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &unfused_offset));
                 WASM_CHECK_I32(t, (int32_t)offset, (int32_t)unfused_offset);
@@ -988,7 +988,7 @@ TEST(test_fused_ops_match_unfused_execution) {
         wasm_value_t result;
         uint8_t* data;
 
-        wasm_init(&rt);
+        wasm_init_metered(&rt);
         m = wasm_load(&rt, module_bytes, sizeof(module_bytes));
         CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
         if (!m) {
@@ -1032,7 +1032,7 @@ TEST(test_fused_ops_match_unfused_execution) {
                 wasm_runtime_set_fuel(&rt, 1);
                 err = wasm_runtime_resume(&rt, NULL, 0, &result, 1);
             }
-            wasm_runtime_disable_fuel(&rt);
+            wasm_runtime_set_fuel(&rt, UINT64_MAX);
             CHECK(t, err == WASM_ERR_OUT_OF_BOUNDS);
             WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &unfused_offset));
             CHECK_MSG(t, fused_offset == unfused_offset, "%s(%d) trapped at %u, not %u", name, (int)traps[i],
@@ -1049,7 +1049,7 @@ TEST(test_fused_ops_match_unfused_execution) {
         wasm_runtime_t rt;
         wasm_module_t* m;
 
-        wasm_init(&rt);
+        wasm_init_metered(&rt);
         m = wasm_test_load_sections(&rt, wasm_test_simd_loop_sections, sizeof(wasm_test_simd_loop_sections));
         CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
         if (m) wasm_test_note_fused_ops(m, seen);
@@ -1132,6 +1132,7 @@ TEST(test_gc_ops_match_unfused_execution) {
     uint32_t i;
 
     wasm_config_default(&config);
+    config.meter_fuel = 1;
     config.initial_gc_heap_size = 2048;
     wasm_init_config(&rt, &config);
     m = wasm_test_load_sections(&rt, wasm_test_gc_loop_sections, sizeof(wasm_test_gc_loop_sections));
@@ -1225,6 +1226,7 @@ TEST(test_cast_ops_match_unfused_execution) {
     uint32_t i;
 
     wasm_config_default(&config);
+    config.meter_fuel = 1;
     config.initial_gc_heap_size = 2048;
     wasm_init_config(&rt, &config);
     m = wasm_test_load_sections(&rt, wasm_test_cast_loop_sections, sizeof(wasm_test_cast_loop_sections));
@@ -1268,7 +1270,7 @@ TEST(test_simd_ops_match_unfused_execution) {
     wasm_value_t result;
     uint32_t i;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_load_sections(&rt, wasm_test_simd_loop_sections, sizeof(wasm_test_simd_loop_sections));
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (!m) {
@@ -1371,7 +1373,7 @@ TEST(test_memory64_ops_match_unfused_execution) {
     uint8_t* before;
     uint32_t i;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_load(&rt, wasm_test_memory64_module, sizeof(wasm_test_memory64_module));
     before = (uint8_t*)malloc(WASM_PAGE_SIZE);
     CHECK_MSG(t, m != NULL && before != NULL, "%s", rt.error_msg);
@@ -1410,7 +1412,7 @@ TEST(test_memory64_ops_match_unfused_execution) {
             wasm_runtime_set_fuel(&rt, 1);
             err = wasm_runtime_resume(&rt, NULL, 0, &result, 1);
         }
-        wasm_runtime_disable_fuel(&rt);
+        wasm_runtime_set_fuel(&rt, UINT64_MAX);
         CHECK(t, err == WASM_ERR_OUT_OF_BOUNDS);
         WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &unfused_offset));
         CHECK_MSG(t, fused_offset == unfused_offset, "%s(%lld, %lld) trapped at %u, not %u", traps[i].name,

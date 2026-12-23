@@ -1185,7 +1185,7 @@ TEST(test_exception_host_exnrefs_must_be_live_and_local) {
     uint64_t fake[4] = { 0 };
     uint32_t i;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_exn_load(t, &rt);
     if (!m) {
         wasm_destroy(&rt);
@@ -1271,7 +1271,7 @@ static int32_t wasm_test_exn_call_fueled(test_ctx* t, wasm_runtime_t* rt, wasm_m
         wasm_runtime_set_fuel(rt, fuel);
         err = wasm_runtime_resume(rt, NULL, 0, &result, 1);
     }
-    wasm_runtime_disable_fuel(rt);
+    wasm_runtime_set_fuel(rt, UINT64_MAX);
     CHECK_MSG(t, err == WASM_OK, "%s: %d (%s)", name, (int)err, rt->error_msg);
     *out_stops = stops;
     return result.of.i32;
@@ -1294,7 +1294,7 @@ TEST(test_exception_fuel_and_interrupt_stops_resume) {
     uint32_t interrupts = 0;
     uint32_t i;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_exn_load(t, &rt);
     if (!m) {
         wasm_destroy(&rt);

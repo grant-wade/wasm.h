@@ -13,6 +13,16 @@ typedef struct wasm__reloc_t {
     uint32_t kind;  /* one of exec/ops.h's WASM__RELOC_* */
     uint32_t index; /* of the function, table, or global */
 } wasm__reloc_t;
+
+/* A clause of a try block, or a legacy try's delegate. */
+typedef struct wasm__catch_t {
+    uint32_t start;  /* the ops it covers, from the word at start up to the one at end */
+    uint32_t end;
+    uint32_t kind;   /* one of exec/ops.h's WASM__CATCH_* */
+    uint32_t tag;    /* index of the tag it catches, if its kind names one */
+    uint32_t slot;   /* slot of the frame where the values it passes on start */
+    uint32_t target; /* word of ops that runs next, or for a delegate the position in catches to go on from */
+} wasm__catch_t;
 #else
 typedef uint32_t wasm__code_t;
 #endif
@@ -39,6 +49,9 @@ struct wasm_func_t {
     uint32_t num_op_offsets;
     wasm__reloc_t* relocs;
     uint32_t num_relocs;
+    wasm__catch_t* catches; /* clauses of its try blocks, inner blocks first */
+    uint32_t num_catches;
+    uint32_t shifted_params; /* last param_slots a call moves up past the scratch slots of a wide frame */
     uint32_t operand_base; /* slot of its frame where its operand stack starts */
     uint32_t* local_slots; /* slot of each local, or NULL if they are the same */
     uint32_t num_local_slots;
@@ -55,10 +68,12 @@ struct wasm_func_t {
 #endif
     uint32_t param_slots;
     uint32_t result_slots;
-    uint32_t* stack_maps;     /* bytecode offset, bits index, and slot count of each map, by offset */
+    uint32_t* stack_maps;     /* bytecode offset and topmost reference, a position in stack_map_refs + 1 or 0, of
+                                 each instruction where the references on the operand stack change */
     uint32_t num_stack_maps;
-    uint32_t* stack_map_bits; /* WASM__SLOT_KIND_BITS-bit slot kinds the maps index */
-    uint32_t num_stack_map_bits;
+    uint32_t* stack_map_refs; /* next reference down, as in stack_maps, then operand slot << WASM__SLOT_KIND_BITS
+                                 | slot kind */
+    uint32_t num_stack_map_refs;
     uint32_t max_label_depth;
     uint32_t funcref_id;
     uint64_t matched_module; /* identity of the last module whose type matched_type an indirect call matched */

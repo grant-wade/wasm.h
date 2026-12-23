@@ -1,4 +1,5 @@
 #include "lower_memory.h"
+#include "state.h"
 #include "../internal/slot.h"
 
 #if WASM_REGISTER_VM
@@ -127,27 +128,23 @@ static void wasm__lower_store(wasm__lower_t* t, uint8_t op, uint64_t offset) {
 
 WASM_PRIVATE void wasm__lower_memory(wasm__lower_t* t, uint8_t op) {
     if (op == 0x3F || op == 0x40) {
+        static const wasm_valtype_t type = WASM_TYPE_I64;
         uint32_t memory = wasm__read_leb128_u32(&t->r);
-        uint32_t dst;
 
         if (memory != 0) {
             wasm__lower_unsupported(t, op, 0);
-            return;
-        }
-        if (op == 0x3F) {
-            wasm__lower_guard(t);
-            dst = wasm__lower_next_home(t);
-            wasm__lower_op(t, WASM__R_mem_size, wasm__lower_dst(t, dst));
-        } else {
-            wasm__operand_t pages = wasm__lower_pop(t);
-            uint32_t slot = wasm__lower_use(t, wasm__lower_slot(t, &pages), 0);
+        } else if (op == 0x3F) {
+            uint32_t dst = wasm__lower_next_home(t);
 
-            dst = pages.home;
-            wasm__lower_trap_op(t, WASM__R_mem_grow, wasm__lower_pack(wasm__lower_dst(t, dst), slot, 0));
+            wasm__lower_guard(t);
+            wasm__lower_op(t, WASM__R_mem_size, wasm__lower_dst(t, dst));
+            wasm__lower_forget_floats(t);
+            wasm__lower_def(t, dst, WASM__ACC_INT);
+            wasm__lower_push_temp(t);
+        } else {
+            wasm__lower_c_op(t, WASM__R_mem_grow, 1, 0);
+            wasm__lower_c_results(t, 1, &type, 1);
         }
-        wasm__lower_forget_floats(t);
-        wasm__lower_def(t, dst, WASM__ACC_INT);
-        wasm__lower_push_temp(t);
     } else {
         wasm__memarg_t memarg;
 
@@ -190,18 +187,21 @@ WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
         wasm__lower_unsupported(t, 0xFC, is_fill ? 0x0B : 0x0A);
         return;
     }
+    wasm__lower_settle_refs(t);
     length = wasm__lower_pop(t);
     src = wasm__lower_pop(t);
     dst = wasm__lower_pop(t);
     size = wasm__lower_copy_size(t, &length);
     slot_dst = wasm__lower_slot(t, &dst);
     if (size >= 0 && is_fill && src.kind == WASM__E_CONST && (src.imm & 0xFFu) == 0) {
+        wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
         wasm__lower_trap_op(t, (t->mem_64 ? WASM__R_zero64_8 : WASM__R_zero32_8) + (uint32_t)size,
                             wasm__lower_use(t, slot_dst, 0));
         return;
     }
     slot_src = wasm__lower_slot(t, &src);
     if (size >= 0 && !is_fill) {
+        wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
         slot_dst = wasm__lower_use(t, slot_dst, 0);
         wasm__lower_trap_op(t, (t->mem_64 ? WASM__R_copy64_8 : WASM__R_copy32_8) + (uint32_t)size,
                             wasm__lower_pack(slot_dst, wasm__lower_use(t, slot_src, 1), 0));
@@ -212,6 +212,6 @@ WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     slot_src = wasm__lower_use(t, slot_src, 1);
     wasm__lower_trap_op(t, is_fill ? WASM__R_fill : WASM__R_copy,
                         wasm__lower_pack4(slot_dst, slot_src, wasm__lower_use(t, length.slot, 2), 0));
-    wasm__lower_forget_floats(t);
+    wasm__lower_forget(t);
 }
 #endif /* WASM_REGISTER_VM */

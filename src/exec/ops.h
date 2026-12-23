@@ -1,8 +1,17 @@
 #ifndef WASM_SRC_EXEC_OPS_H
 #define WASM_SRC_EXEC_OPS_H
 
+#include "ops_atomic.h"
+#include "ops_bulk.h"
+#include "ops_cont.h"
+#include "ops_exceptions.h"
+#include "ops_gc.h"
+#include "ops_simd.h"
 #include "../internal/config.h"
 #include "../module.h"
+
+/* Low slots a wide frame, one of more than 65536 slots, reserves for moving other slots through. */
+#define WASM__WIDE_SCRATCH 6u
 
 /* An op is its handler word, an operand word of 16-bit fields W0 to W3 from its low bits, whose upper half is also
  * WU (unsigned) or WI (signed), and any further words. */
@@ -173,8 +182,12 @@
 /* The body of a function that uses an instruction the VM lacks: its opcode is the lower half of the operand word,
  * its subopcode the upper. */
 #define WASM__R_STUBS(X) X(unsupported)
-/* Where calls from the host and from other modules return to. */
-#define WASM__R_RETURN_STUBS(X) X(exit) X(reload)
+/* Where calls from the host and from other modules return to, and where a frame resumes whose host tail call yielded. */
+#define WASM__R_RETURN_STUBS(X) X(exit) X(reload) X(yielded)
+/* Starts a basic block of metered code; its operand word is the fuel the block's instructions cost. */
+#define WASM__R_CHARGES(X) X(charge)
+/* Moves of v128 values: operands as in mov, select_s, gget64, gset64_s, and ret_s, each naming the first of two slots. */
+#define WASM__R_V128_MOVES(X) X(mov_v) X(select_v) X(gget_v) X(gset_v) X(ret_v)
 /* Moves of slot WU to and from a low slot and into the accumulator, for frames of more than 65536 slots. */
 #define WASM__R_WIDE_MOVES(X) X(get_wide) X(put_wide) X(lda)
 /* Calls with the callee's frame at slot W0, or for _w the 32-bit lower half; the _out forms call any module. */
@@ -184,7 +197,8 @@
 /* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 #define WASM__R_MISC(X)                                                                                   \
-    WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_WIDE_MOVES(X) WASM__R_CALLS(X) WASM__R_TAIL_CALLS(X) \
+    WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
+    WASM__R_WIDE_MOVES(X) WASM__R_CALLS(X) WASM__R_TAIL_CALLS(X)                                          \
     X(unreachable) X(mov) X(mov2) X(movn) X(const32) X(const64) X(br) X(brl) X(br_nz_s) X(br_nz_a)        \
     X(br_nz_sl) X(br_nz_al) X(br_z_s) X(br_z_a) X(br_z_sl) X(br_z_al) X(br_table_s) X(br_table_a) X(ret0) \
     X(ret_s) X(ret_a) X(ret_f64) X(ret_f32) X(retn) X(select_s) X(select_a) X(gget32) X(gget64)           \
@@ -230,7 +244,13 @@
     WASM__R_COPY_SIZES(WASM__R_N_COPY, copy32_, 0)                                \
     WASM__R_COPY_SIZES(WASM__R_N_COPY, copy64_, 0)                                \
     WASM__R_COPY_SIZES(WASM__R_N_COPY, zero32_, 0)                                \
-    WASM__R_COPY_SIZES(WASM__R_N_COPY, zero64_, 0)
+    WASM__R_COPY_SIZES(WASM__R_N_COPY, zero64_, 0)                                \
+    WASM__R_GC_OPS(WASM__R_NAME)                                                  \
+    WASM__R_BULK_OPS(WASM__R_NAME)                                                \
+    WASM__R_EXCEPTION_OPS(WASM__R_NAME)                                           \
+    WASM__R_CONT_OPS(WASM__R_NAME)                                                \
+    WASM__R_SIMD_OPS(WASM__R_NAME)                                                \
+    WASM__R_ATOMIC_OPS(WASM__R_NAME)
 
 enum {
 #define WASM__R_NAME(n) WASM__R_##n,
@@ -245,6 +265,15 @@ enum {
     WASM__RELOC_TABLE,  /* the table a table index names, through any import */
     WASM__RELOC_GLOBAL, /* a wasm_global_t of the instance */
     WASM__RELOC_CELL    /* the value of a global, through any import */
+};
+
+/* Kinds of wasm__catch_t; the first four are numbered as in try_table. */
+enum {
+    WASM__CATCH_TAG,
+    WASM__CATCH_TAG_REF,
+    WASM__CATCH_ALL,
+    WASM__CATCH_ALL_REF,
+    WASM__CATCH_DELEGATE
 };
 
 #endif /* WASM_SRC_EXEC_OPS_H */

@@ -92,6 +92,7 @@ pub fn main(init: std.process.Init) !void {
     const rt = try wasm.Runtime.init(init.gpa, .{
         .max_memory_bytes = 1024 * 1024,
         .max_call_depth = 512,
+        .fuel = std.math.maxInt(u64),
     });
     defer rt.deinit();
 
@@ -163,14 +164,13 @@ fn integrate(rt: *wasm.Runtime, calculator: Calculator, source: []const u8, step
     const fuel_per_slice = 6_000_000;
     print("\nintegrating {s} over [0, pi] in slices of {d} fuel:\n", .{ source, fuel_per_slice });
     const in = try calculator.input(source);
-    rt.setFuel(fuel_per_slice);
-    defer rt.disableFuel();
+    try rt.setFuel(fuel_per_slice);
     const func = calculator.api.exports.integrate;
     var outcome = try func.start(.{ in.src, in.len, 0, std.math.pi, steps, in.out });
     while (outcome == .suspended) {
         const progress = try calculator.api.memory().load(Result, in.out);
         print("  {t} at step {d} of {d}, partial sum {d:.6}\n", .{ outcome.suspended, progress.steps_done, steps, progress.value });
-        rt.setFuel(fuel_per_slice);
+        try rt.setFuel(fuel_per_slice);
         outcome = try func.resumeWith(.{});
     }
     const result = try calculator.api.memory().load(Result, in.out);

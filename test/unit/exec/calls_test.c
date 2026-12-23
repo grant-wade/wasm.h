@@ -341,6 +341,7 @@ TEST(test_calls_reach_the_depth_limit_with_fresh_locals_per_frame) {
         int round;
 
         wasm_config_default(&cfg);
+        cfg.meter_fuel = 1;
         cfg.max_call_depth = 300;
         cfg.frame_arena_size = arena_sizes[k];
         wasm_init_config(&rt, &cfg);
@@ -583,6 +584,7 @@ TEST(test_calls_keep_references_in_locals_through_collections_and_throws) {
     wasm_value_t result = wasm_i32(0);
 
     wasm_config_default(&cfg);
+    cfg.meter_fuel = 1;
     cfg.initial_gc_heap_size = 4096;
     cfg.frame_arena_size = 128;
     wasm_init_config(&rt, &cfg);

@@ -81,7 +81,7 @@ test "dynamic arguments must match the function parameter types" {
 }
 
 test "traps and fuel" {
-    const rt = try wasm.Runtime.init(std.testing.allocator, .{});
+    const rt = try wasm.Runtime.init(std.testing.allocator, .{ .fuel = std.math.maxInt(u64) });
     defer rt.deinit();
     const mod = try rt.load(&basic_wasm);
     defer mod.deinit();
@@ -95,7 +95,7 @@ test "traps and fuel" {
     try expectError(error.IntOverflow, div.call(.{ std.math.minInt(i32), -1 }));
     try expectEqualStrings("integer overflow", rt.errorMessage());
 
-    rt.setFuel(10_000);
+    try rt.setFuel(10_000);
     const spin = try mod.func("spin", fn () void);
     try expectError(error.OutOfFuel, spin.call(.{}));
     try expectEqualStrings("out of fuel", rt.errorMessage());
@@ -105,8 +105,14 @@ test "traps and fuel" {
     rt.cancel();
     try expectEqual(@as(?wasm.Runtime.Suspension, null), rt.suspended());
     try expectError(error.OutOfFuel, div.call(.{ 9, 3 }));
-    rt.disableFuel();
+    try rt.setFuel(100);
     try expectEqual(@as(i32, 3), try div.resumeCall(&.{}));
+}
+
+test "setting fuel fails on a runtime that does not meter it" {
+    const rt = try wasm.Runtime.init(std.testing.allocator, .{});
+    defer rt.deinit();
+    try expectError(error.Malformed, rt.setFuel(1));
 }
 
 fn hostAsk(x: i32) error{Yield}!i32 {
@@ -115,13 +121,13 @@ fn hostAsk(x: i32) error{Yield}!i32 {
 }
 
 fn countInFuelSteps(rt: *wasm.Runtime, count: anytype, n: i32, steps: *u32) !i32 {
-    rt.setFuel(10);
+    try rt.setFuel(10);
     var result = count.call(.{n});
     while (true) {
         return result catch |err| {
             if (err != error.OutOfFuel) return err;
             steps.* += 1;
-            rt.setFuel(10);
+            try rt.setFuel(10);
             result = count.resumeCall(&.{});
             continue;
         };
@@ -129,7 +135,7 @@ fn countInFuelSteps(rt: *wasm.Runtime, count: anytype, n: i32, steps: *u32) !i32
 }
 
 test "resumable calls" {
-    const rt = try wasm.Runtime.init(std.testing.allocator, .{});
+    const rt = try wasm.Runtime.init(std.testing.allocator, .{ .fuel = std.math.maxInt(u64) });
     defer rt.deinit();
     try rt.bindFunc("env", "ask", hostAsk);
     const mod = try rt.load(&resume_wasm);
@@ -146,7 +152,7 @@ test "resumable calls" {
     const count = try mod.func("count", fn (i32) i32);
     var steps: u32 = 0;
     try expectEqual(@as(i32, 1000), try countInFuelSteps(rt, count, 1000, &steps));
-    rt.disableFuel();
+    try rt.setFuel(std.math.maxInt(u64));
     try expect(steps > 100);
 
     try expectError(error.Yield, twice.call(.{1}));
@@ -1087,7 +1093,7 @@ test "host memories and tables" {
 }
 
 test "suspendable calls report outcomes" {
-    const rt = try wasm.Runtime.init(std.testing.allocator, .{});
+    const rt = try wasm.Runtime.init(std.testing.allocator, .{ .fuel = std.math.maxInt(u64) });
     defer rt.deinit();
     try rt.bindFunc("env", "ask", hostAsk);
     const mod = try rt.load(&resume_wasm);
@@ -1100,15 +1106,15 @@ test "suspendable calls report outcomes" {
     try expectEqual(@as(i32, 42), (try twice.resumeWith(.{@as(i32, 21)})).done);
 
     const count = try mod.func("count", fn (i32) i32);
-    rt.setFuel(10);
+    try rt.setFuel(10);
     var outcome = try count.start(.{1000});
     var steps: u32 = 0;
     while (outcome == .suspended) : (steps += 1) {
         try expectEqual(wasm.Runtime.Suspension.out_of_fuel, outcome.suspended);
-        rt.setFuel(10);
+        try rt.setFuel(10);
         outcome = try count.resumeWith(.{});
     }
-    rt.disableFuel();
+    try rt.setFuel(100);
     try expectEqual(@as(i32, 1000), outcome.done);
     try expect(steps > 100);
 

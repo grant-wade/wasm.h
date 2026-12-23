@@ -954,6 +954,7 @@ TEST(test_stack_growth_then_fuel_interrupt_and_yield_stops) {
     uint32_t i;
 
     wasm_test_grow_config(&cfg);
+    cfg.meter_fuel = 1;
     m = wasm_test_grow_load(t, &rt, &cfg);
     if (!m) {
         wasm_destroy(&rt);

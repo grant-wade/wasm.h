@@ -29,16 +29,17 @@ static void wasm__lower_constant(wasm__lower_t* t, uint64_t bits) {
 }
 
 static void wasm__lower_get_local(wasm__lower_t* t, uint32_t slot, uint32_t index) {
+    uint32_t slots = wasm__valtype_slots(t->func->locals[index]);
     wasm__operand_t e;
 
     if (!t->init[index]) {
         if (t->zero_start == WASM__NO_SLOT || slot < t->zero_start) t->zero_start = slot;
-        if (slot + 1u > t->zero_end) t->zero_end = slot + 1u;
+        if (slot + slots > t->zero_end) t->zero_end = slot + slots;
     }
     if (!wasm__lower_next_is_store(t)) wasm__lower_guard(t);
     memset(&e, 0, sizeof(e));
     e.kind = WASM__E_LOCAL;
-    e.slots = 1;
+    e.slots = (uint8_t)slots;
     e.slot = slot;
     wasm__lower_push(t, e);
 }
@@ -90,7 +91,18 @@ static void wasm__lower_global(wasm__lower_t* t, uint32_t index, int is_set) {
     int is_64 = is_ref ? sizeof(uintptr_t) == 8u : global->type == WASM_TYPE_I64 || global->type == WASM_TYPE_F64;
 
     if (global->type == WASM_TYPE_V128) {
-        wasm__lower_unsupported(t, 0, 0);
+        if (is_set) {
+            wasm__operand_t v = wasm__lower_pop(t);
+
+            wasm__lower_op(t, WASM__R_gset_v, wasm__lower_use_v128(t, wasm__lower_slot(t, &v), 0));
+            wasm__lower_reloc(t, WASM__RELOC_CELL, index);
+            return;
+        }
+        wasm__lower_guard(t);
+        wasm__lower_op(t, WASM__R_gget_v, wasm__lower_dst(t, dst));
+        wasm__lower_reloc(t, WASM__RELOC_CELL, index);
+        wasm__lower_def(t, dst, WASM__ACC_V128);
+        wasm__lower_push_v128(t);
     } else if (!is_set) {
         uint32_t op = is_64 ? WASM__R_gget64 : WASM__R_gget32;
 
@@ -130,6 +142,15 @@ static void wasm__lower_select(wasm__lower_t* t) {
     uint32_t slot_y = wasm__lower_clean_slot(t, &y);
     uint32_t slot_cond = wasm__lower_slot(t, &cond);
 
+    if (x.slots == WASM__V128_SLOTS) {
+        slot_x = wasm__lower_use_v128(t, slot_x, 0);
+        slot_y = wasm__lower_use_v128(t, slot_y, 1);
+        slot_cond = wasm__lower_use(t, slot_cond, 2);
+        wasm__lower_op(t, WASM__R_select_v, wasm__lower_pack4(wasm__lower_dst(t, x.home), slot_x, slot_y, slot_cond));
+        wasm__lower_def(t, x.home, WASM__ACC_V128);
+        wasm__lower_push_v128(t);
+        return;
+    }
     slot_x = wasm__lower_use(t, slot_x, 0);
     slot_y = wasm__lower_use(t, slot_y, 1);
     wasm__lower_op(t, WASM__R_select_s + (t->acc.i == slot_cond),
@@ -369,6 +390,10 @@ WASM_PRIVATE void wasm__lower_trunc_sat(wasm__lower_t* t, uint32_t subop) {
                       WASM__ACC_INT, 0);
 }
 
+WASM_PRIVATE void wasm__lower_wide_arithmetic(wasm__lower_t* t, uint32_t subop) {
+    wasm__lower_unsupported(t, 0xFC, subop);
+}
+
 /* op is a unary numeric opcode, not one that keeps the bits of its operand. */
 static void wasm__lower_numeric_unary(wasm__lower_t* t, uint8_t op) {
     uint32_t to = 0;
@@ -488,14 +513,10 @@ WASM_PRIVATE void wasm__lower_scalar(wasm__lower_t* t, uint8_t op) {
             wasm__lower_int_bin(t, 0x51);
             break;
         case 0xD2: {
-            uint32_t dst = wasm__lower_next_home(t);
-            uint32_t func_idx = wasm__read_leb128_u32(&t->r);
+            static const wasm_valtype_t type = WASM_TYPE_FUNCREF;
 
-            wasm__lower_guard(t);
-            wasm__lower_trap_op(t, WASM__R_ref_func, wasm__lower_pack(wasm__lower_dst(t, dst), 0, func_idx));
-            wasm__lower_forget_floats(t);
-            wasm__lower_def(t, dst, WASM__ACC_INT);
-            wasm__lower_push_temp(t);
+            wasm__lower_c_op(t, WASM__R_ref_func, 0, wasm__read_leb128_u32(&t->r));
+            wasm__lower_c_results(t, 0, &type, 1);
             break;
         }
         default:

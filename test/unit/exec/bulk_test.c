@@ -1036,6 +1036,7 @@ TEST(test_bulk_fuel_and_array_new_rooting) {
     wasm_value_t result = wasm_i32(0);
 
     wasm_config_default(&config);
+    config.meter_fuel = 1;
     config.initial_gc_heap_size = 8192;
     wasm_init_config(&rt, &config);
     m = wasm_load(&rt, module_bytes, sizeof(module_bytes));
@@ -1054,7 +1055,7 @@ TEST(test_bulk_fuel_and_array_new_rooting) {
     arg = wasm_i32(65536);
     CHECK(t, wasm_call(m, "fill", &arg, 1, NULL, 0) == WASM_ERR_OUT_OF_FUEL);
     wasm_runtime_cancel(&rt);
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
 
     /* A held struct survives the collections below and follows the object as it moves. */
     {

@@ -679,6 +679,7 @@ TEST(test_stack_switching_stack_overflow_and_stops) {
     wasm_error_t err;
 
     wasm_config_default(&cfg);
+    cfg.meter_fuel = 1;
     cfg.cont_call_depth = 16;
     wasm_init_config(&rt, &cfg);
     wasm_test_register_host(&rt, "yield", wasm_test_cont_yield);
@@ -702,7 +703,7 @@ TEST(test_stack_switching_stack_overflow_and_stops) {
     wasm_runtime_cancel(&rt);
     CHECK(t, wasm_runtime_suspended(&rt) == WASM_OK);
     CHECK(t, rt.exec == &rt.main_stack);
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
     err = wasm_call(m, "yields", NULL, 0, &result, 1);
     CHECK_MSG(t, err == WASM_YIELD, "expected WASM_YIELD, got %d", (int)err);
     CHECK(t, wasm_runtime_suspended(&rt) == WASM_YIELD);
@@ -1184,7 +1185,7 @@ TEST(test_stack_switching_fuel_in_chain) {
     uint32_t stops = 0;
     uint32_t deep_stops = 0;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_load_cont_chain(&rt);
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (m == NULL) {
@@ -1224,7 +1225,7 @@ TEST(test_stack_switching_fuel_in_chain) {
     CHECK(t, rt.exec == &rt.main_stack);
     CHECK_MSG(t, rt.num_cont_stacks == 0, "expected cancel to release the chain, %u live",
               (unsigned)rt.num_cont_stacks);
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
     WASM_CHECK_OK(t, wasm_call(m, "work", NULL, 0, &result, 1));
     WASM_CHECK_I32(t, result.of.i32, expected);
     wasm_module_free(m);
@@ -1384,7 +1385,7 @@ TEST(test_stack_switching_linked_imports) {
     uint32_t fuel_stops = 0;
     uint32_t yields = 0;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     wasm_test_register_host(&rt, "yield", wasm_test_cont_link_yield);
     a = wasm_test_load_cont(&rt, wasm_test_cont_link_a_sections, sizeof(wasm_test_cont_link_a_sections));
     CHECK_MSG(t, a != NULL, "%s", rt.error_msg);
@@ -1426,7 +1427,7 @@ TEST(test_stack_switching_linked_imports) {
     CHECK(t, wasm_runtime_suspended(&rt) == WASM_OK);
     CHECK(t, rt.exec == &rt.main_stack);
     CHECK(t, rt.num_cont_stacks == 0);
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
     wasm_test_check_cont_trap(t, b, "direct", WASM_ERR_TRAP, "freed module");
     wasm_test_check_cont_trap(t, b, "in-cont", WASM_ERR_TRAP, "freed module");
     CHECK(t, rt.num_cont_stacks == 0);
@@ -1956,7 +1957,7 @@ TEST(test_stack_switching_fuel_stops_anywhere) {
     uint32_t i;
     uint64_t fuel;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_load_cont(&rt, wasm_test_cont_fuel_sweep_sections, sizeof(wasm_test_cont_fuel_sweep_sections));
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (m == NULL) {
@@ -1982,7 +1983,7 @@ TEST(test_stack_switching_fuel_stops_anywhere) {
                       (int)err, (int)result.of.i32, (unsigned)stops, rt.error_msg);
             if (err != WASM_OK) break;
         }
-        wasm_runtime_disable_fuel(&rt);
+        wasm_runtime_set_fuel(&rt, UINT64_MAX);
     }
     wasm_gc_collect(&rt);
     CHECK(t, rt.num_cont_stacks == 0);
@@ -2409,7 +2410,7 @@ TEST(test_stack_switching_stops_inside_recycled_continuations) {
     uint32_t stops = 0;
     uint32_t inside = 0;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_load_cont_recycle(&rt);
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (m == NULL) {
@@ -2429,7 +2430,7 @@ TEST(test_stack_switching_stops_inside_recycled_continuations) {
     WASM_CHECK_OK(t, err);
     WASM_CHECK_I32(t, result.of.i32, 45150);
     CHECK_MSG(t, inside > 0, "expected fuel to run out inside the generator, %u stops", (unsigned)stops);
-    wasm_runtime_disable_fuel(&rt);
+    wasm_runtime_set_fuel(&rt, UINT64_MAX);
 
     stops = 0;
     inside = 0;

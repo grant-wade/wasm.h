@@ -1468,7 +1468,7 @@ static wasm_error_t wasm_test_field_trap_call(test_ctx* t, wasm_module_t* m, con
         wasm_runtime_set_fuel(rt, fuel_step);
         err = wasm_runtime_resume(rt, NULL, 0, &result, type->num_results);
     }
-    wasm_runtime_disable_fuel(rt);
+    wasm_runtime_set_fuel(rt, UINT64_MAX);
     if (err != WASM_OK) WASM_CHECK_OK(t, wasm_runtime_call_frame(rt, 0, NULL, NULL, offset));
     return err;
 }
@@ -1522,7 +1522,7 @@ TEST(test_gc_field_ops_trap_on_null_and_out_of_bounds) {
     uint32_t offset = 0;
     uint32_t i;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     m = wasm_test_load_sections(&rt, wasm_test_field_traps_sections, sizeof(wasm_test_field_traps_sections));
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
     if (!m) {

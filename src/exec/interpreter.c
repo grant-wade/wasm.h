@@ -612,7 +612,7 @@ static wasm_error_t wasm__unwind_host_exception(wasm_runtime_t* rt, wasm__call_f
 /* Runs memory.copy or memory.fill, whose immediates' bytecode offset is at pc; run does so uncharged. */
 #define WASM__MEMORY0_BULK(run)                        \
     do {                                               \
-        if (!rt->fuel_enabled && run(mod, sp)) {       \
+        if (!rt->meters_fuel && run(mod, sp)) {       \
             sp -= 3;                                   \
             pc++;                                      \
         } else {                                       \
@@ -674,7 +674,7 @@ static wasm_error_t wasm__unwind_host_exception(wasm_runtime_t* rt, wasm__call_f
     } while (0)
 #define WASM__LOAD_FUEL()                                                         \
     do {                                                                          \
-        dispatch = rt->fuel_enabled ? wasm__fuel_dispatch : wasm__dispatch;       \
+        dispatch = rt->meters_fuel ? wasm__fuel_dispatch : wasm__dispatch;        \
         fuel_prev = op_at;                                                        \
     } while (0)
 #pragma GCC diagnostic push
@@ -686,7 +686,7 @@ static wasm_error_t wasm__unwind_host_exception(wasm_runtime_t* rt, wasm__call_f
 #define WASM__NEXT() continue
 #define WASM__LOAD_FUEL()                 \
     do {                                  \
-        fuel_on = rt->fuel_enabled;       \
+        fuel_on = rt->meters_fuel;        \
         fuel_prev = op_at;                \
     } while (0)
 #endif
@@ -1399,24 +1399,19 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
                 uint32_t mem_idx = *pc++;
                 wasm_memory_t* memory;
                 uint64_t pages;
-                uint64_t units = 0;
+                uint64_t units;
 
                 memory = wasm__memory_at(mod, mem_idx);
                 if (!memory) WASM__TRAP(WASM_ERR_MALFORMED);
                 pages = wasm__slot_index(sp - 1, memory->is_64);
-                if (rt->fuel_enabled && pages <= memory->max_pages - wasm__memory_pages(memory)) {
-                    uint64_t page_size = memory->page_size ? memory->page_size : WASM_PAGE_SIZE;
-
-                    units = pages > UINT64_MAX / page_size ? UINT64_MAX : pages * page_size / WASM__FUEL_BYTES_PER_UNIT;
-                    if (rt->fuel < units) {
-                        rt->fuel = 0;
-                        pc = op_at;
-                        err = WASM_ERR_OUT_OF_FUEL;
-                        goto suspend;
-                    }
+                units = wasm__grow_units(memory, pages);
+                err = wasm__charge_fuel(rt, units);
+                if (err != WASM_OK) {
+                    pc = op_at;
+                    goto suspend;
                 }
                 res = wasm_memory_grow(mod, mem_idx, pages);
-                if (res >= 0) rt->fuel -= units;
+                if (res < 0) wasm__refund_fuel(rt, units);
                 mem0_size = 0;
                 wasm__slot_set_index(sp - 1, (uint64_t)res, memory->is_64);
                 WASM__NEXT();
@@ -2796,6 +2791,7 @@ static wasm_error_t wasm__interp_run(wasm_runtime_t* rt, wasm__exec_stack_t* bas
     base_stack->frame_floor = outer_floor;
     rt->loop_stack = outer_stack;
     if (rt->suspended != WASM_OK) return err;
+    wasm__drop_fuel_debt(rt);
     if (err == WASM__ERR_RETURN_FRAME) err = wasm__finish_call_frame(rt, base_frame_sp);
     if (err != WASM_OK && (rt->exec != base_stack || rt->exec->call_frame_sp > base_frame_sp))
         wasm__capture_backtrace(rt, base_stack, base_frame_sp);
@@ -2867,6 +2863,8 @@ WASM_PRIVATE wasm_error_t wasm__interp_resume(wasm_runtime_t* rt,
             return WASM_ERR_TYPE_MISMATCH;
         }
     }
+    if (wasm__pay_fuel_debt(rt) != WASM_OK) return WASM_ERR_OUT_OF_FUEL;
+    if (rt->fuel_prepaid) rt->fuel++; /* running the instruction again takes its own unit again */
     if (expected > 0) {
         wasm_error_t err = wasm__exec_stack_reserve(rt, exec, wasm__valtypes_slots(rt->yield_type->results, expected));
 
@@ -2908,6 +2906,7 @@ WASM_PRIVATE void wasm__interp_cancel(wasm_runtime_t* rt) {
     if (!rt || rt->suspended == WASM_OK) return;
     wasm__cont_unwind(rt, &rt->main_stack);
     wasm__drop_call_frames(rt, 0);
+    wasm__drop_fuel_debt(rt);
     rt->exec->parked = 0;
     rt->suspended = WASM_OK;
     rt->yield_module = NULL;

@@ -47,6 +47,7 @@ static void wasm__lower_bind(wasm__lower_t* t, uint32_t* chain) {
         wasm__lower_set_distance(t, t->fixups[i - 1u].word, t->fixups[i - 1u].base, t->len);
     *chain = 0;
     wasm__lower_forget(t);
+    wasm__lower_end_charge(t);
 }
 
 /* Makes the op at base, whose distance word word holds, branch to block's label. */
@@ -94,14 +95,10 @@ static void wasm__lower_open(wasm__lower_t* t, uint8_t opcode, const wasm__block
 
 WASM_PRIVATE void wasm__lower_open_body(wasm__lower_t* t, const wasm_functype_t* type) {
     wasm__blocktype_t block;
-    uint32_t i;
 
     memset(&block, 0, sizeof(block));
     block.result_arity = type->num_results;
     block.results = type->results;
-    for (i = 0; i < type->num_results; i++) {
-        if (type->results[i] == WASM_TYPE_V128) wasm__lower_unsupported(t, 0, 0);
-    }
     wasm__lower_open(t, 0, &block);
 }
 
@@ -171,6 +168,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     else
         wasm__lower_op(t, op, operands);
     if (has_word) wasm__lower_word(t, (uint64_t)imm);
+    wasm__lower_end_charge(t);
     return t->last.at + 1u;
 }
 
@@ -185,14 +183,17 @@ static void wasm__lower_return(wasm__lower_t* t) {
         wasm_valtype_t type = wasm__lower_results(body)[0];
         wasm__operand_t e = t->stack[t->sp - 1u];
         uint32_t slot = wasm__lower_clean_slot(t, &e);
-        uint32_t op = type == WASM_TYPE_F64   ? WASM__R_ret_f64
-                      : type == WASM_TYPE_F32 ? WASM__R_ret_f32
-                      : t->acc.i == slot      ? WASM__R_ret_a
-                                              : WASM__R_ret_s;
+        uint32_t op = type == WASM_TYPE_F64    ? WASM__R_ret_f64
+                      : type == WASM_TYPE_F32  ? WASM__R_ret_f32
+                      : type == WASM_TYPE_V128 ? WASM__R_ret_v
+                      : t->acc.i == slot       ? WASM__R_ret_a
+                                               : WASM__R_ret_s;
 
-        wasm__lower_op(t, op, wasm__lower_use(t, slot, 0));
+        slot = type == WASM_TYPE_V128 ? wasm__lower_use_v128(t, slot, 0) : wasm__lower_use(t, slot, 0);
+        wasm__lower_op(t, op, slot);
     } else {
         uint32_t slot = t->stack[t->sp - count].home;
+        uint32_t slots = wasm__lower_next_home(t) - slot;
         uint32_t i;
 
         for (i = t->sp - count; i < t->sp; i++) {
@@ -202,10 +203,10 @@ static void wasm__lower_return(wasm__lower_t* t) {
         }
         if (t->gap != WASM__NO_SLOT) {
             wasm__lower_op(t, WASM__R_movn, (uint64_t)wasm__lower_position(t, slot) << 32);
-            wasm__lower_word(t, count);
+            wasm__lower_word(t, slots);
             slot = 0;
         }
-        wasm__lower_op(t, WASM__R_retn, wasm__lower_pack(slot, 0, count));
+        wasm__lower_op(t, WASM__R_retn, wasm__lower_pack(slot, 0, slots));
     }
 }
 
@@ -346,12 +347,6 @@ static void wasm__lower_br_table(wasm__lower_t* t) {
     t->is_dead = 1;
 }
 
-/* Returns whether the validator found references the collector traces below the instruction being translated. */
-static int wasm__lower_has_traced_operands(wasm__lower_t* t) {
-    while (t->map_cursor < t->info->num_maps && t->info->maps[t->map_cursor * 3u] < t->at) t->map_cursor++;
-    return t->map_cursor < t->info->num_maps && t->info->maps[t->map_cursor * 3u] == t->at;
-}
-
 /* Which function a call runs. */
 typedef enum { WASM__CALL_FUNC, WASM__CALL_IMPORT, WASM__CALL_INDIRECT, WASM__CALL_REF } wasm__call_kind_t;
 
@@ -369,16 +364,12 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     int in_acc = 0;
     uint32_t callee = WASM__NO_SLOT; /* slot of the element index or function reference */
     uint32_t base;
-    uint32_t i;
 
-    for (i = 0; i < type->num_params; i++) {
-        if (type->params[i] == WASM_TYPE_V128) wasm__lower_unsupported(t, 0, 0);
-    }
     if (is_dynamic) {
         callee = wasm__lower_slot(t, &t->stack[t->sp - 1u]);
         (void)wasm__lower_pop(t);
     }
-    if (wasm__lower_has_traced_operands(t)) wasm__lower_settle_all(t);
+    wasm__lower_settle_refs(t);
     wasm__lower_settle_top(t, type->num_params);
     wasm__lower_guard(t);
     base = type->num_params > 0 ? t->stack[t->sp - type->num_params].home : wasm__lower_next_home(t);
@@ -413,10 +404,11 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
         return;
     }
     wasm__lower_forget(t);
+    wasm__lower_end_charge(t);
     t->sp -= type->num_params;
     if (t->settled > t->sp) t->settled = t->sp;
     wasm__lower_push_types(t, type->results, type->num_results);
-    if (type->num_results == 1 && !is_wide) {
+    if (type->num_results == 1 && type->results[0] != WASM_TYPE_V128 && !is_wide) {
         uint32_t slot = t->stack[t->sp - 1u].home;
 
         if (type->results[0] == WASM_TYPE_F64)
@@ -443,11 +435,15 @@ static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
     wasm__lower_settle_all(t);
     wasm__lower_settle_top(t, type.param_arity);
     if (op != 0x04) {
-        if (op == 0x03) wasm__lower_forget(t);
+        if (op == 0x03) {
+            wasm__lower_forget(t);
+            wasm__lower_end_charge(t);
+            wasm__lower_mark(t, (uint32_t)(t->r.ptr - t->func->code));
+        }
         wasm__lower_open(t, op, &type);
         return;
     }
-    if (*t->r.ptr == 0x0C && type.param_arity == 0) {
+    if (*t->r.ptr == 0x0C && type.param_arity == 0 && !t->is_metered) {
         wasm__reader_t next = t->r;
         uint32_t depth;
 
@@ -475,6 +471,7 @@ static void wasm__lower_else(wasm__lower_t* t) {
     }
     t->is_dead = 0;
     wasm__lower_forget(t);
+    wasm__lower_end_charge(t);
     wasm__lower_bind(t, &block->if_fixup);
     wasm__lower_restart(t, block);
     wasm__lower_push_types(t, block->params, block->num_params);
@@ -489,10 +486,12 @@ static void wasm__lower_end(wasm__lower_t* t) {
         t->is_done = 1;
         return;
     }
-    if (t->is_dead)
+    if (t->is_dead) {
         wasm__lower_forget(t);
-    else
+        wasm__lower_end_charge(t);
+    } else {
         wasm__lower_settle_top(t, block->num_results);
+    }
     t->is_dead = 0;
     wasm__lower_bind(t, &block->if_fixup);
     wasm__lower_bind(t, &block->fixups);
@@ -575,6 +574,7 @@ WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t) {
         uint32_t target = base + (uint32_t)(t->code[word] >> 32);
         uint32_t hops;
 
+        if (target <= base) continue; /* a stop there is mapped by the mark of the loop */
         for (hops = 0; hops < 8u && t->code[target] == br; hops++) target += (uint32_t)(t->code[target + 1u] >> 32);
         if (hops > 0) t->code[word] = wasm__lower_with_distance(t->code[word], base, target);
     }

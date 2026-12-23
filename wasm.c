@@ -1180,6 +1180,7 @@ int main(int argc, char** argv) {
     const char* command;
     unsigned char* bytes = NULL;
     size_t bytes_len = 0u;
+    wasm_config_t config;
     wasm_runtime_t* runtime = NULL;
     wasm_module_t* module = NULL;
     int exit_code = 1;
@@ -1265,13 +1266,13 @@ int main(int argc, char** argv) {
         goto cleanup;
     }
 
-    runtime = wasm_runtime_new(wasm_libc_allocator(), NULL);
-    if (!runtime) {
+    wasm_config_default(&config);
+    config.meter_fuel = options.fuel_set;
+    runtime = wasm_runtime_new(wasm_libc_allocator(), &config);
+    if (!runtime || (options.fuel_set && wasm_runtime_set_fuel(runtime, options.fuel) != WASM_OK)) {
         fprintf(stderr, "failed to initialize runtime\n");
         goto cleanup;
     }
-
-    if (options.fuel_set) wasm_runtime_set_fuel(runtime, options.fuel);
 
     if (options.bind_wasi) {
         wasm_error_t err = wasm_bind_wasi_stubs(runtime);

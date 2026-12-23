@@ -157,8 +157,8 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
     uint32_t fake_local_slots[1] = { 0 };
     wasm__code_t fake_ops[1] = { 0x01 };
     uint32_t fake_op_offsets[2] = { 0, 0 };
-    uint32_t fake_maps[3] = { 0, 0, 1 };
-    uint32_t fake_map_bits[1] = { WASM__SLOT_KIND_ANY };
+    uint32_t fake_maps[2] = { 0, 1 };
+    uint32_t fake_map_refs[2] = { 0, WASM__SLOT_KIND_ANY };
 #if !WASM_REGISTER_VM
     wasm__slot_t locals[1];
 #endif
@@ -232,8 +232,8 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
     fake_func.num_op_offsets = 1;
     fake_func.stack_maps = fake_maps;
     fake_func.num_stack_maps = 1;
-    fake_func.stack_map_bits = fake_map_bits;
-    fake_func.num_stack_map_bits = 1;
+    fake_func.stack_map_refs = fake_map_refs;
+    fake_func.num_stack_map_refs = 1;
     memset(&rt.exec->call_frames[0], 0, sizeof(rt.exec->call_frames[0]));
     rt.exec->call_frame_sp = 1;
     rt.exec->call_frames[0].func = &fake_func;

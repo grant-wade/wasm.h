@@ -177,31 +177,9 @@ WASM__OP(mem_size) {
     sa = 0;
     WASM__NEXT(2);
 }
-WASM__OP(mem_grow) {
-    const uint64_t w = pc[1];
-    int64_t old = wasm_memory_grow(cf->func->module, 0, wasm__slot_index(&fp[WASM__W1], rt->memory0->is_64));
-    WASM__LOAD_MEMORY();
-    WASM__U(WASM__W0) = a = rt->memory0->is_64 ? (uint64_t)old : (uint32_t)old;
-    fa = 0;
-    sa = 0;
-    WASM__NEXT(2);
-}
-WASM__OP(copy) {
-    const uint64_t w = pc[1];
-    if (WASM__UNLIKELY(!wasm__run_copy(rt->memory0, &fp[WASM__W0], &fp[WASM__W1], &fp[WASM__W2])))
-        WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);
-    fa = 0;
-    sa = 0;
-    WASM__NEXT(2);
-}
-WASM__OP(fill) {
-    const uint64_t w = pc[1];
-    if (WASM__UNLIKELY(!wasm__run_fill(rt->memory0, &fp[WASM__W0], &fp[WASM__W1], &fp[WASM__W2])))
-        WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);
-    fa = 0;
-    sa = 0;
-    WASM__NEXT(2);
-}
+WASM__C_OP(mem_grow, wasm__run_grow, 2)
+WASM__C_OP(copy, wasm__run_copy, 2)
+WASM__C_OP(fill, wasm__run_fill, 2)
 
 /* Copies and zero fills of n bytes, at most the memory's minimum size. */
 #define WASM__COPY_N(n, name, T)                                                       \

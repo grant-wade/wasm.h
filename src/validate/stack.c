@@ -78,6 +78,39 @@ WASM_PRIVATE void wasm__validator_restore_entry_local_init(wasm__validator_t* v,
     wasm__validator_copy_local_init(frame->local_init, frame->local_init_entry, v->local_init_words);
 }
 
+WASM_PRIVATE int wasm__validator_reserve(const wasm_allocator_t* a, uint32_t** buf, uint32_t* capacity, uint32_t need) {
+    uint32_t cap = *capacity ? *capacity : 64u;
+    uint32_t* grown;
+
+    if (need <= *capacity) return 1;
+    while (cap < need) {
+        if (cap > UINT32_MAX / 2u) return 0;
+        cap *= 2u;
+    }
+    grown = (uint32_t*)wasm__realloc_array(a, *buf, cap, sizeof(uint32_t));
+    if (!grown) return 0;
+    *buf = grown;
+    *capacity = cap;
+    return 1;
+}
+
+/* Adds a stack map reference of kind in slot above below, the topmost one under it; returns its position + 1, or 0
+ * if out of memory. */
+static uint32_t wasm__validator_add_map_ref(wasm__validator_t* v, uint32_t below, uint32_t slot, uint32_t kind) {
+    wasm_runtime_t* rt = v->mod->rt;
+    uint32_t last = v->num_map_refs * 2u;
+    uint32_t entry = (slot << WASM__SLOT_KIND_BITS) | kind;
+
+    if (last > 0 && rt->validator_map_refs[last - 2u] == below && rt->validator_map_refs[last - 1u] == entry)
+        return v->num_map_refs;
+    if (slot > (UINT32_MAX >> WASM__SLOT_KIND_BITS) || v->num_map_refs > UINT32_MAX / 4u ||
+        !wasm__validator_reserve(&rt->allocator, &rt->validator_map_refs, &rt->validator_map_refs_capacity, last + 2u))
+        return 0;
+    rt->validator_map_refs[last] = below;
+    rt->validator_map_refs[last + 1u] = entry;
+    return ++v->num_map_refs;
+}
+
 /* Makes rt's validator stack arrays hold capacity entries; returns 0 if out of memory. */
 static int wasm__validator_grow_stack(wasm_runtime_t* rt, uint32_t capacity) {
     const wasm_allocator_t* a = &rt->allocator;
@@ -287,6 +320,9 @@ WASM_PRIVATE wasm_error_t wasm__validator_push_typed(wasm__validator_t* v,
                                                const uint8_t* at,
                                                wasm_valtype_t type,
                                                const wasm_reftype_t* ref_type) {
+    uint32_t kind = wasm__slot_kind(type);
+    uint32_t top;
+
     if (v->sp >= v->stack_capacity)
         return wasm__validator_error(v, at, "operand stack overflow");
     if (v->sp >= v->mod->rt->validator_stack_capacity) {
@@ -298,7 +334,12 @@ WASM_PRIVATE wasm_error_t wasm__validator_push_typed(wasm__validator_t* v,
         wasm__validator_use_stack(v, v->mod->rt);
     }
     v->stack_slots[v->sp + 1] = v->stack_slots[v->sp] + wasm__valtype_slots(type);
-    v->stack_refs[v->sp + 1] = v->stack_refs[v->sp] + (wasm__slot_kind(type) != WASM__SLOT_KIND_NONE);
+    top = v->stack_refs[v->sp];
+    if (kind != WASM__SLOT_KIND_NONE) {
+        top = wasm__validator_add_map_ref(v, top, v->stack_slots[v->sp], kind);
+        if (top == 0) return wasm__validator_error(v, at, "failed to allocate validator state");
+    }
+    v->stack_refs[v->sp + 1] = top;
     v->stack[v->sp++] = type;
     if (v->stack_slots[v->sp] > v->max_slots) v->max_slots = v->stack_slots[v->sp];
     if (ref_type && wasm__has_reftype_info(ref_type))

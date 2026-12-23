@@ -14,6 +14,20 @@ WASM__OP(movn) {
     sa = 0;
     WASM__NEXT(3);
 }
+/* Copies the v128 in slots src and src + 1 to dst and dst + 1, which may overlap them. */
+#define WASM__MOVE_V128(dst, src)                               \
+    do {                                                        \
+        const uint32_t dst_ = (dst), src_ = (src);              \
+        const uint64_t lo_ = WASM__U(src_), hi_ = WASM__U(src_ + 1u); \
+        WASM__U(dst_) = lo_;                                    \
+        WASM__U(dst_ + 1u) = hi_;                               \
+    } while (0)
+WASM__OP(mov_v) { const uint64_t w = pc[1]; WASM__MOVE_V128(WASM__W0, WASM__W1); WASM__NEXT(2); }
+WASM__OP(select_v) {
+    const uint64_t w = pc[1];
+    WASM__MOVE_V128(WASM__W0, (uint32_t)WASM__U(WASM__W3) ? WASM__W1 : WASM__W2);
+    WASM__NEXT(2);
+}
 WASM__OP(lda) { a = WASM__U(pc[1]); WASM__NEXT(2); }
 WASM__OP(get_wide) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = WASM__U(WASM__WU); WASM__NEXT(2); }
 WASM__OP(put_wide) { const uint64_t w = pc[1]; WASM__U(WASM__WU) = WASM__U(WASM__W0); WASM__NEXT(2); }
@@ -42,6 +56,16 @@ WASM__OP(gset32_s) { const uint64_t w = pc[1]; WASM__CELL32 = (uint32_t)WASM__U(
 WASM__OP(gset64_s) { const uint64_t w = pc[1]; WASM__CELL64 = WASM__U(WASM__W0); WASM__NEXT(3); }
 WASM__OP(gset32_a) { WASM__CELL32 = (uint32_t)a; WASM__NEXT(3); }
 WASM__OP(gset64_a) { WASM__CELL64 = a; WASM__NEXT(3); }
+WASM__OP(gget_v) {
+    const uint64_t w = pc[1];
+    wasm__slot_set_v128(&fp[WASM__W0], (const uint8_t*)(uintptr_t)pc[2]);
+    WASM__NEXT(3);
+}
+WASM__OP(gset_v) {
+    const uint64_t w = pc[1];
+    wasm__slot_v128(&fp[WASM__W0], (uint8_t*)(uintptr_t)pc[2]);
+    WASM__NEXT(3);
+}
 #undef WASM__CELL32
 #undef WASM__CELL64
 WASM__OP(gset_ref) {
@@ -51,15 +75,7 @@ WASM__OP(gset_ref) {
     sa = 0;
     WASM__NEXT(3);
 }
-WASM__OP(ref_func) {
-    const uint64_t w = pc[1];
-    wasm_error_t err = wasm__run_ref_func(cf->func->module, WASM__WU, &fp[WASM__W0]);
-    if (WASM__UNLIKELY(err != WASM_OK)) WASM__TRAP_OP(err);
-    a = WASM__U(WASM__W0);
-    fa = 0;
-    sa = 0;
-    WASM__NEXT(2);
-}
+WASM__C_OP(ref_func, wasm__run_ref_func, 2)
 
 /* Integer operations whose operands X and Y come from the places the op's suffix names. */
 #define WASM__INT_OP(name, T, S, X, Y, stmt) \

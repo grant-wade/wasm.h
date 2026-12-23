@@ -1650,7 +1650,7 @@ TEST(test_ref_func_returns_one_reference_per_function) {
     uint32_t func_idx = UINT32_MAX;
     uint32_t i;
 
-    wasm_init(&rt);
+    wasm_init_metered(&rt);
     WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "host", "twice", "i(i)", wasm_test_twice, NULL));
     m = wasm_test_load_sections(&rt, wasm_test_ref_func_sections, sizeof(wasm_test_ref_func_sections));
     CHECK_MSG(t, m != NULL, "%s", rt.error_msg);

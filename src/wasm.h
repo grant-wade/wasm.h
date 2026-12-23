@@ -568,6 +568,7 @@ typedef struct wasm_config_t {
     uint64_t max_gc_heap_bytes;   /* bytes the GC heap may grow to; caps initial_gc_heap_size */
     uint32_t max_cont_stacks;     /* continuation stacks alive at once */
     uint64_t features;            /* WASM_FEATURE_* bits enabled for loaded modules */
+    int meter_fuel;               /* nonzero to count the fuel calls use; see wasm_runtime_set_fuel */
     /* Sizes stacks start with before growing to the limits above; 0 starts at the limit. */
     uint32_t initial_stack_values;      /* operand slots of the main stack */
     uint32_t initial_call_depth;        /* call frames of the main stack */
@@ -792,9 +793,10 @@ uint32_t wasm_runtime_call_depth(const wasm_runtime_t* rt);
    the module stays valid only while it is not freed. */
 wasm_error_t wasm_runtime_call_frame(const wasm_runtime_t* rt, uint32_t depth, wasm_module_t** out_module,
                                       uint32_t* out_func_idx, uint32_t* out_offset);
-void wasm_runtime_set_fuel(wasm_runtime_t* rt, uint64_t fuel);
-/* Stops metering; calls run without a budget until wasm_runtime_set_fuel is called again. */
-void wasm_runtime_disable_fuel(wasm_runtime_t* rt);
+/* Sets the fuel rt's calls may use, UINT64_MAX at first; a call that needs more stops with
+   WASM_ERR_OUT_OF_FUEL. Fails with WASM_ERR_MALFORMED unless wasm_config_t.meter_fuel was set. */
+wasm_error_t wasm_runtime_set_fuel(wasm_runtime_t* rt, uint64_t fuel);
+/* Returns the fuel left, or 0 if rt does not meter fuel. */
 uint64_t wasm_runtime_fuel(const wasm_runtime_t* rt);
 wasm_runtime_t* wasm_module_runtime(const wasm_module_t* mod);
 void wasm_module_set_userdata(wasm_module_t* mod, void* userdata);

@@ -212,8 +212,8 @@ typedef struct wasm__body_info_t {
     uint32_t max_height;          /* greatest slot height the body reaches */
     const uint32_t* maps;         /* stack maps as in wasm_func_t */
     uint32_t num_maps;
-    const uint32_t* map_bits;
-    uint32_t num_map_bits;
+    const uint32_t* map_refs;
+    uint32_t num_map_refs;
     uint32_t max_blocks;          /* deepest nesting of blocks, counting the body */
 } wasm__body_info_t;
 
