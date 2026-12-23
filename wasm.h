@@ -19561,7 +19561,7 @@ static wasm_error_t wasm__cont_validate_bind(wasm__validator_t* v, const uint8_t
     if (type->num_params < bound_type->num_params)
         return wasm__validator_error(v, at, "type mismatch in continuation arguments");
     bound = type->num_params - bound_type->num_params;
-    if (!wasm__cont_signature_matches(v->mod, type->params + bound,
+    if (!wasm__cont_signature_matches(v->mod, type->params ? type->params + bound : NULL,
                                       type->param_reftypes ? type->param_reftypes + bound : NULL,
                                       bound_type->num_params, type->results, type->result_reftypes,
                                       type->num_results, bound_type))
