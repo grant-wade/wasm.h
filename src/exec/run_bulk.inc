@@ -20,7 +20,7 @@ WASM__OP(tset_slow) {
     const uint64_t w = pc[1];
     const wasm_table_t* table = WASM__TABLE;
     if (WASM__U(WASM__W0) >= table->size) WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);
-    table->elems[WASM__U(WASM__W0)] = wasm__value_from_slot(rt, table->reftype, &table->reftype_info, &fp[WASM__W1]);
+    wasm__run_set_elem(rt, table, WASM__U(WASM__W0), &fp[WASM__W1]);
     fa = 0;
     sa = 0;
     WASM__NEXT(3);

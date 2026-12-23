@@ -194,7 +194,8 @@
 #define WASM__R_CALLS(X)                                                                                  \
     X(call) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
     X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
-/* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
+/* Tail calls with WU slots of arguments from the slot in the lower half; the accumulator holds the operand of the last
+ * two. */
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 #define WASM__R_MISC(X)                                                                                   \
     WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \

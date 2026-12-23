@@ -384,6 +384,11 @@ static WASM__NOINLINE void wasm__run_set_global(wasm_runtime_t* rt, wasm_global_
     wasm__global_set_value(global, wasm__value_from_slot(rt, global->type, &global->ref_type, s));
 }
 
+static WASM__NOINLINE void wasm__run_set_elem(wasm_runtime_t* rt, const wasm_table_t* table, uint64_t index,
+                                              const wasm__slot_t* s) {
+    table->elems[index] = wasm__value_from_slot(rt, table->reftype, &table->reftype_info, s);
+}
+
 static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
     wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
     uint32_t func_idx = (uint32_t)(pc[1] >> 32);

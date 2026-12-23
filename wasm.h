@@ -25042,7 +25042,8 @@ enum { WASM__TEST_OBJ, WASM__TEST_ANY = 2, WASM__TEST_I31 = 4, WASM__TEST_OTHER 
 #define WASM__R_CALLS(X)                                                                                  \
     X(call) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
     X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
-/* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
+/* Tail calls with WU slots of arguments from the slot in the lower half; the accumulator holds the operand of the last
+ * two. */
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 #define WASM__R_MISC(X)                                                                                   \
     WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
@@ -27400,12 +27401,7 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     if (is_tail) {
         uint32_t slots = wasm__valtypes_slots(type->params, type->num_params);
 
-        if (is_wide && slots > 0) {
-            wasm__lower_op(t, WASM__R_movn, (uint64_t)base << 32);
-            wasm__lower_word(t, slots);
-            base = 0;
-        }
-        wasm__lower_trap_op(t, tail_ops[kind], wasm__lower_pack(base, 0, slots));
+        wasm__lower_trap_op(t, tail_ops[kind], (uint64_t)base | ((uint64_t)slots << 32));
     } else if (is_wide) {
         wasm__lower_trap_op(t, wide_ops[kind], (uint64_t)base | ((uint64_t)type_idx << 32));
     } else {
@@ -34562,6 +34558,11 @@ static WASM__NOINLINE void wasm__run_set_global(wasm_runtime_t* rt, wasm_global_
     wasm__global_set_value(global, wasm__value_from_slot(rt, global->type, &global->ref_type, s));
 }
 
+static WASM__NOINLINE void wasm__run_set_elem(wasm_runtime_t* rt, const wasm_table_t* table, uint64_t index,
+                                              const wasm__slot_t* s) {
+    table->elems[index] = wasm__value_from_slot(rt, table->reftype, &table->reftype_info, s);
+}
+
 static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
     wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
     uint32_t func_idx = (uint32_t)(pc[1] >> 32);
@@ -35361,10 +35362,10 @@ WASM__CALL_DYNAMIC(call_ref_a, WASM__REF_ID, a, 2, call_ref_out)
 #undef WASM__ENTER
 #undef WASM__CALL_OUT
 
-/* Tail calls take WU argument slots from W0 up. */
+/* Tail calls take WU argument slots from slot (uint32_t)w up. */
 #define WASM__TAIL_CALL_OUT(next)                                                       \
     do {                                                                                \
-        wasm_error_t err_ = wasm__run_tail_call(rt, cf, callee, WASM__W0, WASM__WU, (next)); \
+        wasm_error_t err_ = wasm__run_tail_call(rt, cf, callee, (uint32_t)w, WASM__WU, (next)); \
         if (err_ == WASM__ERR_RETURN_FRAME) WASM__LEAVE();                              \
         cf = WASM__TOP_FRAME();                                                         \
         if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();                          \
@@ -35384,7 +35385,7 @@ WASM__OP(tail_call) {
     uint32_t i;
     if (WASM__UNLIKELY(WASM__STACK_STRESS || (size_t)(rt->slots_end - fp) < callee->frame_slots))
         WASM__HAND_TO(tail_import);
-    for (i = 0; i < WASM__WU; i++) fp[i] = fp[WASM__W0 + i];
+    for (i = 0; i < WASM__WU; i++) fp[i] = fp[(size_t)(uint32_t)w + i];
     cf->func = callee;
     WASM__START();
 }
@@ -36091,7 +36092,7 @@ WASM__OP(tset_slow) {
     const uint64_t w = pc[1];
     const wasm_table_t* table = WASM__TABLE;
     if (WASM__U(WASM__W0) >= table->size) WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);
-    table->elems[WASM__U(WASM__W0)] = wasm__value_from_slot(rt, table->reftype, &table->reftype_info, &fp[WASM__W1]);
+    wasm__run_set_elem(rt, table, WASM__U(WASM__W0), &fp[WASM__W1]);
     fa = 0;
     sa = 0;
     WASM__NEXT(3);
