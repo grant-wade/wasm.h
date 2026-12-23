@@ -8,7 +8,6 @@
 #include "../types/canonical.h"
 #include <string.h>
 
-#if WASM_REGISTER_VM
 
 /* Values a branch moves with one op rather than one for each. */
 #define WASM__MOVE_BLOCK 8u
@@ -624,4 +623,3 @@ WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t) {
     }
 }
 #undef WASM__MOVE_BLOCK
-#endif /* WASM_REGISTER_VM */

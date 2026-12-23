@@ -6,21 +6,12 @@
 
 WASM_PRIVATE wasm_error_t wasm__report_uncaught_exception(wasm_runtime_t* rt);
 
-#if !WASM_REGISTER_VM
-/* Takes branch descriptor desc from cf, the top frame of its runtime's current stack; a branch that
- * returns leaves cf's pc NULL. */
-WASM_PRIVATE wasm_error_t wasm__branch_frame(wasm__call_frame_t* cf, const uint32_t* desc);
-
-/* Returns WASM_OK with cf at the handler, or clears its labels and returns WASM__ERR_EXCEPTION. */
-WASM_PRIVATE wasm_error_t wasm__handle_exception_in_frame(wasm__call_frame_t* cf);
-#endif
 
 /* Makes an exception of tag tag_index of mod, whose payload is the slots just below top, rt's pending exception.
  * Returns in *out_slots how many slots the payload spans. */
 WASM_PRIVATE wasm_error_t wasm__exn_throw_slots(wasm_runtime_t* rt, wasm_module_t* mod, uint32_t tag_index,
                                                 const wasm__slot_t* top, uint32_t* out_slots);
 
-#if WASM_REGISTER_VM
 /* Makes the frame that catches rt's pending exception the top one and returns WASM__ERR_RESUME_FRAME, or returns
  * WASM__ERR_EXCEPTION with every frame in place if none down to the frame floor of rt->loop_stack does.
  * WASM_ERR_INTERRUPTED means the exception is caught by a branch to a loop, where the call may go on. */
@@ -36,7 +27,6 @@ WASM_PRIVATE void wasm__exn_drop_frames(wasm_runtime_t* rt, wasm__exec_stack_t* 
 WASM_PRIVATE wasm_error_t wasm__exn_run_throw(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
 WASM_PRIVATE wasm_error_t wasm__exn_run_rethrow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
 WASM_PRIVATE wasm_error_t wasm__exn_run_throw_ref(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
-#endif
 
 /* Makes the exception ref names rt's pending exception; returns 0 if ref is null or names no exception of rt. */
 WASM_PRIVATE int wasm__exn_throw_ref(wasm_runtime_t* rt, uintptr_t ref);

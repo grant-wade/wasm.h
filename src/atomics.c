@@ -100,7 +100,7 @@ WASM_PRIVATE uint64_t wasm__atomic_load(const uint8_t* p, uint32_t size) {
 #endif
 }
 
-WASM_PRIVATE void wasm__atomic_store(uint8_t* p, uint32_t size, uint64_t value) {
+WASM_PRIVATE WASM__MAYBE_UNUSED void wasm__atomic_store(uint8_t* p, uint32_t size, uint64_t value) {
     uint64_t raw = wasm__atomic_swap_order(value & wasm__atomic_mask(size), size);
 #if defined(WASM__ATOMICS_GNU)
     switch (size) {

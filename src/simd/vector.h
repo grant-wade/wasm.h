@@ -38,7 +38,6 @@ WASM_PRIVATE wasm__v128_t wasm__simd_splat(uint32_t subop, uint64_t scalar);
 /* Runs a load, but no lane load, at p. */
 WASM_PRIVATE wasm__v128_t wasm__simd_load(uint32_t subop, const uint8_t* p);
 
-#if WASM_REGISTER_VM
 /* A v128 in a vector register, where the host has them. */
 #if defined(WASM__SIMD_USE_NEON)
 typedef uint8x16_t wasm__vec_t;
@@ -871,6 +870,5 @@ WASM_INLINE wasm__v128_t wasm__vec_blend_lane(wasm__v128_t x, wasm__v128_t y, ui
     return x;
 }
 #endif
-#endif /* WASM_REGISTER_VM */
 
 #endif /* WASM_SIMD_VECTOR_H */

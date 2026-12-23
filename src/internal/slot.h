@@ -83,10 +83,6 @@ WASM_INLINE float wasm__slot_f32(const wasm__slot_t* s) {
     return value;
 }
 
-WASM_INLINE double wasm__slot_f64(const wasm__slot_t* s) {
-    return s->f64;
-}
-
 WASM_INLINE uint32_t wasm__slot_f32_bits(const wasm__slot_t* s) {
     return (uint32_t)s->u64;
 }
@@ -135,10 +131,6 @@ WASM_INLINE void wasm__slot_set_f32(wasm__slot_t* s, float value) {
 
     memcpy(&bits, &value, sizeof(bits));
     s->u64 = bits;
-}
-
-WASM_INLINE void wasm__slot_set_f64(wasm__slot_t* s, double value) {
-    s->f64 = value;
 }
 
 WASM_INLINE void wasm__slot_set_f32_bits(wasm__slot_t* s, uint32_t bits) {

@@ -4,7 +4,6 @@
 #include "../module.h"
 #include "../types/canonical.h"
 
-#if WASM_REGISTER_VM
 
 static uint32_t wasm__lower_held_slot(const wasm__lower_t* t, uint32_t depth) {
     return wasm__lower_position(t, t->num_local_slots - t->info->num_held + depth);
@@ -276,4 +275,3 @@ WASM_PRIVATE void wasm__lower_exceptions(wasm__lower_t* t, uint8_t op) {
     wasm__lower_forget(t);
     t->is_dead = 1;
 }
-#endif /* WASM_REGISTER_VM */

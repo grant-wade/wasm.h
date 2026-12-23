@@ -1,9 +1,5 @@
 /* Handlers of branches, calls, and returns. */
 
-WASM__OP(unsupported) {
-    wasm__run_unsupported(rt, pc[1]);
-    WASM__TRAP_OP(WASM_ERR_TRAP);
-}
 WASM__OP(unreachable) { WASM__TRAP_OP(WASM_ERR_UNREACHABLE); }
 
 WASM__OP(br) { const uint64_t w = pc[1]; WASM__JUMP(0); }

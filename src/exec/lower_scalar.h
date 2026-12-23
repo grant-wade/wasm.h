@@ -3,7 +3,6 @@
 
 #include "lower.h"
 
-#if WASM_REGISTER_VM
 /* Translates op, which t's reader is past: a local, global, constant, drop, select, numeric, or reference
  * instruction. */
 WASM_PRIVATE void wasm__lower_scalar(wasm__lower_t* t, uint8_t op);
@@ -16,6 +15,5 @@ WASM_PRIVATE void wasm__lower_trunc_sat(wasm__lower_t* t, uint32_t subop);
 
 /* Translates an instruction of the wide arithmetic proposal, by its 0xFC subopcode. */
 WASM_PRIVATE void wasm__lower_wide_arithmetic(wasm__lower_t* t, uint32_t subop);
-#endif
 
 #endif /* WASM_SRC_EXEC_LOWER_SCALAR_H */

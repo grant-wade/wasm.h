@@ -3,7 +3,6 @@
 #include "../internal/slot.h"
 #include "../memory_internal.h"
 
-#if WASM_REGISTER_VM
 
 static int wasm__lower_is_func_table(const wasm_table_t* table) {
     return table->reftype == WASM_TYPE_FUNCREF || table->reftype == WASM_TYPE_NOFUNC;
@@ -108,4 +107,3 @@ WASM_PRIVATE void wasm__lower_bulk(wasm__lower_t* t, uint8_t op, uint32_t subop)
             break;
     }
 }
-#endif /* WASM_REGISTER_VM */

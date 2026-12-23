@@ -470,27 +470,26 @@ fn Signature(comptime Fn: type) type {
 
 /// Overrides for `wasm_config_default`; null keeps the default.
 pub const Config = struct {
+    /// 8-byte slots the locals and operands of nested calls may take; a v128 takes two.
     max_stack_values: ?u32 = null,
+    /// Call frames.
     max_call_depth: ?u32 = null,
-    /// Operand slots the main stack starts with; it grows to `max_stack_values`. 0 starts at the limit.
+    /// Slots the main stack starts with; it grows to `max_stack_values`. 0 starts at the limit.
     initial_stack_values: ?u32 = null,
     /// Call frames the main stack starts with; it grows to `max_call_depth`. 0 starts at the limit.
     initial_call_depth: ?u32 = null,
+    /// Blocks nested in a function, its body included.
     max_labels: ?u32 = null,
     initial_gc_heap_size: ?usize = null,
-    /// Largest block of call frame storage; blocks are added as calls nest.
-    frame_arena_size: ?usize = null,
-    /// Operand slots each continuation's stack may grow to.
+    /// Slots each continuation's stack may grow to.
     cont_stack_values: ?u32 = null,
     /// Call frames each continuation's stack may grow to.
     cont_call_depth: ?u32 = null,
-    /// Operand slots each continuation's stack starts with. 0 starts at `cont_stack_values`.
+    /// Slots each continuation's stack starts with. 0 starts at `cont_stack_values`.
     cont_initial_stack_values: ?u32 = null,
     /// Call frames each continuation's stack starts with. 0 starts at `cont_call_depth`.
     cont_initial_call_depth: ?u32 = null,
-    /// Largest block of a continuation's call frame storage.
-    cont_frame_arena_size: ?usize = null,
-    /// Defer validating each function body until its first call.
+    /// Defer validating and translating each function body until its first call.
     lazy_validation: ?bool = null,
     /// Locals per function, parameters included; 0 is unlimited.
     max_function_locals: ?u32 = null,
@@ -735,12 +734,10 @@ pub const Runtime = opaque {
         if (config.initial_call_depth) |v| cfg.initial_call_depth = v;
         if (config.max_labels) |v| cfg.max_labels = v;
         if (config.initial_gc_heap_size) |v| cfg.initial_gc_heap_size = v;
-        if (config.frame_arena_size) |v| cfg.frame_arena_size = v;
         if (config.cont_stack_values) |v| cfg.cont_stack_values = v;
         if (config.cont_call_depth) |v| cfg.cont_call_depth = v;
         if (config.cont_initial_stack_values) |v| cfg.cont_initial_stack_values = v;
         if (config.cont_initial_call_depth) |v| cfg.cont_initial_call_depth = v;
-        if (config.cont_frame_arena_size) |v| cfg.cont_frame_arena_size = v;
         if (config.lazy_validation) |v| cfg.lazy_validation = @intFromBool(v);
         if (config.max_function_locals) |v| cfg.max_function_locals = v;
         if (config.max_memory_bytes) |v| cfg.max_memory_bytes = v;

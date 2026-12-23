@@ -713,13 +713,13 @@ TEST(test_gc_accessors_handle_packed_fields_and_array_bounds) {
         return;
     }
 
-    CHECK_MSG(t, wasm__gc_struct_set_field(struct_obj, &types[0].of.struct_, 0, wasm_i32(0xFF)) == WASM_OK,
+    CHECK_MSG(t, wasm__gc_struct_store_field(struct_obj, &types[0].of.struct_, 0, wasm_i32(0xFF)) == WASM_OK,
               "%s",
               "expected packed i8 struct store to succeed");
-    CHECK_MSG(t, wasm__gc_struct_set_field(struct_obj, &types[0].of.struct_, 1, wasm_i32(0xFF80)) == WASM_OK,
+    CHECK_MSG(t, wasm__gc_struct_store_field(struct_obj, &types[0].of.struct_, 1, wasm_i32(0xFF80)) == WASM_OK,
               "%s",
               "expected packed i16 struct store to succeed");
-    CHECK_MSG(t, wasm__gc_struct_set_field(struct_obj, &types[0].of.struct_, 2, wasm_i32(77)) == WASM_OK,
+    CHECK_MSG(t, wasm__gc_struct_store_field(struct_obj, &types[0].of.struct_, 2, wasm_i32(77)) == WASM_OK,
               "%s",
               "expected unpacked struct store to succeed");
 
@@ -761,9 +761,9 @@ TEST(test_gc_accessors_handle_packed_fields_and_array_bounds) {
     CHECK_MSG(t, wasm__gc_array_store_element(array_obj, &types[1].of.array, 1, wasm_i32(0x80)) == WASM_OK,
               "%s",
               "expected second packed array store to succeed");
-    CHECK_MSG(t, wasm__gc_array_len(array_obj) == 2,
+    CHECK_MSG(t, array_obj->length == 2,
               "expected array accessor length 2, got %u",
-              (unsigned)wasm__gc_array_len(array_obj));
+              (unsigned)array_obj->length);
 
     CHECK_MSG(t, wasm__gc_array_get(array_obj, &types[1].of.array, 0, 1, &value) == WASM_OK,
               "%s",

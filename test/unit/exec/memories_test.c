@@ -665,9 +665,6 @@ TEST(test_memories_stops_change_nothing) {
                 used = step_used;
                 CHECK(t, fuel_stops == 0 && interrupts == 0);
             }
-#if !WASM_REGISTER_VM
-            step_used -= interrupts; /* the interpreter charges again for a wait it repeats */
-#endif
             CHECK_MSG(t, result == expected && step_used == used, "in steps of %u: %llx, %llu units, not %llx, %llu",
                       (unsigned)step, (unsigned long long)result, (unsigned long long)step_used,
                       (unsigned long long)expected, (unsigned long long)used);
@@ -775,9 +772,6 @@ TEST(test_memories_v128_values_pass_through_objects_exceptions_and_continuations
         CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
         if (m) {
             step_used = wasm_test_mix_run(t, m, steps[i / 2u], &fuel_stops, &interrupts, &result);
-#if !WASM_REGISTER_VM
-            step_used -= interrupts; /* the interpreter charges again for a wait it repeats */
-#endif
             if (i == 0) {
                 expected = result;
                 used = step_used;

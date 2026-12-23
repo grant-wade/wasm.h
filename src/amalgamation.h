@@ -10,13 +10,6 @@
 #pragma warning(push)
 #pragma warning(disable : 4702)
 #endif
-#if WASM_REGISTER_VM && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"
-#elif WASM_REGISTER_VM && defined(_MSC_VER)
-#pragma warning(push)
-#pragma warning(disable : 4505)
-#endif
 #include "support.c"
 #include "handles.c"
 #include "platform/host.c"
@@ -56,7 +49,6 @@
 #include "gc.c"
 #include "exec/calls.c"
 #include "exec/cont.c"
-#include "exec/translate.c"
 #include "exec/lower.c"
 #include "exec/lower_scalar.c"
 #include "exec/lower_control.c"
@@ -67,12 +59,11 @@
 #include "exec/lower_cont.c"
 #include "exec/lower_simd.c"
 #include "exec/lower_atomic.c"
+#include "exec/translate.c"
 #include "exec/exceptions.c"
 #include "exec/gc.c"
 #include "exec/bulk.c"
-#include "exec/simd.c"
 #include "exec/atomic.c"
-#include "exec/interpreter.c"
 #include "exec/run.c"
 #include "call.c"
 #include "link.c"
@@ -86,11 +77,6 @@
 #include "platform/disabled.c"
 #include "memory.c"
 #include "inspect.c"
-#if WASM_REGISTER_VM && (defined(__GNUC__) || defined(__clang__))
-#pragma GCC diagnostic pop
-#elif WASM_REGISTER_VM && defined(_MSC_VER)
-#pragma warning(pop)
-#endif
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif

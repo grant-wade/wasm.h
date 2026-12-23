@@ -25,14 +25,6 @@ WASM_PRIVATE uint32_t wasm__values_from_slots(const wasm_runtime_t* rt,
                                               const wasm__slot_t* src,
                                               wasm_value_t* out);
 
-/* Pops the value of static type type, refined by reftype if not NULL, off rt's operand stack. */
-WASM_PRIVATE wasm_value_t wasm__pop_value(wasm_runtime_t* rt, wasm_valtype_t type, const wasm_reftype_t* reftype);
-
-/* Pops a value of the storage type of field off rt's operand stack. */
-WASM_PRIVATE wasm_value_t wasm__pop_field_value(wasm_runtime_t* rt, const wasm_fieldtype_t* field);
-
-WASM_PRIVATE void wasm__push_value(wasm_runtime_t* rt, const wasm_value_t* value);
-
 WASM_PRIVATE wasm_valtype_t wasm__ref_top_type(wasm_valtype_t type);
 
 #endif /* WASM_SRC_EXEC_SLOTS_H */

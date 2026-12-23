@@ -4,7 +4,6 @@
 #include "../simd/v128.h"
 #include <string.h>
 
-#if WASM_REGISTER_VM
 
 #if WASM__VEC_ACC
 #define WASM__VEC_STORE_A (WASM__R_v128_store_a_m32_s - WASM__R_v128_store_m32_s)
@@ -539,7 +538,7 @@ static uint32_t wasm__lower_simd_alias(uint32_t subop, uint32_t* how) {
     }
 }
 
-WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op) {
+WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t) {
     uint32_t how;
     uint32_t subop = wasm__lower_simd_alias(wasm__read_leb128_u32(&t->r), &how);
 
@@ -600,9 +599,8 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op) {
         WASM__R_SIMD_TESTS(WASM__VEC_CASE)
 #undef WASM__VEC_CASE
         default:
-            wasm__lower_unsupported(t, op, subop);
+            t->r.malformed = 1;
             break;
     }
 }
 #undef WASM__VEC_STORE_A
-#endif /* WASM_REGISTER_VM */

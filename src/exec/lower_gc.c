@@ -11,7 +11,6 @@
 #include "../types/references.h"
 #include <string.h>
 
-#if WASM_REGISTER_VM
 
 /* Most slots of operands an allocation names one by one. */
 #define WASM__NEW_MAX_FIELDS 64u
@@ -623,7 +622,7 @@ static void wasm__lower_gc_prefixed(wasm__lower_t* t, uint32_t subop) {
             wasm__lower_br_on_cast(t, subop == 0x26, 1);
             break;
         default:
-            wasm__lower_unsupported(t, 0xFB, subop);
+            t->r.malformed = 1;
             break;
     }
 }
@@ -656,4 +655,3 @@ WASM_PRIVATE void wasm__lower_gc(wasm__lower_t* t, uint8_t op) {
     }
 }
 #undef WASM__NEW_MAX_FIELDS
-#endif /* WASM_REGISTER_VM */

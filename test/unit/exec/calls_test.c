@@ -329,43 +329,34 @@ static int32_t wasm_test_call_i32(test_ctx* t, wasm_module_t* m, const char* nam
 }
 
 TEST(test_calls_reach_the_depth_limit_with_fresh_locals_per_frame) {
-    static const size_t arena_sizes[] = { WASM_FRAME_ARENA_SIZE, 64 };
-    size_t k;
+    wasm_runtime_t rt;
+    wasm_config_t cfg;
+    wasm_module_t* m;
+    wasm_value_t arg;
+    wasm_value_t result = wasm_i32(0);
+    int round;
 
-    for (k = 0; k < sizeof(arena_sizes) / sizeof(arena_sizes[0]); k++) {
-        wasm_runtime_t rt;
-        wasm_config_t cfg;
-        wasm_module_t* m;
-        wasm_value_t arg;
-        wasm_value_t result = wasm_i32(0);
-        int round;
-
-        wasm_config_default(&cfg);
-        cfg.meter_fuel = 1;
-        cfg.max_call_depth = 300;
-        cfg.frame_arena_size = arena_sizes[k];
-        wasm_init_config(&rt, &cfg);
-        m = wasm_test_load_calls_module(t, &rt);
-        if (!m) {
-            wasm_destroy(&rt);
-            continue;
-        }
-        for (round = 0; round < 3; round++) {
-            WASM_CHECK_I32(t, wasm_test_call_i32(t, m, "deep", 299), 299 * 299 + 2 * 299);
-            arg = wasm_i32(300);
-            CHECK(t, wasm_call(m, "deep", &arg, 1, &result, 1) == WASM_ERR_CALL_STACK_EXHAUSTED);
-            WASM_CHECK_I32(t, (int32_t)wasm_runtime_call_depth(&rt), 300);
-            CHECK(t, rt.exec->call_frame_sp == 0 && rt.exec->sp == 0);
-#if !WASM_REGISTER_VM
-            CHECK(t, rt.exec->frame_arena != NULL && rt.exec->frame_arena->prev == NULL && rt.exec->frame_arena->used == 0u);
-#endif
-        }
-        arg = wasm_i32(40);
-        CHECK(t, wasm_test_run_in_fuel_steps(t, m, "deep", &arg, 1, 1, 0, &result) > 500u);
-        WASM_CHECK_I32(t, result.of.i32, 40 * 40 + 2 * 40);
-        wasm_module_free(m);
+    wasm_config_default(&cfg);
+    cfg.meter_fuel = 1;
+    cfg.max_call_depth = 300;
+    wasm_init_config(&rt, &cfg);
+    m = wasm_test_load_calls_module(t, &rt);
+    if (!m) {
         wasm_destroy(&rt);
+        return;
     }
+    for (round = 0; round < 3; round++) {
+        WASM_CHECK_I32(t, wasm_test_call_i32(t, m, "deep", 299), 299 * 299 + 2 * 299);
+        arg = wasm_i32(300);
+        CHECK(t, wasm_call(m, "deep", &arg, 1, &result, 1) == WASM_ERR_CALL_STACK_EXHAUSTED);
+        WASM_CHECK_I32(t, (int32_t)wasm_runtime_call_depth(&rt), 300);
+        CHECK(t, rt.exec->call_frame_sp == 0 && rt.exec->sp == 0);
+    }
+    arg = wasm_i32(40);
+    CHECK(t, wasm_test_run_in_fuel_steps(t, m, "deep", &arg, 1, 1, 0, &result) > 500u);
+    WASM_CHECK_I32(t, result.of.i32, 40 * 40 + 2 * 40);
+    wasm_module_free(m);
+    wasm_destroy(&rt);
 }
 
 TEST(test_call_indirect_traps_on_mismatched_null_and_out_of_range_entries) {
@@ -586,7 +577,6 @@ TEST(test_calls_keep_references_in_locals_through_collections_and_throws) {
     wasm_config_default(&cfg);
     cfg.meter_fuel = 1;
     cfg.initial_gc_heap_size = 4096;
-    cfg.frame_arena_size = 128;
     wasm_init_config(&rt, &cfg);
     m = wasm_test_load_calls_module(t, &rt);
     if (!m) {
@@ -603,9 +593,6 @@ TEST(test_calls_keep_references_in_locals_through_collections_and_throws) {
     CHECK(t, wasm_test_run_in_fuel_steps(t, m, "catcher", &arg, 1, 1, 0, &result) > 50u);
     WASM_CHECK_I32(t, result.of.i32, 1017);
     CHECK(t, rt.exec->call_frame_sp == 0);
-#if !WASM_REGISTER_VM
-    CHECK(t, rt.exec->frame_arena != NULL && rt.exec->frame_arena->prev == NULL && rt.exec->frame_arena->used == 0u);
-#endif
 
     wasm_module_free(m);
     wasm_destroy(&rt);

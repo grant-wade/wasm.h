@@ -21,8 +21,6 @@ extern const test_suite exec_cont_suite;
 extern const test_suite exec_exceptions_suite;
 extern const test_suite exec_frames_suite;
 extern const test_suite exec_gc_suite;
-extern const test_suite exec_interpreter_suite;
-extern const test_suite exec_lower_suite;
 extern const test_suite exec_memories_suite;
 extern const test_suite exec_run_suite;
 extern const test_suite exec_simd_suite;

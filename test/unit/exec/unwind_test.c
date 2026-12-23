@@ -1,7 +1,7 @@
 #include "../support.h"
 
 #ifdef WASM_TEST_MODULAR
-#include "../../../src/exec/interpreter.h"
+#include "../../../src/exec/run.h"
 #endif
 
 /* (module
@@ -742,7 +742,6 @@ TEST(test_unwind_works_in_wide_frames) {
                            COUNTOF(cases));
 }
 
-#if WASM_REGISTER_VM
 TEST(test_unwind_uncaught_exceptions_leave_a_backtrace) {
     static const wasm_test_unwind_case_t cases[] = { { "thrower", 1, 0 }, { "handles-outside-catch", 200, 0 } };
     wasm_test_unwind_host_t host = { 0, 0 };
@@ -767,7 +766,6 @@ TEST(test_unwind_uncaught_exceptions_leave_a_backtrace) {
     }
     wasm_test_unwind_free(m);
 }
-#endif
 
 static const test_case exec_unwind_cases[] = {
     { "unwinding: a handler sees the operands below its label and the locals of the throw", test_unwind_handlers_see_the_operands_and_locals_of_the_throw },
@@ -775,8 +773,6 @@ static const test_case exec_unwind_cases[] = {
     { "unwinding: clauses are searched from the inside out, past delegates", test_unwind_searches_clauses_from_the_inside_out },
     { "unwinding: suspended and resuming frames keep their operands", test_unwind_suspended_frames_keep_their_operands },
     { "unwinding: frames of more than 65536 slots throw, catch, suspend, and resume", test_unwind_works_in_wide_frames },
-#if WASM_REGISTER_VM
     { "unwinding: an uncaught exception leaves a backtrace from where it was thrown", test_unwind_uncaught_exceptions_leave_a_backtrace },
-#endif
 };
 const test_suite exec_unwind_suite = { "exec.unwind", exec_unwind_cases, COUNTOF(exec_unwind_cases) };

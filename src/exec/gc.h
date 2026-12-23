@@ -8,7 +8,26 @@
 #include "../reader.h"
 #include "../runtime.h"
 #include "run.h"
-#include "translate.h"
+
+/* What decides whether a reference that is not null matches a cast target: a word with its heap type in bits 0-7,
+ * one of these in bits 8-11, and WASM__CAST_* flags, then a type index, 0 for an abstract heap type. */
+enum {
+    WASM__CAST_SUBTYPE,     /* the display of its struct or array type holds the target type */
+    WASM__CAST_EXACT_TYPE,  /* its struct or array type is the target type */
+    WASM__CAST_STRUCT,      /* it is a struct */
+    WASM__CAST_ARRAY,       /* it is an array */
+    WASM__CAST_EQ,          /* it is an i31, a struct, or an array */
+    WASM__CAST_I31,         /* it is an i31 */
+    WASM__CAST_TOP,         /* every reference matches */
+    WASM__CAST_BOTTOM,      /* no reference matches */
+    WASM__CAST_GENERAL      /* wasm__exec_cast_matches decides */
+};
+#define WASM__CAST_KIND_SHIFT 8u
+#define WASM__CAST_HEAP(word) ((wasm_valtype_t)((word) & 0xFFu))
+#define WASM__CAST_KIND(word) (((word) >> WASM__CAST_KIND_SHIFT) & 0xFu)
+#define WASM__CAST_NULLABLE 0x1000u
+#define WASM__CAST_EXACT 0x2000u
+#define WASM__CAST_INDEXED 0x4000u
 
 /* Returns whether the reference in slot, which is not null, matches a cast target and type index as
  * wasm__cast_matches takes them. */
@@ -62,7 +81,6 @@ WASM_PRIVATE int wasm__read_cast_target(const wasm_module_t* mod, wasm__reader_t
 /* Returns the descriptor of the struct slot holds, or NULL if it holds no struct with one. */
 WASM_PRIVATE wasm_gc_header_t* wasm__gc_slot_descriptor(const wasm_runtime_t* rt, const wasm__slot_t* slot);
 
-#if WASM_REGISTER_VM
 /* The instructions run.c calls out for; ops_gc.h describes the words they read. */
 WASM_PRIVATE wasm_error_t wasm__run_struct_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
 WASM_PRIVATE wasm_error_t wasm__run_struct_new_desc(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
@@ -81,17 +99,5 @@ WASM_PRIVATE wasm_error_t wasm__run_extern_convert(wasm_runtime_t* rt, wasm__slo
 WASM_PRIVATE wasm_error_t wasm__run_new_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
 WASM_PRIVATE wasm_error_t wasm__run_array_new_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
 WASM_PRIVATE wasm_error_t wasm__run_array_new0_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
-#else
-WASM_PRIVATE wasm_error_t wasm__exec_gc(wasm_module_t* mod, wasm__call_frame_t* cf);
-
-/* Runs struct.new, struct.new_default, array.new, array.new_default, or array.new_fixed, by its 0xFB subop,
- * on the operand stack of mod's runtime; count is the element count of array.new_fixed. */
-WASM_PRIVATE wasm_error_t wasm__exec_gc_new(wasm_module_t* mod, uint32_t subop, uint32_t type_idx, uint32_t count);
-
-#ifndef NDEBUG
-/* Aborts unless slot holds null or a reference to an object of type type_idx of mod or a subtype. */
-WASM_PRIVATE void wasm__gc_check_operand(wasm_module_t* mod, uint32_t type_idx, const wasm__slot_t* slot);
-#endif
-#endif
 
 #endif /* WASM_SRC_EXEC_GC_H */

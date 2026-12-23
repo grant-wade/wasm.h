@@ -1,7 +1,7 @@
 #include "../support.h"
 
 #ifdef WASM_TEST_MODULAR
-#include "../../../src/exec/interpreter.h"
+#include "../../../src/exec/run.h"
 #endif
 
 TEST(test_exception_try_catch_payload) {

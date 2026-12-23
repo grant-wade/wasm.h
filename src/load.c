@@ -5,7 +5,7 @@
 #include "decode.h"
 #include "module.h"
 #include "exec/translate.h"
-#include "exec/interpreter.h"
+#include "exec/run.h"
 #include "runtime.h"
 #include "init_expr.h"
 #include "gc.h"

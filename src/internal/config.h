@@ -21,6 +21,13 @@
 #define WASM__ALIGNOF(type) offsetof(struct { char c; type value; }, value)
 #endif
 
+/* Marks a function some configurations do not call. */
+#if defined(__GNUC__) || defined(__clang__)
+#define WASM__MAYBE_UNUSED __attribute__((unused))
+#else
+#define WASM__MAYBE_UNUSED
+#endif
+
 #if defined(__GNUC__) || defined(__clang__)
 #define WASM__NOINLINE __attribute__((noinline))
 #define WASM__COLD __attribute__((noinline, cold))

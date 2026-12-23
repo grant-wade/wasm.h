@@ -3,7 +3,6 @@
 #include "../module.h"
 #include "../types/canonical.h"
 
-#if WASM_REGISTER_VM
 
 static const wasm_functype_t* wasm__lower_cont_type(const wasm__lower_t* t, uint32_t type_idx) {
     return wasm__module_functype(t->mod, t->mod->types[type_idx].of.cont.func_type);
@@ -102,4 +101,3 @@ WASM_PRIVATE void wasm__lower_cont(wasm__lower_t* t, uint8_t op) {
         }
     }
 }
-#endif /* WASM_REGISTER_VM */

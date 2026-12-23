@@ -14,7 +14,7 @@ TEST(test_runtime_operand_stack_overflow_traps_at_call) {
     wasm_value_t result = wasm_i32(0);
 
     wasm_config_default(&cfg);
-    cfg.max_stack_values = WASM_REGISTER_VM ? 32 : 16; /* the register VM keeps locals there too */
+    cfg.max_stack_values = 32;
     cfg.max_call_depth = 1000;
     wasm_init_config(&rt, &cfg);
     m = wasm_load(&rt, module_bytes, sizeof(module_bytes));
@@ -33,133 +33,6 @@ TEST(test_runtime_operand_stack_overflow_traps_at_call) {
     arg = wasm_i32(5);
     WASM_CHECK_OK(t, wasm_call(m, "rec", &arg, 1, &result, 1));
     CHECK(t, result.of.i32 == 6);
-
-    wasm_module_free(m);
-    wasm_destroy(&rt);
-}
-
-TEST(test_frame_arena_allocator) {
-    wasm_runtime_t rt;
-    wasm__exec_stack_t s;
-    wasm__arena_mark_t start;
-    wasm__arena_mark_t middle;
-    void* first;
-    void* second;
-    void* third;
-    void* big;
-
-    memset(&rt, 0, sizeof(rt));
-    memset(&s, 0, sizeof(s));
-    rt.allocator = wasm_test_allocator;
-
-    WASM_CHECK_OK(t, wasm__arena_init(&rt, &s, 64));
-    CHECK_MSG(t, s.frame_arena != NULL, "%s", "expected a first arena block");
-    CHECK_MSG(t, s.frame_arena_size == 64, "expected block size 64, got %zu", s.frame_arena_size);
-    start = wasm__arena_mark(&s);
-
-    first = wasm__arena_alloc(&rt, &s, 1);
-    second = wasm__arena_alloc(&rt, &s, 8);
-    CHECK_MSG(t, first != NULL && second != NULL, "%s", "expected small allocations to succeed");
-    CHECK_MSG(t, ((uintptr_t)second - (uintptr_t)first) % 16u == 0, "%s", "expected aligned allocations");
-    middle = wasm__arena_mark(&s);
-
-    big = wasm__arena_alloc(&rt, &s, 1000);
-    CHECK_MSG(t, big != NULL, "%s", "expected an oversized allocation to add a block");
-    CHECK(t, s.frame_arena != start.chunk && s.frame_arena->prev == start.chunk);
-    memset(big, 0xAB, 1000);
-
-    wasm__arena_reset(&rt, &s, middle);
-    CHECK(t, s.frame_arena == start.chunk && rt.frame_arena_spare != NULL);
-    third = wasm__arena_alloc(&rt, &s, 16);
-    CHECK_MSG(t, third != NULL && third != first && third != second, "%s",
-              "expected allocation after the middle mark");
-    CHECK(t, wasm__arena_alloc(&rt, &s, 1000) == big);
-
-    wasm__arena_reset(&rt, &s, start);
-    CHECK(t, wasm__arena_alloc(&rt, &s, 1) == first);
-
-    wasm__arena_destroy(&rt, &s);
-    wasm__arena_free_spare(&rt);
-    CHECK_MSG(t, s.frame_arena == NULL && rt.frame_arena_spare == NULL, "%s",
-              "expected arena destroy to free every block");
-}
-
-TEST(test_runtime_grows_frame_arena_for_execution) {
-    wasm_builder_t mod = { 0 };
-    wasm_runtime_t rt;
-    wasm_module_t* m;
-    wasm_value_t result;
-    wasm_error_t err;
-    wasm_config_t cfg;
-
-    emit_header(&mod);
-
-    {
-        wasm_builder_t sec = { 0 };
-        emit_leb128_u32(&sec, 1);
-        emit(&sec, 0x60);
-        emit_leb128_u32(&sec, 0);
-        emit_leb128_u32(&sec, 1);
-        emit(&sec, 0x7F);
-        emit_section(&mod, 1, sec.buf, sec.len);
-    }
-
-    {
-        wasm_builder_t sec = { 0 };
-        emit_leb128_u32(&sec, 1);
-        emit_leb128_u32(&sec, 0);
-        emit_section(&mod, 3, sec.buf, sec.len);
-    }
-
-    {
-        wasm_builder_t sec = { 0 };
-        emit_leb128_u32(&sec, 1);
-        emit_leb128_u32(&sec, 3);
-        emit(&sec, 'r');
-        emit(&sec, 'u');
-        emit(&sec, 'n');
-        emit(&sec, 0x00);
-        emit_leb128_u32(&sec, 0);
-        emit_section(&mod, 7, sec.buf, sec.len);
-    }
-
-    {
-        wasm_builder_t sec = { 0 };
-        wasm_builder_t body = { 0 };
-
-        emit_leb128_u32(&sec, 1);
-        emit_leb128_u32(&body, 1);
-        emit_leb128_u32(&body, 4);
-        emit(&body, 0x7E);
-        emit(&body, 0x41);
-        emit_leb128_i32(&body, 7);
-        emit(&body, 0x0B);
-
-        emit_leb128_u32(&sec, body.len);
-        emit_bytes(&sec, body.buf, body.len);
-        emit_section(&mod, 10, sec.buf, sec.len);
-    }
-
-    wasm_config_default(&cfg);
-    cfg.max_call_depth = 3;
-    cfg.frame_arena_size = 16;
-    wasm_init_config(&rt, &cfg);
-
-    m = wasm_load(&rt, mod.buf, mod.len);
-    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
-    if (m == NULL) {
-        wasm_destroy(&rt);
-        return;
-    }
-
-    /* The frame outgrows the 16-byte block, so the call adds a block and drops it on return. */
-    err = wasm_call(m, "run", NULL, 0, &result, 1);
-    WASM_CHECK_OK(t, err);
-    if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 7);
-#if !WASM_REGISTER_VM
-    CHECK(t, rt.exec->frame_arena != NULL && rt.exec->frame_arena->prev == NULL && rt.exec->frame_arena->used == 0u);
-    CHECK(t, rt.frame_arena_spare != NULL && rt.frame_arena_spare->size > 16u);
-#endif
 
     wasm_module_free(m);
     wasm_destroy(&rt);
@@ -688,7 +561,7 @@ TEST(test_exec_stack_grows_by_doubling_to_its_limits) {
 
     memset(&rt, 0, sizeof(rt));
     rt.allocator = wasm_test_allocator;
-    WASM_CHECK_OK(t, wasm__exec_stack_init(&rt, &s, 2, 10, 1, 3, 64));
+    WASM_CHECK_OK(t, wasm__exec_stack_init(&rt, &s, 2, 10, 1, 3));
 #ifndef WASM_STACK_STRESS
     CHECK(t, s.cap_stack == 2 && s.cap_call_frames == 1 && s.max_stack == 10 && s.max_call_frames == 3);
 #endif
@@ -718,16 +591,14 @@ TEST(test_exec_stack_grows_by_doubling_to_its_limits) {
     wasm__exec_stack_trim(&rt, &s, 2, 1);
     CHECK(t, s.cap_stack == 2 && s.cap_call_frames == 1);
     wasm__exec_stack_destroy(&rt, &s);
-    wasm__arena_free_spare(&rt);
 
-    WASM_CHECK_OK(t, wasm__exec_stack_init(&rt, &s, 0, 10, 20, 3, 64));
+    WASM_CHECK_OK(t, wasm__exec_stack_init(&rt, &s, 0, 10, 20, 3));
     CHECK(t, wasm_test_alloc_snapshot().mismatches == 0);
 #ifndef WASM_STACK_STRESS
     CHECK(t, s.cap_stack == 10 && s.cap_call_frames == 3);
 #endif
     wasm__exec_stack_destroy(&rt, &s);
-    wasm__arena_free_spare(&rt);
-    CHECK(t, wasm__exec_stack_init(&rt, &s, 1, 0, 1, 1, 64) == WASM_ERR_MALFORMED);
+    CHECK(t, wasm__exec_stack_init(&rt, &s, 1, 0, 1, 1) == WASM_ERR_MALFORMED);
 }
 
 TEST(test_stack_growth_during_calls) {
@@ -901,9 +772,9 @@ TEST(test_stack_growth_stops_at_limits) {
     m = wasm_test_grow_load(t, &rt, &cfg);
     if (m) {
         wasm_test_grow_expect_trap(t, m, "cont-rec", 100, WASM_ERR_STACK_OVERFLOW, "operand stack limit 40 exceeded",
-                                   WASM_REGISTER_VM ? 20 : 39, WASM_TEST_GROW_REC, WASM_TEST_GROW_CONT_REC);
+                                   20, WASM_TEST_GROW_REC, WASM_TEST_GROW_CONT_REC);
         wasm_test_grow_expect_trap(t, m, "rec", 100, WASM_ERR_STACK_OVERFLOW, "operand stack limit 30 exceeded",
-                                   WASM_REGISTER_VM ? 14 : 28, WASM_TEST_GROW_REC, WASM_TEST_GROW_REC);
+                                   14, WASM_TEST_GROW_REC, WASM_TEST_GROW_REC);
         wasm_module_free(m);
     }
     wasm_destroy(&rt);
@@ -1055,8 +926,6 @@ TEST(test_stack_growth_keeps_suspended_fibers_small) {
 
 static const test_case exec_stack_cases[] = {
     { "runtime: operand stack overflow traps at the call that needs the space", test_runtime_operand_stack_overflow_traps_at_call },
-    { "runtime: frame arena alloc/reset/destroy are well-formed", test_frame_arena_allocator },
-    { "runtime: top-level execution grows the frame arena for validated modules", test_runtime_grows_frame_arena_for_execution },
     { "runtime: a new stack writes each call frame it pushes before reading it", test_new_stacks_write_each_call_frame_they_push },
     { "stacks: operand slots and call frames double up to their limits", test_exec_stack_grows_by_doubling_to_its_limits },
     { "stacks: calls, call_indirect, and call_ref grow main and continuation stacks", test_stack_growth_during_calls },

@@ -6,7 +6,7 @@
 /* Alignment of blocks from wasm__malloc, wasm__calloc, wasm__realloc, and the array helpers. */
 #define WASM__ALLOC_ALIGN ((size_t)8u)
 
-/* Alignment of linear memory data, the GC heap, and frame arena blocks. */
+/* Alignment of linear memory data and the GC heap. */
 #define WASM__BLOCK_ALIGN ((size_t)16u)
 
 /* Blocks that record their size before the returned pointer; free them with wasm__free. These

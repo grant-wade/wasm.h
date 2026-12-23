@@ -130,24 +130,6 @@ WASM_PRIVATE uint32_t wasm__values_from_slots(const wasm_runtime_t* rt,
     return slots;
 }
 
-WASM_PRIVATE wasm_value_t wasm__pop_value(wasm_runtime_t* rt, wasm_valtype_t type, const wasm_reftype_t* reftype) {
-    wasm__exec_stack_t* exec = rt->exec;
-
-    exec->sp -= wasm__valtype_slots(type);
-    return wasm__value_from_slot(rt, type, reftype, &exec->stack[exec->sp]);
-}
-
-WASM_PRIVATE wasm_value_t wasm__pop_field_value(wasm_runtime_t* rt, const wasm_fieldtype_t* field) {
-    if (field->storage.kind == WASM_STORAGE_PACKED) return wasm__pop_value(rt, WASM_TYPE_I32, NULL);
-    return wasm__pop_value(rt, field->storage.of.valtype, &field->storage.ref_type);
-}
-
-WASM_PRIVATE void wasm__push_value(wasm_runtime_t* rt, const wasm_value_t* value) {
-    wasm__exec_stack_t* exec = rt->exec;
-
-    exec->sp += wasm__slot_from_value(&exec->stack[exec->sp], value);
-}
-
 WASM_PRIVATE wasm_valtype_t wasm__ref_top_type(wasm_valtype_t type) {
     if (wasm__uses_funcref_storage(type)) return WASM_TYPE_FUNCREF;
     if (wasm__uses_externref_storage(type)) return WASM_TYPE_EXTERNREF;

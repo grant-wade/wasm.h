@@ -2,7 +2,6 @@
 #include "state.h"
 #include "../internal/slot.h"
 
-#if WASM_REGISTER_VM
 
 WASM_PRIVATE uint32_t wasm__lower_address(wasm__lower_t* t, wasm__operand_t* e, uint64_t offset, uint32_t width,
                                           uint32_t* slot, uint32_t* upper) {
@@ -235,4 +234,3 @@ WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     if ((memory | from) != 0 && !is_fill) wasm__lower_reloc(t, WASM__RELOC_MEMORY, from);
     wasm__lower_forget(t);
 }
-#endif /* WASM_REGISTER_VM */

@@ -132,8 +132,8 @@ WASM__R_STORES(WASM__STORE)
     WASM__STOREF_OP(name##_m64c_a, a, m64c, 2, n, T, acc, put)                    \
     WASM__STOREF_OP(name##_m64g_s, WASM__U(WASM__W0), m64g, 3, n, T, acc, put)    \
     WASM__STOREF_OP(name##_k, 0, k, 2, n, T, acc, put)
-WASM__STOREF(st_f32, 4u, uint32_t, sa, wasm__op_put32)
-WASM__STOREF(st_f64, 8u, uint64_t, fa, wasm__op_put64)
+WASM__STOREF(st_f32, 4u, uint32_t, sa, wasm__store_le32)
+WASM__STOREF(st_f64, 8u, uint64_t, fa, wasm__store_le64)
 #undef WASM__STOREF
 #undef WASM__STOREF_OP
 

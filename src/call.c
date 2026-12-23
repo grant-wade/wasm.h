@@ -3,7 +3,7 @@
 #include "types/canonical.h"
 #include "exec/frames.h"
 #include "exec/exceptions.h"
-#include "exec/interpreter.h"
+#include "exec/run.h"
 #include "types/references.h"
 #include "module.h"
 #include "support.h"

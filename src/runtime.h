@@ -80,7 +80,6 @@ struct wasm_runtime_t {
     uint64_t next_tag_identity;
     wasm__exec_stack_t* exec; /* the stack execution is running on */
     wasm__exec_stack_t* loop_stack; /* the stack the innermost interpreter loop started on */
-#if WASM_REGISTER_VM
     /* What the running handlers read of exec and of the module running on it; wasm__run_sync sets them. */
     wasm__slot_t* slots_end;
     wasm__call_frame_t* last_frame;
@@ -92,7 +91,6 @@ struct wasm_runtime_t {
     uint64_t ret_cont[1];     /* code the first frame of a continuation returns to */
     uint64_t ret_yielded[1];  /* code that returns the results a resumed host tail call left in its caller's frame */
     const uint64_t* resume_pc; /* where the call would continue if the last run was stopped, else NULL */
-#endif
     uint64_t fuel;
     uint64_t fuel_debt; /* units a suspended call was charged beyond the fuel it had */
     int fuel_prepaid;   /* the instruction a suspended call repeats has charged for its size */
@@ -122,7 +120,6 @@ struct wasm_runtime_t {
     uint32_t cont_stack_values;
     uint32_t cont_initial_call_depth;
     uint32_t cont_call_depth;
-    size_t cont_frame_arena_size;
     wasm_module_t* type_owners; /* types of freed modules that GC objects or continuations have, linked by gc_next */
     wasm__type_group_t** type_groups; /* hash buckets of interned rec groups */
     uint32_t type_group_buckets;
@@ -142,7 +139,6 @@ struct wasm_runtime_t {
     wasm__linked_func_t* linked_funcs;
     uint32_t handle_gc_threshold; /* boxes and continuations in use that trigger a collection */
     wasm__exec_stack_t main_stack;
-    wasm__arena_chunk_t* frame_arena_spare; /* last dropped block, kept for reuse */
     wasm_error_t suspended;               /* the code a suspended call stopped with, or WASM_OK */
     wasm_module_t* yield_module;          /* owner of yield_type's type indices */
     const wasm_functype_t* yield_type;    /* type of the host import a suspended call yielded in */

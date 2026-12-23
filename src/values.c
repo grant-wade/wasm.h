@@ -31,17 +31,6 @@ WASM_PRIVATE uintptr_t wasm__gc_i31_encode(int32_t value) {
     return ((((uintptr_t)((uint32_t)value & 0x7FFFFFFFu))) << 1) | WASM__GC_I31_TAG;
 }
 
-WASM_PRIVATE int32_t wasm__gc_i31_get_s(uintptr_t bits) {
-    uint32_t raw = (uint32_t)(bits >> 1) & 0x7FFFFFFFu;
-
-    if ((raw & 0x40000000u) != 0) raw |= 0x80000000u;
-    return (int32_t)raw;
-}
-
-WASM_PRIVATE uint32_t wasm__gc_i31_get_u(uintptr_t bits) {
-    return (uint32_t)(bits >> 1) & 0x7FFFFFFFu;
-}
-
 WASM_PRIVATE size_t wasm__align_up_size(size_t value, size_t alignment) {
     size_t remainder;
 
@@ -214,16 +203,6 @@ WASM_PRIVATE_INLINE wasm_error_t wasm__gc_struct_get_field(const wasm_gc_struct_
                                      out_value);
 }
 
-WASM_PRIVATE wasm_error_t wasm__gc_struct_set_field(wasm_gc_struct_t* object,
-                                              const wasm_structtype_t* type,
-                                              uint32_t field_index,
-                                              wasm_value_t value) {
-    if (!object) return WASM_ERR_TRAP;
-    if (!type || field_index >= type->num_fields) return WASM_ERR_MALFORMED;
-    wasm__gc_write_field_bytes(&type->fields[field_index], (uint8_t*)object + type->field_offsets[field_index], value);
-    return WASM_OK;
-}
-
 WASM_PRIVATE wasm_error_t wasm__gc_struct_store_field(wasm_gc_struct_t* object,
                                                 const wasm_structtype_t* type,
                                                 uint32_t field_index,
@@ -252,10 +231,6 @@ WASM_PRIVATE_INLINE wasm_error_t wasm__gc_array_get(const wasm_gc_array_t* objec
                                      (const uint8_t*)object + wasm__gc_array_element_offset(type, index),
                                      sign_extend,
                                      out_value);
-}
-
-WASM_PRIVATE_INLINE uint32_t wasm__gc_array_len(const wasm_gc_array_t* object) {
-    return object ? object->length : 0u;
 }
 
 WASM_PRIVATE wasm_error_t wasm__gc_array_store_element(wasm_gc_array_t* object,
@@ -403,10 +378,6 @@ WASM_PRIVATE wasm_value_t wasm__retag_value_for_declared_type(wasm_valtype_t dec
 
     value.type = result_type;
     return value;
-}
-
-WASM_PRIVATE_INLINE int wasm__is_numeric_valtype(wasm_valtype_t type) {
-    return type >= WASM_TYPE_V128 && type <= WASM_TYPE_I32;
 }
 
 WASM_PRIVATE wasm_value_t wasm__default_value(wasm_valtype_t type) {

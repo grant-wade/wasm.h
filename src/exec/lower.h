@@ -3,7 +3,6 @@
 
 #include "../internal/config.h"
 
-#if WASM_REGISTER_VM
 #include "ops.h"
 #include "translate.h"
 #include "../instructions.h"
@@ -168,13 +167,12 @@ typedef struct wasm__lower_t {
     uint64_t mem_bytes; /* its declared minimum size */
     int is_dead;        /* the code up to the next else or end of the innermost block cannot run */
     int is_done;
-    int is_unsupported;
-    uint64_t unsupported; /* operand word of the unsupported op */
     int failed;           /* out of memory */
 } wasm__lower_t;
 
-/* Gives up on the function: it traps when called, naming op and its subopcode. */
-WASM_PRIVATE void wasm__lower_unsupported(wasm__lower_t* t, uint32_t op, uint32_t subop);
+/* Translates the body of t->func, of type type; the caller sets t's allocator, mod, func, info, is_metered, mem_64, and
+ * mem_bytes, and the rest is zero. */
+WASM_PRIVATE wasm_error_t wasm__lower_body(wasm__lower_t* t, const wasm_functype_t* type);
 
 /* Grows *buf to hold need elements of size bytes; returns 0, with t failed, if out of memory. */
 WASM_PRIVATE int wasm__lower_reserve(wasm__lower_t* t, void** buf, uint32_t* cap, uint32_t need, size_t size);
@@ -294,9 +292,5 @@ WASM_PRIVATE int wasm__lower_fits32(uint64_t v);
 
 WASM_PRIVATE int wasm__lower_fits16(int64_t v);
 
-/* Returns the position of the first of func's catches from position from on that covers pc, where a frame of func is,
- * following delegates, or func->num_catches if none does. */
-WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const wasm__code_t* pc, uint32_t from);
 
-#endif /* WASM_REGISTER_VM */
 #endif /* WASM_SRC_EXEC_LOWER_H */

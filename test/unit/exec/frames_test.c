@@ -53,7 +53,6 @@ TEST(test_runtime_config_limits_call_depth_and_backtrace) {
 
     wasm_config_default(&cfg);
     cfg.max_call_depth = 4;
-    cfg.frame_arena_size = 128;
     wasm_init_config(&rt, &cfg);
 
     m = wasm_load(&rt, mod.buf, mod.len);

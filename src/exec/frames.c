@@ -20,11 +20,7 @@ WASM_PRIVATE void wasm__clear_backtrace(wasm_runtime_t* rt) {
 
 static uint32_t wasm__call_frame_offset(const wasm__call_frame_t* cf) {
     if (!cf || !cf->func) return 0;
-#if WASM_REGISTER_VM
     return wasm__translated_offset(cf->func, cf->pc);
-#else
-    return wasm__translated_offset(cf->func, cf->op_at);
-#endif
 }
 
 WASM_PRIVATE void wasm__capture_backtrace(wasm_runtime_t* rt, const wasm__exec_stack_t* base_stack,
@@ -56,7 +52,6 @@ WASM_PRIVATE uint32_t wasm__frame_stack_map(const wasm__exec_stack_t* s, uint32_
     uint32_t hi;
 
     if (!func || !func->ops || func->num_stack_maps == 0) return 0;
-#if WASM_REGISTER_VM
     offset = wasm__call_frame_offset(cf);
     if (s->parked && frame_index + 1u == s->call_frame_sp) {
         wasm__reader_t r;
@@ -67,9 +62,6 @@ WASM_PRIVATE uint32_t wasm__frame_stack_map(const wasm__exec_stack_t* s, uint32_
         wasm__skip_immediates(wasm__read_u8(&r), &r);
         offset = (uint32_t)(r.ptr - func->code);
     }
-#else
-    offset = wasm__translated_offset(func, s->parked && frame_index + 1u == s->call_frame_sp && cf->pc ? cf->pc : cf->op_at);
-#endif
     hi = func->num_stack_maps;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;

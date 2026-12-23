@@ -3,7 +3,6 @@
 
 #include "lower.h"
 
-#if WASM_REGISTER_VM
 /* Translates op, which t's reader is past: a scalar load or store, memory.size, or memory.grow. */
 WASM_PRIVATE void wasm__lower_memory(wasm__lower_t* t, uint8_t op);
 
@@ -29,6 +28,5 @@ WASM_PRIVATE int wasm__lower_is_plain(const wasm__lower_t* t, uint32_t memory, u
  * accumulator. The op that uses it must follow at once, its fields already taken. */
 WASM_PRIVATE void wasm__lower_address_op(wasm__lower_t* t, uint32_t memory, uint32_t field, uint64_t offset,
                                          uint32_t width, int is_atomic);
-#endif
 
 #endif /* WASM_SRC_EXEC_LOWER_MEMORY_H */

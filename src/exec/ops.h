@@ -103,14 +103,14 @@
 
 /* Unary operations: name, operand class, result class, statement. b32 and b64 are the bits of a float. */
 #define WASM__R_UNS(X)                                                                          \
-    X(i32_clz, i32, i, r = wasm__op_clz32(x))                                                   \
-    X(i32_ctz, i32, i, r = wasm__op_ctz32(x))                                                   \
-    X(i32_popcnt, i32, i, r = wasm__op_popcnt32(x))                                             \
+    X(i32_clz, i32, i, r = wasm__clz32(x))                                                   \
+    X(i32_ctz, i32, i, r = wasm__ctz32(x))                                                   \
+    X(i32_popcnt, i32, i, r = wasm__popcnt32(x))                                             \
     X(i32_ext8, i32, i, r = (uint32_t)(int32_t)(int8_t)x)                                       \
     X(i32_ext16, i32, i, r = (uint32_t)(int32_t)(int16_t)x)                                     \
-    X(i64_clz, i64, i, r = wasm__op_clz64(x))                                                   \
-    X(i64_ctz, i64, i, r = wasm__op_ctz64(x))                                                   \
-    X(i64_popcnt, i64, i, r = wasm__op_popcnt64(x))                                             \
+    X(i64_clz, i64, i, r = wasm__clz64(x))                                                   \
+    X(i64_ctz, i64, i, r = wasm__ctz64(x))                                                   \
+    X(i64_popcnt, i64, i, r = wasm__popcnt64(x))                                             \
     X(i64_ext8, i64, i, r = (uint64_t)(int64_t)(int8_t)x)                                       \
     X(i64_ext16, i64, i, r = (uint64_t)(int64_t)(int16_t)x)                                     \
     X(i64_ext32, i64, i, r = (uint64_t)(int64_t)(int32_t)x)                                     \
@@ -158,30 +158,27 @@
 
 /* Loads: name, bytes, result class, value at p. */
 #define WASM__R_LOADS(X)                                                         \
-    X(ld_u32, 4u, i, wasm__op_get32(p))                                          \
-    X(ld_u64, 8u, i, wasm__op_get64(p))                                          \
-    X(ld_f32, 4u, b32, wasm__op_get32(p))                                        \
-    X(ld_f64, 8u, b64, wasm__op_get64(p))                                        \
+    X(ld_u32, 4u, i, wasm__load_le32(p))                                          \
+    X(ld_u64, 8u, i, wasm__load_le64(p))                                          \
+    X(ld_f32, 4u, b32, wasm__load_le32(p))                                        \
+    X(ld_f64, 8u, b64, wasm__load_le64(p))                                        \
     X(ld_i32_8s, 1u, i, (uint32_t)(int32_t)(int8_t)*p)                           \
     X(ld_u8, 1u, i, *p)                                                          \
-    X(ld_i32_16s, 2u, i, (uint32_t)(int32_t)(int16_t)wasm__op_get16(p))          \
-    X(ld_u16, 2u, i, wasm__op_get16(p))                                          \
+    X(ld_i32_16s, 2u, i, (uint32_t)(int32_t)(int16_t)wasm__load_le16(p))          \
+    X(ld_u16, 2u, i, wasm__load_le16(p))                                          \
     X(ld_i64_8s, 1u, i, (uint64_t)(int64_t)(int8_t)*p)                           \
-    X(ld_i64_16s, 2u, i, (uint64_t)(int64_t)(int16_t)wasm__op_get16(p))          \
-    X(ld_i64_32s, 4u, i, (uint64_t)(int64_t)(int32_t)wasm__op_get32(p))
+    X(ld_i64_16s, 2u, i, (uint64_t)(int64_t)(int16_t)wasm__load_le16(p))          \
+    X(ld_i64_32s, 4u, i, (uint64_t)(int64_t)(int32_t)wasm__load_le32(p))
 /* Stores of the integer v at p: name, bytes, statement. */
 #define WASM__R_STORES(X)                       \
     X(st_8, 1u, *p = (uint8_t)v)                \
-    X(st_16, 2u, wasm__op_put16(p, (uint16_t)v)) \
-    X(st_32, 4u, wasm__op_put32(p, (uint32_t)v)) \
-    X(st_64, 8u, wasm__op_put64(p, v))
+    X(st_16, 2u, wasm__store_le16(p, (uint16_t)v)) \
+    X(st_32, 4u, wasm__store_le32(p, (uint32_t)v)) \
+    X(st_64, 8u, wasm__store_le64(p, v))
 /* Byte counts of memory.copy and memory.fill that have ops of their own. */
 #define WASM__R_COPY_SIZES(X, p, T) \
     X(8, p, T) X(16, p, T) X(24, p, T) X(32, p, T) X(40, p, T) X(48, p, T) X(64, p, T)
 
-/* The body of a function that uses an instruction the VM lacks: its opcode is the lower half of the operand word,
- * its subopcode the upper. */
-#define WASM__R_STUBS(X) X(unsupported)
 /* Where calls from the host and from other modules return to, and where a frame resumes whose host tail call yielded. */
 #define WASM__R_RETURN_STUBS(X) X(exit) X(reload) X(yielded)
 /* Starts a basic block of metered code; its operand word is the fuel the block's instructions cost. */
@@ -203,7 +200,7 @@
  * the accumulator for the next op, an atomic one or one with suffix _p. */
 #define WASM__R_MEMORIES(X) X(mem_at32) X(mem_at64) X(mem_size_n) X(mem_grow_n) X(copy_n) X(fill_n)
 #define WASM__R_MISC(X)                                                                                   \
-    WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
+    WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
     WASM__R_WIDE_MOVES(X) WASM__R_CALLS(X) WASM__R_TAIL_CALLS(X)                                          \
     X(unreachable) X(mov) X(mov2) X(movn) X(const32) X(const64) X(br) X(brl) X(br_nz_s) X(br_nz_a)        \
     X(br_nz_sl) X(br_nz_al) X(br_z_s) X(br_z_a) X(br_z_sl) X(br_z_al) X(br_table_s) X(br_table_a) X(ret0) \

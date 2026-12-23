@@ -7,11 +7,8 @@
 #include "exceptions.h"
 #include "frames.h"
 #include "gc.h"
-#include "interpreter.h"
 #include "lower.h"
-#include "numeric.h"
 #include "ops.h"
-#include "simd.h"
 #include "slots.h"
 #include "stack.h"
 #include "state.h"
@@ -35,7 +32,6 @@
 #include <intrin.h>
 #endif
 
-#if WASM_REGISTER_VM
 
 #if defined(__GNUC__) || defined(__clang__)
 #define WASM__UNLIKELY(x) __builtin_expect(!!(x), 0)
@@ -51,127 +47,39 @@
 #endif
 #endif
 
-WASM_INLINE uint32_t wasm__op_clz32(uint32_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    return v ? (uint32_t)__builtin_clz(v) : 32u;
-#else
-    return wasm__clz32(v);
-#endif
+/* Return x if it is a NaN, else y if it is one, made quiet, else the positive canonical NaN: the NaN an operation on x
+ * and y gives. */
+static WASM__COLD float wasm__f32_nan(float x, float y) {
+    float n = x != x ? x : y;
+    uint32_t bits = 0x7FC00000u;
+
+    if (n != n) {
+        memcpy(&bits, &n, sizeof(bits));
+        bits |= 0x00400000u;
+    }
+    memcpy(&n, &bits, sizeof(n));
+    return n;
 }
 
-WASM_INLINE uint32_t wasm__op_ctz32(uint32_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    return v ? (uint32_t)__builtin_ctz(v) : 32u;
-#else
-    return wasm__ctz32(v);
-#endif
+static WASM__COLD double wasm__f64_nan(double x, double y) {
+    double n = x != x ? x : y;
+    uint64_t bits = UINT64_C(0x7FF8000000000000);
+
+    if (n != n) {
+        memcpy(&bits, &n, sizeof(bits));
+        bits |= UINT64_C(0x0008000000000000);
+    }
+    memcpy(&n, &bits, sizeof(n));
+    return n;
 }
 
-WASM_INLINE uint32_t wasm__op_popcnt32(uint32_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    return (uint32_t)__builtin_popcount(v);
-#else
-    return wasm__popcnt32(v);
-#endif
-}
-
-WASM_INLINE uint32_t wasm__op_clz64(uint64_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    return v ? (uint32_t)__builtin_clzll(v) : 64u;
-#else
-    return wasm__clz64(v);
-#endif
-}
-
-WASM_INLINE uint32_t wasm__op_ctz64(uint64_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    return v ? (uint32_t)__builtin_ctzll(v) : 64u;
-#else
-    return wasm__ctz64(v);
-#endif
-}
-
-WASM_INLINE uint32_t wasm__op_popcnt64(uint64_t v) {
-#if defined(__GNUC__) || defined(__clang__)
-    return (uint32_t)__builtin_popcountll(v);
-#else
-    return wasm__popcnt64(v);
-#endif
-}
-
-#if WASM__BIG_ENDIAN
-#define wasm__op_get16 wasm__load_le16
-#define wasm__op_get32 wasm__load_le32
-#define wasm__op_get64 wasm__load_le64
-#define wasm__op_put16 wasm__store_le16
-#define wasm__op_put32 wasm__store_le32
-#define wasm__op_put64 wasm__store_le64
-#else
-WASM_INLINE uint16_t wasm__op_get16(const uint8_t* p) {
-    uint16_t v;
-
-    memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-WASM_INLINE uint32_t wasm__op_get32(const uint8_t* p) {
-    uint32_t v;
-
-    memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-WASM_INLINE uint64_t wasm__op_get64(const uint8_t* p) {
-    uint64_t v;
-
-    memcpy(&v, p, sizeof(v));
-    return v;
-}
-
-WASM_INLINE void wasm__op_put16(uint8_t* p, uint16_t v) {
-    memcpy(p, &v, sizeof(v));
-}
-
-WASM_INLINE void wasm__op_put32(uint8_t* p, uint32_t v) {
-    memcpy(p, &v, sizeof(v));
-}
-
-WASM_INLINE void wasm__op_put64(uint8_t* p, uint64_t v) {
-    memcpy(p, &v, sizeof(v));
-}
-#endif
-
-/* Returns the NaN r, computed from x and y, with the bits wasm__f32_result_bits gives it. */
-static WASM__COLD float wasm__f32_nan(float r, float x, float y) {
-    uint32_t a;
-    uint32_t b;
-
-    memcpy(&a, &x, sizeof(a));
-    memcpy(&b, &y, sizeof(b));
-    a = wasm__f32_result_bits(r, a, b);
-    memcpy(&r, &a, sizeof(r));
-    return r;
-}
-
-/* Returns the NaN r, computed from x and y, with the bits wasm__f64_result_bits gives it. */
-static WASM__COLD double wasm__f64_nan(double r, double x, double y) {
-    uint64_t a;
-    uint64_t b;
-
-    memcpy(&a, &x, sizeof(a));
-    memcpy(&b, &y, sizeof(b));
-    a = wasm__f64_result_bits(r, a, b);
-    memcpy(&r, &a, sizeof(r));
-    return r;
-}
-
-/* Return r, computed from x and y, with the bits of a NaN as in wasm__f32_result_bits and wasm__f64_result_bits. */
+/* Return r, computed from x and y, with the bits of a NaN set as above. */
 WASM_INLINE float wasm__f32_checked(float r, float x, float y) {
-    return WASM__UNLIKELY(r != r) ? wasm__f32_nan(r, x, y) : r;
+    return WASM__UNLIKELY(r != r) ? wasm__f32_nan(x, y) : r;
 }
 
 WASM_INLINE double wasm__f64_checked(double r, double x, double y) {
-    return WASM__UNLIKELY(r != r) ? wasm__f64_nan(r, x, y) : r;
+    return WASM__UNLIKELY(r != r) ? wasm__f64_nan(x, y) : r;
 }
 
 /* As wasm__memory_byte_size. */
@@ -207,16 +115,6 @@ WASM_INLINE int wasm__run_interrupted(const wasm_runtime_t* rt) {
 #else
     return *(const volatile size_t*)&rt->interrupt_requested != 0u;
 #endif
-}
-
-static WASM__COLD void wasm__run_unsupported(wasm_runtime_t* rt, uint64_t what) {
-    uint32_t op = (uint32_t)what;
-
-    if (op >= 0xFB)
-        WASM__SET_ERR(rt, WASM_ERR_TRAP, "the register VM does not support instruction 0x%02X 0x%02X", (unsigned)op,
-                      (unsigned)(what >> 32));
-    else
-        WASM__SET_ERR(rt, WASM_ERR_TRAP, "the register VM does not support instruction 0x%02X", (unsigned)op);
 }
 
 static WASM__COLD wasm_error_t wasm__run_unaligned_atomic(wasm_runtime_t* rt) {
@@ -1398,4 +1296,3 @@ WASM_PRIVATE void wasm__interp_cancel_using(wasm_runtime_t* rt, const wasm_modul
     }
     if (is_used) wasm__interp_cancel(rt);
 }
-#endif /* WASM_REGISTER_VM */

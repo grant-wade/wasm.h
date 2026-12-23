@@ -57,7 +57,6 @@ WASM_PRIVATE wasm_error_t wasm__cont_bind(wasm_runtime_t* rt, wasm__cont_object_
                                           uint32_t type_index, const wasm__slot_t* args, uint32_t slots,
                                           wasm__cont_object_t** out);
 
-#if WASM_REGISTER_VM
 /* The stack switching instructions, each a wasm__c_op_t. */
 WASM_PRIVATE wasm_error_t wasm__cont_run_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
 WASM_PRIVATE wasm_error_t wasm__cont_run_bind(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
@@ -70,33 +69,6 @@ WASM_PRIVATE wasm_error_t wasm__cont_run_resume_throw_ref(wasm_runtime_t* rt, wa
 /* Passes the slots of the results of rt->exec's first frame, which has returned, from its base to the resume that ran
  * it, and makes the resumer's stack current. */
 WASM_PRIVATE void wasm__cont_finish(wasm_runtime_t* rt, uint32_t slots);
-#else
-/* Starts or continues k, which has stacks, with the slots of args on top of rt->exec, whose top frame's state
- * must be saved; handlers is the resume's handler table. */
-WASM_PRIVATE wasm_error_t wasm__cont_resume(wasm_runtime_t* rt, wasm__cont_object_t* k, const wasm__slot_t* args,
-                                            uint32_t slots, const uint32_t* handlers);
-
-/* Returns the outermost stack a suspension (kind 0) or switch (kind 1) of tag_identity captures, with
- * *out_handler at the resume's handler entry, or NULL with rt's error set if no resume above barrier
- * handles it. */
-WASM_PRIVATE wasm__exec_stack_t* wasm__cont_find_handler(wasm_runtime_t* rt, const wasm__exec_stack_t* barrier,
-                                                         uint64_t tag_identity, uint32_t kind,
-                                                         const uint32_t** out_handler);
-
-/* Captures the stacks from rt->exec through outer and passes the top payload_slots slots and the
- * continuation to handler on the resumer's stack. */
-WASM_PRIVATE wasm_error_t wasm__cont_suspend(wasm_runtime_t* rt, wasm__exec_stack_t* outer, const uint32_t* handler,
-                                             uint32_t payload_slots);
-
-/* Runs k under outer's resumer in place of the stacks from rt->exec through outer, passing it the slots slots
- * below k's ref atop rt->exec and those stacks as a continuation of type type_index of mod. k must have stacks
- * unless it calls a host function. Returns WASM__ERR_CALL_FRAME when host function *out_func_idx of *out_mod
- * must run on the resumer's top *out_slots slots. */
-WASM_PRIVATE wasm_error_t wasm__cont_switch(wasm_runtime_t* rt, wasm__cont_object_t* k, wasm__exec_stack_t* outer,
-                                            wasm_module_t* mod, uint32_t type_index, uint32_t slots,
-                                            wasm_module_t** out_mod, uint32_t* out_func_idx, uint32_t* out_slots);
-
-#endif
 
 WASM_PRIVATE void wasm__cont_stack_release(wasm_runtime_t* rt, wasm__exec_stack_t* s);
 

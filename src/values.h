@@ -10,10 +10,6 @@ WASM_PRIVATE wasm_value_t wasm__f64_bits(uint64_t bits);
 
 WASM_PRIVATE uintptr_t wasm__gc_i31_encode(int32_t value);
 
-WASM_PRIVATE int32_t wasm__gc_i31_get_s(uintptr_t bits);
-
-WASM_PRIVATE uint32_t wasm__gc_i31_get_u(uintptr_t bits);
-
 WASM_PRIVATE size_t wasm__align_up_size(size_t value, size_t alignment);
 
 /* type must have no layout yet. */
@@ -43,11 +39,6 @@ WASM_PRIVATE_INLINE wasm_error_t wasm__gc_struct_get_field(const wasm_gc_struct_
                                                    wasm_value_t* out_value);
 
 /* value must match the field's type. */
-WASM_PRIVATE wasm_error_t wasm__gc_struct_set_field(wasm_gc_struct_t* object,
-                                              const wasm_structtype_t* type,
-                                              uint32_t field_index,
-                                              wasm_value_t value);
-
 /* Fails with WASM_ERR_TYPE_MISMATCH unless value matches the field's type. */
 WASM_PRIVATE wasm_error_t wasm__gc_struct_store_field(wasm_gc_struct_t* object,
                                                 const wasm_structtype_t* type,
@@ -59,8 +50,6 @@ WASM_PRIVATE_INLINE wasm_error_t wasm__gc_array_get(const wasm_gc_array_t* objec
                                             uint32_t index,
                                             int sign_extend,
                                             wasm_value_t* out_value);
-
-WASM_PRIVATE_INLINE uint32_t wasm__gc_array_len(const wasm_gc_array_t* object);
 
 /* Fails with WASM_ERR_TYPE_MISMATCH unless value matches the field's type. */
 WASM_PRIVATE wasm_error_t wasm__gc_array_store_element(wasm_gc_array_t* object,
@@ -98,8 +87,6 @@ WASM_PRIVATE wasm_value_t wasm__retag_value_for_declared_type(wasm_valtype_t dec
 WASM_PRIVATE wasm_value_t wasm__default_value(wasm_valtype_t type);
 
 /* Numeric values already carry their declared type tag, so only references need retagging. */
-WASM_PRIVATE_INLINE int wasm__is_numeric_valtype(wasm_valtype_t type);
-
 WASM_PRIVATE int32_t wasm__trunc_sat_i32_s(double value);
 
 WASM_PRIVATE uint32_t wasm__trunc_sat_i32_u(double value);

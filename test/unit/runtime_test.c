@@ -21,10 +21,6 @@ TEST(test_runtime_config_defaults) {
               "expected default GC heap size %zu, got %zu",
               (size_t)WASM_GC_HEAP_SIZE,
               cfg.initial_gc_heap_size);
-    CHECK_MSG(t, cfg.frame_arena_size == (size_t)WASM_FRAME_ARENA_SIZE,
-              "expected default frame arena size %zu, got %zu",
-              (size_t)WASM_FRAME_ARENA_SIZE,
-              cfg.frame_arena_size);
     CHECK_MSG(t, cfg.lazy_validation == 0,
               "expected default lazy_validation 0, got %d",
               cfg.lazy_validation);
@@ -50,12 +46,6 @@ TEST(test_runtime_config_defaults) {
               "expected GC heap size %zu, got %zu",
               cfg.initial_gc_heap_size,
               rt.gc_heap_size);
-#if !WASM_REGISTER_VM
-    CHECK_MSG(t, rt.main_stack.frame_arena_size == cfg.frame_arena_size,
-              "expected frame arena size %zu, got %zu",
-              cfg.frame_arena_size,
-              rt.main_stack.frame_arena_size);
-#endif
     CHECK_MSG(t, rt.lazy_validation == 0,
               "expected runtime lazy_validation 0, got %d",
               rt.lazy_validation);
@@ -71,7 +61,6 @@ TEST(test_runtime_config_custom_allocations) {
     cfg.max_call_depth = 4;
     cfg.max_labels = 8;
     cfg.initial_gc_heap_size = 256;
-    cfg.frame_arena_size = 64;
     cfg.lazy_validation = 1;
 
     wasm_init_config(&rt, &cfg);
@@ -81,11 +70,6 @@ TEST(test_runtime_config_custom_allocations) {
               (unsigned)rt.main_stack.max_call_frames);
     CHECK_MSG(t, rt.max_labels == 8, "expected max_labels 8, got %u", (unsigned)rt.max_labels);
     CHECK_MSG(t, rt.gc_heap_size == 256, "expected gc_heap_size 256, got %zu", rt.gc_heap_size);
-#if !WASM_REGISTER_VM
-    CHECK_MSG(t, rt.main_stack.frame_arena_size == 64,
-              "expected frame_arena_size 64, got %zu",
-              rt.main_stack.frame_arena_size);
-#endif
     CHECK_MSG(t, rt.lazy_validation == 1,
               "expected lazy_validation 1, got %d",
               rt.lazy_validation);

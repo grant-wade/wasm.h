@@ -1,9 +1,5 @@
 #include "../support.h"
 
-#ifdef WASM_TEST_MODULAR
-#include "../../../src/exec/translate.h"
-#endif
-
 TEST(test_prefixed_opcode_in_dead_branch) {
     wasm_builder_t mod = { 0 };
     wasm_runtime_t rt;
@@ -191,22 +187,6 @@ static wasm_error_t wasm_test_tick(wasm_module_t* mod, const wasm_value_t* args,
     return WASM_OK;
 }
 
-/* Records each fused opcode at an instruction start of m's translated functions in seen. */
-static void wasm_test_note_fused_ops(const wasm_module_t* m, uint8_t* seen) {
-    uint32_t i;
-    uint32_t j;
-
-    for (i = 0; i < m->num_funcs; i++) {
-        const wasm_func_t* func = &m->funcs[i];
-
-        for (j = 0; func->ops && j < func->num_op_offsets; j++) {
-            uint32_t op = (uint32_t)func->ops[func->op_offsets[j * 2u]];
-
-            if (op >= WASM__OP_FUSED && op < WASM__OP_COUNT) seen[op - WASM__OP_FUSED] = 1;
-        }
-    }
-}
-
 /* Byte offsets a call reported at its fuel stops, in order. */
 typedef struct wasm_test_fuel_trace_t {
     uint32_t* offsets;
@@ -217,7 +197,7 @@ typedef struct wasm_test_fuel_trace_t {
 /* Calls name in fuel steps of step units, resuming every fuel stop and answering yields with
  * tick->last, collecting garbage at every stop if collect and appending each fuel stop's offset
  * to trace if not NULL; returns the fuel the call used. */
-static uint64_t wasm_test_fused_call_in_steps(test_ctx* t, wasm_module_t* m, const char* name,
+static uint64_t wasm_test_sequence_in_steps(test_ctx* t, wasm_module_t* m, const char* name,
                                               const wasm_value_t* args, uint32_t num_args, uint64_t step,
                                               wasm_test_tick_t* tick, int collect, wasm_test_fuel_trace_t* trace,
                                               wasm_value_t* result) {
@@ -258,13 +238,12 @@ static uint64_t wasm_test_fused_call_in_steps(test_ctx* t, wasm_module_t* m, con
 }
 
 /* Checks that name returns the same result with unlimited fuel, under one budget, and in fuel steps of 1
- * to 5 units, where steps of 1 run every fused op one instruction at a time, and that the metered
- * runs use the same fuel and report the same instruction at each fuel stop. */
-static void wasm_test_fused_matches_unfused(test_ctx* t, wasm_module_t* m, const char* name,
+ * to 5 units, and that the metered runs use the same fuel and report the same instruction at each stop. */
+static void wasm_test_sequence_steps_match(test_ctx* t, wasm_module_t* m, const char* name,
                                             const wasm_value_t* args, uint32_t num_args, wasm_test_tick_t* tick,
                                             int collect, wasm_value_t* out) {
     wasm_runtime_t* rt = wasm_module_runtime(m);
-    wasm_test_fuel_trace_t unfused = { NULL, 0, 0 };
+    wasm_test_fuel_trace_t singles = { NULL, 0, 0 };
     wasm_value_t expected;
     wasm_value_t result;
     uint64_t used;
@@ -272,7 +251,7 @@ static void wasm_test_fused_matches_unfused(test_ctx* t, wasm_module_t* m, const
 
     memset(&expected, 0, sizeof(expected));
     if (tick) tick->calls = 0;
-    used = wasm_test_fused_call_in_steps(t, m, name, args, num_args, (uint64_t)1 << 40, tick, collect, NULL,
+    used = wasm_test_sequence_in_steps(t, m, name, args, num_args, (uint64_t)1 << 40, tick, collect, NULL,
                                          &expected);
     if (!tick || !tick->yield_every) {
         if (tick) tick->calls = 0;
@@ -288,8 +267,8 @@ static void wasm_test_fused_matches_unfused(test_ctx* t, wasm_module_t* m, const
 
         if (tick) tick->calls = 0;
         memset(&result, 0, sizeof(result));
-        step_used = wasm_test_fused_call_in_steps(t, m, name, args, num_args, step, tick, collect,
-                                                  step == 1 ? &unfused : &trace, &result);
+        step_used = wasm_test_sequence_in_steps(t, m, name, args, num_args, step, tick, collect,
+                                                  step == 1 ? &singles : &trace, &result);
         CHECK_MSG(t, memcmp(&result.of, &expected.of, sizeof(result.of)) == 0,
                   "%s: result in fuel steps of %u differs", name, (unsigned)step);
         CHECK_MSG(t, step_used == used, "%s: fuel steps of %u used %llu units, one budget used %llu", name,
@@ -297,16 +276,16 @@ static void wasm_test_fused_matches_unfused(test_ctx* t, wasm_module_t* m, const
         for (i = 0; step > 1 && i < trace.count; i++) {
             uint64_t at = (uint64_t)(i + 1u) * step - 1u;
 
-            if (at >= unfused.count) break;
-            if (trace.offsets[i] != unfused.offsets[at]) {
+            if (at >= singles.count) break;
+            if (trace.offsets[i] != singles.offsets[at]) {
                 CHECK_MSG(t, 0, "%s: fuel stop %u in steps of %u reports offset %u, not %u", name, (unsigned)i,
-                          (unsigned)step, (unsigned)trace.offsets[i], (unsigned)unfused.offsets[at]);
+                          (unsigned)step, (unsigned)trace.offsets[i], (unsigned)singles.offsets[at]);
                 break;
             }
         }
         free(trace.offsets);
     }
-    free(unfused.offsets);
+    free(singles.offsets);
     CHECK(t, rt->suspended == WASM_OK);
     if (out) *out = expected;
 }
@@ -340,7 +319,7 @@ static void wasm_test_emit_mix(wasm_builder_t* b, uint32_t h, int wide) {
 
 /* Builds into mod a module exporting "f" of type (param type type) (result result) whose body
  * is the local declarations locals followed by code. */
-static void wasm_test_emit_fused_module(wasm_builder_t* mod, uint8_t type, uint8_t result, const uint8_t* locals,
+static void wasm_test_emit_sequence_module(wasm_builder_t* mod, uint8_t type, uint8_t result, const uint8_t* locals,
                                         uint32_t locals_len, const wasm_builder_t* code) {
     static const uint8_t funcs[] = { 1, 0 };
     wasm_builder_t sec;
@@ -370,9 +349,9 @@ static void wasm_test_emit_fused_module(wasm_builder_t* mod, uint8_t type, uint8
     emit_section(mod, 10, sec.buf, sec.len);
 }
 
-/* Loads mod, checks f over every pair of args against unfused execution, and notes its fused ops. */
-static void wasm_test_fused_sweep(test_ctx* t, const wasm_builder_t* mod, const wasm_value_t* values,
-                                  uint32_t num_values, uint8_t* seen) {
+/* Loads mod and checks f over every pair of values. */
+static void wasm_test_sequence_sweep(test_ctx* t, const wasm_builder_t* mod, const wasm_value_t* values,
+                                  uint32_t num_values) {
     wasm_runtime_t rt;
     wasm_module_t* m;
     uint32_t i;
@@ -391,10 +370,9 @@ static void wasm_test_fused_sweep(test_ctx* t, const wasm_builder_t* mod, const 
 
             args[0] = values[i];
             args[1] = values[j];
-            wasm_test_fused_matches_unfused(t, m, "f", args, 2, NULL, 0, NULL);
+            wasm_test_sequence_steps_match(t, m, "f", args, 2, NULL, 0, NULL);
         }
     }
-    wasm_test_note_fused_ops(m, seen);
     wasm_module_free(m);
     wasm_destroy(&rt);
 }
@@ -555,7 +533,7 @@ static const uint8_t wasm_test_memory64_module[] = {
     0x42, 0x08, 0x7d, 0x29, 0x03, 0x00, 0x7c, 0x0b,
 };
 
-TEST(test_fused_ops_match_unfused_execution) {
+TEST(test_sequences_run_the_same_in_fuel_steps) {
     static const uint8_t i32_binops[] = { 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x6A,
                                           0x6B, 0x6C, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78 };
     static const uint8_t i64_binops[] = { 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x7C,
@@ -570,11 +548,8 @@ TEST(test_fused_ops_match_unfused_execution) {
     wasm_value_t values[6];
     wasm_builder_t code;
     wasm_builder_t mod;
-    uint8_t seen[WASM__OP_COUNT - WASM__OP_FUSED];
     uint32_t i;
     uint32_t k;
-
-    memset(seen, 0, sizeof(seen));
 
     code.len = 0;
     for (i = 0; i < sizeof(i32_binops); i++) {
@@ -663,14 +638,14 @@ TEST(test_fused_ops_match_unfused_execution) {
     emit(&code, 0x6A);
     wasm_test_emit_mix(&code, 2, 0);
     wasm_test_emit_local_op(&code, 0x20, 2);
-    wasm_test_emit_fused_module(&mod, 0x7F, 0x7F, i32_locals, sizeof(i32_locals), &code);
+    wasm_test_emit_sequence_module(&mod, 0x7F, 0x7F, i32_locals, sizeof(i32_locals), &code);
     values[0] = wasm_i32(0);
     values[1] = wasm_i32(-1);
     values[2] = wasm_i32(INT32_MAX);
     values[3] = wasm_i32(INT32_MIN);
     values[4] = wasm_i32(33);
     values[5] = wasm_i32(0x12345678);
-    wasm_test_fused_sweep(t, &mod, values, 6, seen);
+    wasm_test_sequence_sweep(t, &mod, values, 6);
 
     code.len = 0;
     for (i = 0; i < sizeof(i64_binops); i++) {
@@ -691,14 +666,14 @@ TEST(test_fused_ops_match_unfused_execution) {
         }
     }
     wasm_test_emit_local_op(&code, 0x20, 2);
-    wasm_test_emit_fused_module(&mod, 0x7E, 0x7E, i64_locals, sizeof(i64_locals), &code);
+    wasm_test_emit_sequence_module(&mod, 0x7E, 0x7E, i64_locals, sizeof(i64_locals), &code);
     values[0] = wasm_i64(0);
     values[1] = wasm_i64(-1);
     values[2] = wasm_i64(INT64_MIN);
     values[3] = wasm_i64(63);
     values[4] = wasm_i64(INT64_C(0x123456789ABCDEF0));
     values[5] = wasm_i64(INT64_MAX);
-    wasm_test_fused_sweep(t, &mod, values, 6, seen);
+    wasm_test_sequence_sweep(t, &mod, values, 6);
 
     code.len = 0;
     for (i = 0; i < 10; i++) {
@@ -739,14 +714,14 @@ TEST(test_fused_ops_match_unfused_execution) {
         wasm_test_emit_local_op(&code, 0x21, 2);
     }
     wasm_test_emit_local_op(&code, 0x20, 2);
-    wasm_test_emit_fused_module(&mod, 0x7F, 0x7F, i32_locals, sizeof(i32_locals), &code);
+    wasm_test_emit_sequence_module(&mod, 0x7F, 0x7F, i32_locals, sizeof(i32_locals), &code);
     values[0] = wasm_i32(0);
     values[1] = wasm_i32(-1);
     values[2] = wasm_i32(7);
     values[3] = wasm_i32(-2);
     values[4] = wasm_i32(INT32_MIN);
     values[5] = wasm_i32(-9);
-    wasm_test_fused_sweep(t, &mod, values, 6, seen);
+    wasm_test_sequence_sweep(t, &mod, values, 6);
 
     code.len = 0;
     wasm_test_emit_local_op(&code, 0x20, 0);
@@ -782,18 +757,18 @@ TEST(test_fused_ops_match_unfused_execution) {
         }
     }
     wasm_test_emit_local_op(&code, 0x20, 2);
-    wasm_test_emit_fused_module(&mod, 0x7E, 0x7E, f64_locals, sizeof(f64_locals), &code);
+    wasm_test_emit_sequence_module(&mod, 0x7E, 0x7E, f64_locals, sizeof(f64_locals), &code);
     values[0] = wasm_i64(INT64_C(0x7FF4000000000001));
     values[1] = wasm_i64(INT64_C(0x7FF8000000000003));
     values[2] = wasm_i64((int64_t)UINT64_C(0xFFF8000000000000));
     values[3] = wasm_i64(INT64_C(0x3FF8000000000000));
     values[4] = wasm_i64((int64_t)UINT64_C(0x8000000000000000));
     values[5] = wasm_i64(1);
-    wasm_test_fused_sweep(t, &mod, values, 6, seen);
+    wasm_test_sequence_sweep(t, &mod, values, 6);
 
     {
         /* moves(a, b), loops(n), fmove(bits), loads(p), load8(p), load64(p), nops(n), and refs(n) run
-         * local moves, five loops whose back edges are different fused branches and whose bodies call
+         * local moves, five loops that end in different comparisons and branches and whose bodies call
          * host.tick, f64 moves, loads from data at 0, nested blocks, and a loop that allocates next to
          * live struct references. */
         static const uint8_t module_bytes[] = {
@@ -867,11 +842,11 @@ TEST(test_fused_ops_match_unfused_execution) {
         for (i = 0; i < 6; i++) {
             args[0] = wasm_i32(i == 0 ? INT32_MAX : (int32_t)(i * 0x1234567u));
             args[1] = wasm_i32(i == 1 ? -1 : (int32_t)i - 3);
-            wasm_test_fused_matches_unfused(t, m, "moves", args, 2, NULL, 0, NULL);
+            wasm_test_sequence_steps_match(t, m, "moves", args, 2, NULL, 0, NULL);
         }
 
         args[0] = wasm_i32(30);
-        wasm_test_fused_matches_unfused(t, m, "loops", args, 1, &tick, 0, &expected);
+        wasm_test_sequence_steps_match(t, m, "loops", args, 1, &tick, 0, &expected);
         WASM_CHECK_I32(t, (int32_t)tick.calls, 124);
         for (k = 1; k < 124; k++) {
             int last_in_loop = k == 30 || k == 70 || k == 87 || k == 117;
@@ -891,14 +866,14 @@ TEST(test_fused_ops_match_unfused_execution) {
 
         for (i = 0; i < sizeof(nan_bits) / sizeof(nan_bits[0]); i++) {
             args[0] = wasm_i64((int64_t)nan_bits[i]);
-            wasm_test_fused_matches_unfused(t, m, "fmove", args, 1, NULL, 0, &result);
+            wasm_test_sequence_steps_match(t, m, "fmove", args, 1, NULL, 0, &result);
             CHECK_MSG(t, (uint64_t)result.of.i64 == nan_bits[i], "fmove changed NaN bits %llx to %llx",
                       (unsigned long long)nan_bits[i], (unsigned long long)result.of.i64);
         }
 
         for (i = 0; i < 4; i++) {
             args[0] = wasm_i32((int32_t)i);
-            wasm_test_fused_matches_unfused(t, m, "loads", args, 1, NULL, 0, NULL);
+            wasm_test_sequence_steps_match(t, m, "loads", args, 1, NULL, 0, NULL);
         }
         args[0] = wasm_i32(0);
         WASM_CHECK_OK(t, wasm_call(m, "load64", args, 1, &result, 1));
@@ -910,7 +885,7 @@ TEST(test_fused_ops_match_unfused_execution) {
             static const int32_t addresses[] = { 65535, 65530, 65528 };
 
             for (i = 0; i < 3; i++) {
-                uint32_t unfused_offset = 0;
+                uint32_t stepped_offset = 0;
                 wasm_error_t err;
 
                 args[0] = wasm_i32(addresses[i]);
@@ -924,25 +899,24 @@ TEST(test_fused_ops_match_unfused_execution) {
                 }
                 wasm_runtime_set_fuel(&rt, UINT64_MAX);
                 CHECK(t, err == WASM_ERR_OUT_OF_BOUNDS);
-                WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &unfused_offset));
-                WASM_CHECK_I32(t, (int32_t)offset, (int32_t)unfused_offset);
+                WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &stepped_offset));
+                WASM_CHECK_I32(t, (int32_t)offset, (int32_t)stepped_offset);
                 if (i < 2) WASM_CHECK_I32(t, (int32_t)offset, 2);
             }
             CHECK(t, offset > 2);
         }
 
         args[0] = wasm_i32(21);
-        wasm_test_fused_matches_unfused(t, m, "nops", args, 1, NULL, 0, &result);
+        wasm_test_sequence_steps_match(t, m, "nops", args, 1, NULL, 0, &result);
         WASM_CHECK_I32(t, result.of.i32, 856);
 
         args[0] = wasm_i32(20);
-        wasm_test_fused_matches_unfused(t, m, "refs", args, 1, &tick, 1, &expected);
+        wasm_test_sequence_steps_match(t, m, "refs", args, 1, &tick, 1, &expected);
         tick.yield_every = 3;
-        wasm_test_fused_matches_unfused(t, m, "refs", args, 1, &tick, 1, &result);
+        wasm_test_sequence_steps_match(t, m, "refs", args, 1, &tick, 1, &result);
         tick.yield_every = 0;
         WASM_CHECK_I32(t, result.of.i32, expected.of.i32);
 
-        wasm_test_note_fused_ops(m, seen);
         wasm_module_free(m);
         wasm_destroy(&rt);
     }
@@ -997,16 +971,16 @@ TEST(test_fused_ops_match_unfused_execution) {
         }
         for (i = 0; i < sizeof(loads) / sizeof(loads[0]); i++) {
             args[0] = wasm_i32(loads[i]);
-            wasm_test_fused_matches_unfused(t, m, "lcloads", args, 1, NULL, 1, NULL);
+            wasm_test_sequence_steps_match(t, m, "lcloads", args, 1, NULL, 1, NULL);
         }
         for (i = 0; i < 3; i++) {
             args[0] = wasm_i32((int32_t)(100u + i * 40u));
             args[1] = wasm_i32(i == 0 ? 0x7FA00001 : i == 1 ? -1 : 12345);
-            wasm_test_fused_matches_unfused(t, m, "stores", args, 2, NULL, 1, NULL);
+            wasm_test_sequence_steps_match(t, m, "stores", args, 2, NULL, 1, NULL);
         }
         for (i = 0; i < 3; i++) {
             args[0] = wasm_i32(end_args[i]);
-            wasm_test_fused_matches_unfused(t, m, ends[i], args, 1, NULL, 0, NULL);
+            wasm_test_sequence_steps_match(t, m, ends[i], args, 1, NULL, 0, NULL);
         }
         data = wasm_memory_data(m, 0);
         CHECK(t, memcmp(data + 108, f32_bits, sizeof(f32_bits)) == 0);
@@ -1014,17 +988,17 @@ TEST(test_fused_ops_match_unfused_execution) {
         for (i = 0; i < sizeof(traps) / sizeof(traps[0]); i++) {
             const char* name = trapping[i];
             uint32_t num_args = strcmp(name, "stores") == 0 ? 2u : 1u;
-            uint8_t fused_tail[64];
-            uint32_t fused_offset = 0;
-            uint32_t unfused_offset = 0;
+            uint8_t whole_tail[64];
+            uint32_t whole_offset = 0;
+            uint32_t stepped_offset = 0;
             wasm_error_t err;
 
             args[0] = wasm_i32(traps[i]);
             args[1] = wasm_i32(-7);
             memset(data + 65472, 0, 64);
             CHECK(t, wasm_call(m, name, args, num_args, &result, 1) == WASM_ERR_OUT_OF_BOUNDS);
-            WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &fused_offset));
-            memcpy(fused_tail, data + 65472, 64);
+            WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &whole_offset));
+            memcpy(whole_tail, data + 65472, 64);
             memset(data + 65472, 0, 64);
             wasm_runtime_set_fuel(&rt, 1);
             err = wasm_call(m, name, args, num_args, &result, 1);
@@ -1034,35 +1008,15 @@ TEST(test_fused_ops_match_unfused_execution) {
             }
             wasm_runtime_set_fuel(&rt, UINT64_MAX);
             CHECK(t, err == WASM_ERR_OUT_OF_BOUNDS);
-            WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &unfused_offset));
-            CHECK_MSG(t, fused_offset == unfused_offset, "%s(%d) trapped at %u, not %u", name, (int)traps[i],
-                      (unsigned)fused_offset, (unsigned)unfused_offset);
-            CHECK_MSG(t, memcmp(fused_tail, data + 65472, 64) == 0, "%s(%d) stored differently before trapping",
+            WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &stepped_offset));
+            CHECK_MSG(t, whole_offset == stepped_offset, "%s(%d) trapped at %u, not %u", name, (int)traps[i],
+                      (unsigned)whole_offset, (unsigned)stepped_offset);
+            CHECK_MSG(t, memcmp(whole_tail, data + 65472, 64) == 0, "%s(%d) stored differently before trapping",
                       name, (int)traps[i]);
         }
-        wasm_test_note_fused_ops(m, seen);
         wasm_module_free(m);
         wasm_destroy(&rt);
     }
-
-    {
-        wasm_runtime_t rt;
-        wasm_module_t* m;
-
-        wasm_init_metered(&rt);
-        m = wasm_test_load_sections(&rt, wasm_test_simd_loop_sections, sizeof(wasm_test_simd_loop_sections));
-        CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
-        if (m) wasm_test_note_fused_ops(m, seen);
-        wasm_module_free(m);
-        m = wasm_load(&rt, wasm_test_memory64_module, sizeof(wasm_test_memory64_module));
-        CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
-        if (m) wasm_test_note_fused_ops(m, seen);
-        wasm_module_free(m);
-        wasm_destroy(&rt);
-    }
-
-    for (i = 0; i < WASM__OP_COUNT - WASM__OP_FUSED; i++)
-        CHECK_MSG(t, seen[i], "fused op %u never formed", (unsigned)(WASM__OP_FUSED + i));
 }
 
 /* Exports gc(n), a loop that allocates structs and arrays of references, bytes, and vectors, moves values
@@ -1104,24 +1058,7 @@ static const uint8_t wasm_test_gc_loop_sections[] = {
     0x00, 0x1A, 0x0B,
 };
 
-/* Returns whether an instruction of m's translated functions starts with op. */
-static int wasm_test_translates_to(const wasm_module_t* m, uint32_t op) {
-    uint32_t i;
-    uint32_t j;
-
-    for (i = 0; i < m->num_funcs; i++) {
-        const wasm_func_t* func = &m->funcs[i];
-
-        for (j = 0; func->ops && j < func->num_op_offsets; j++)
-            if (func->ops[func->op_offsets[j * 2u]] == op) return 1;
-    }
-    return 0;
-}
-
-TEST(test_gc_ops_match_unfused_execution) {
-    static const uint32_t ops[] = { WASM__OP_STRUCT_GET, WASM__OP_STRUCT_SET, WASM__OP_ARRAY_GET, WASM__OP_ARRAY_SET,
-                                    WASM__OP_ARRAY_LEN,  WASM__OP_REF_I31,    WASM__OP_I31_GET_S, WASM__OP_I31_GET_U,
-                                    WASM__OP_TRUNC_SAT,  WASM__OP_GC_NEW,     WASM__OP_L_STRUCT_GET };
+TEST(test_gc_sequences_run_the_same_in_fuel_steps) {
     static const int32_t counts[] = { 1, 7, 40 };
     static const int32_t expected[] = { 5410, -1095433578, 1139485182 };
     wasm_config_t config;
@@ -1141,16 +1078,14 @@ TEST(test_gc_ops_match_unfused_execution) {
         wasm_destroy(&rt);
         return;
     }
-    for (i = 0; i < COUNTOF(ops); i++)
-        CHECK_MSG(t, wasm_test_translates_to(m, ops[i]), "op %u never formed", (unsigned)ops[i]);
     for (i = 0; i < COUNTOF(counts); i++) {
         arg = wasm_i32(counts[i]);
         memset(&result, 0, sizeof(result));
-        wasm_test_fused_matches_unfused(t, m, "gc", &arg, 1, NULL, 1, &result);
+        wasm_test_sequence_steps_match(t, m, "gc", &arg, 1, NULL, 1, &result);
         WASM_CHECK_I32(t, result.of.i32, expected[i]);
     }
     for (i = 0; i < 2; i++) {
-        uint64_t used = wasm_test_fused_call_in_steps(t, m, "units", NULL, 0, i ? (uint64_t)1 << 40 : 1u, NULL, 1,
+        uint64_t used = wasm_test_sequence_in_steps(t, m, "units", NULL, 0, i ? (uint64_t)1 << 40 : 1u, NULL, 1,
                                                       NULL, &result);
 
         WASM_CHECK_I32(t, (int32_t)used, 27);
@@ -1214,9 +1149,7 @@ static int32_t wasm_test_cast_loop(uint32_t n) {
     return (int32_t)acc;
 }
 
-TEST(test_cast_ops_match_unfused_execution) {
-    static const uint32_t ops[] = { WASM__OP_REF_TEST, WASM__OP_REF_CAST, WASM__OP_BR_ON_CAST, WASM__OP_REF_CAST_DESC,
-                                    WASM__OP_BR_ON_CAST_DESC };
+TEST(test_cast_sequences_run_the_same_in_fuel_steps) {
     static const uint32_t counts[] = { 1, 7, 60 };
     wasm_config_t config;
     wasm_runtime_t rt;
@@ -1235,16 +1168,14 @@ TEST(test_cast_ops_match_unfused_execution) {
         wasm_destroy(&rt);
         return;
     }
-    for (i = 0; i < COUNTOF(ops); i++)
-        CHECK_MSG(t, wasm_test_translates_to(m, ops[i]), "op %u never formed", (unsigned)ops[i]);
     for (i = 0; i < COUNTOF(counts); i++) {
         arg = wasm_i32((int32_t)counts[i]);
         memset(&result, 0, sizeof(result));
-        wasm_test_fused_matches_unfused(t, m, "casts", &arg, 1, NULL, 1, &result);
+        wasm_test_sequence_steps_match(t, m, "casts", &arg, 1, NULL, 1, &result);
         WASM_CHECK_I32(t, result.of.i32, wasm_test_cast_loop(counts[i]));
     }
     for (i = 0; i < 2; i++) {
-        uint64_t used = wasm_test_fused_call_in_steps(t, m, "units", NULL, 0, i ? (uint64_t)1 << 40 : 1u, NULL, 1,
+        uint64_t used = wasm_test_sequence_in_steps(t, m, "units", NULL, 0, i ? (uint64_t)1 << 40 : 1u, NULL, 1,
                                                       NULL, &result);
 
         WASM_CHECK_I32(t, (int32_t)used, 37);
@@ -1254,14 +1185,7 @@ TEST(test_cast_ops_match_unfused_execution) {
     wasm_destroy(&rt);
 }
 
-TEST(test_simd_ops_match_unfused_execution) {
-    static const uint32_t ops[] = { WASM__OP_LOCAL_GET_V128,    WASM__OP_LOCAL_SET_V128,    WASM__OP_LOCAL_TEE_V128,
-                                    WASM__OP_DROP_V128,         WASM__OP_SELECT_V128,       WASM__OP_V128_CONST,
-                                    WASM__OP_SIMD_UNARY,        WASM__OP_SIMD_BINARY,       WASM__OP_SIMD_TERNARY,
-                                    WASM__OP_SIMD_SHIFT,        WASM__OP_SIMD_TEST,         WASM__OP_SIMD_SPLAT,
-                                    WASM__OP_SIMD_EXTRACT_LANE, WASM__OP_SIMD_REPLACE_LANE, WASM__OP_I8X16_SHUFFLE,
-                                    WASM__OP_V128_LOAD,         WASM__OP_V128_STORE,        WASM__OP_SIMD_MEMORY,
-                                    WASM__OP_SIMD_MEMORY_X,     WASM__OP_V_SIMD_BIN };
+TEST(test_simd_sequences_run_the_same_in_fuel_steps) {
     static const int32_t counts[] = { 1, 7, 40 };
     static const int32_t expected[] = { 6, -520047021, 1423269862 };
     wasm_runtime_t rt;
@@ -1277,16 +1201,14 @@ TEST(test_simd_ops_match_unfused_execution) {
         wasm_destroy(&rt);
         return;
     }
-    for (i = 0; i < COUNTOF(ops); i++)
-        CHECK_MSG(t, wasm_test_translates_to(m, ops[i]), "op %u never formed", (unsigned)ops[i]);
     for (i = 0; i < COUNTOF(counts); i++) {
         arg = wasm_i32(counts[i]);
         memset(&result, 0, sizeof(result));
-        wasm_test_fused_matches_unfused(t, m, "simd", &arg, 1, NULL, 0, &result);
+        wasm_test_sequence_steps_match(t, m, "simd", &arg, 1, NULL, 0, &result);
         WASM_CHECK_I32(t, result.of.i32, expected[i]);
     }
     for (i = 0; i < 2; i++) {
-        uint64_t used = wasm_test_fused_call_in_steps(t, m, "units", NULL, 0, i ? (uint64_t)1 << 40 : 1u, NULL, 0,
+        uint64_t used = wasm_test_sequence_in_steps(t, m, "units", NULL, 0, i ? (uint64_t)1 << 40 : 1u, NULL, 0,
                                                       NULL, &result);
 
         WASM_CHECK_I32(t, (int32_t)used, 8);
@@ -1296,15 +1218,7 @@ TEST(test_simd_ops_match_unfused_execution) {
     wasm_destroy(&rt);
 }
 
-TEST(test_memory64_ops_match_unfused_execution) {
-    static const uint32_t ops[] = {
-        WASM__OP_M64_0x28, WASM__OP_M64_0x29, WASM__OP_M64_0x2A, WASM__OP_M64_0x2B, WASM__OP_M64_0x2C,
-        WASM__OP_M64_0x2D, WASM__OP_M64_0x2E, WASM__OP_M64_0x2F, WASM__OP_M64_0x30, WASM__OP_M64_0x31,
-        WASM__OP_M64_0x32, WASM__OP_M64_0x33, WASM__OP_M64_0x34, WASM__OP_M64_0x35, WASM__OP_M64_0x36,
-        WASM__OP_M64_0x37, WASM__OP_M64_0x38, WASM__OP_M64_0x39, WASM__OP_M64_0x3A, WASM__OP_M64_0x3B,
-        WASM__OP_M64_0x3C, WASM__OP_M64_0x3D, WASM__OP_M64_0x3E, WASM__OP_M64_V128_LOAD, WASM__OP_M64_V128_STORE,
-        WASM__OP_MEMORY_COPY0, WASM__OP_MEMORY_FILL0,
-    };
+TEST(test_memory64_sequences_run_the_same_in_fuel_steps) {
     static const struct {
         const char* name;
         int64_t args[2];
@@ -1383,21 +1297,19 @@ TEST(test_memory64_ops_match_unfused_execution) {
         wasm_destroy(&rt);
         return;
     }
-    for (i = 0; i < COUNTOF(ops); i++)
-        CHECK_MSG(t, wasm_test_translates_to(m, ops[i]), "op %u never formed", (unsigned)ops[i]);
     for (i = 0; i < COUNTOF(calls); i++) {
         args[0] = wasm_i64(calls[i].args[0]);
         args[1] = wasm_i64(calls[i].args[1]);
         memset(&result, 0, sizeof(result));
-        wasm_test_fused_matches_unfused(t, m, calls[i].name, args, 2, NULL, 0, &result);
+        wasm_test_sequence_steps_match(t, m, calls[i].name, args, 2, NULL, 0, &result);
         CHECK_MSG(t, result.of.i64 == calls[i].expected, "%s(%lld, %lld) returned %lld, not %lld", calls[i].name,
                   (long long)calls[i].args[0], (long long)calls[i].args[1], (long long)result.of.i64,
                   (long long)calls[i].expected);
     }
     memcpy(before, wasm_memory_data(m, 0), WASM_PAGE_SIZE);
     for (i = 0; i < COUNTOF(traps); i++) {
-        uint32_t fused_offset = 0;
-        uint32_t unfused_offset = 0;
+        uint32_t whole_offset = 0;
+        uint32_t stepped_offset = 0;
         wasm_error_t err;
 
         args[0] = wasm_i64(traps[i].args[0]);
@@ -1405,7 +1317,7 @@ TEST(test_memory64_ops_match_unfused_execution) {
         err = wasm_call(m, traps[i].name, args, 2, &result, 1);
         CHECK_MSG(t, err == WASM_ERR_OUT_OF_BOUNDS, "%s(%lld, %lld) returned %s", traps[i].name,
                   (long long)traps[i].args[0], (long long)traps[i].args[1], wasm_error_string(err));
-        WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &fused_offset));
+        WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &whole_offset));
         wasm_runtime_set_fuel(&rt, 1);
         err = wasm_call(m, traps[i].name, args, 2, &result, 1);
         while (err == WASM_ERR_OUT_OF_FUEL) {
@@ -1414,10 +1326,10 @@ TEST(test_memory64_ops_match_unfused_execution) {
         }
         wasm_runtime_set_fuel(&rt, UINT64_MAX);
         CHECK(t, err == WASM_ERR_OUT_OF_BOUNDS);
-        WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &unfused_offset));
-        CHECK_MSG(t, fused_offset == unfused_offset, "%s(%lld, %lld) trapped at %u, not %u", traps[i].name,
-                  (long long)traps[i].args[0], (long long)traps[i].args[1], (unsigned)fused_offset,
-                  (unsigned)unfused_offset);
+        WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &stepped_offset));
+        CHECK_MSG(t, whole_offset == stepped_offset, "%s(%lld, %lld) trapped at %u, not %u", traps[i].name,
+                  (long long)traps[i].args[0], (long long)traps[i].args[1], (unsigned)whole_offset,
+                  (unsigned)stepped_offset);
     }
     CHECK_MSG(t, memcmp(before, wasm_memory_data(m, 0), WASM_PAGE_SIZE) == 0, "a trapping access changed memory");
     for (i = 0; i < 3; i++) {
@@ -1435,13 +1347,529 @@ TEST(test_memory64_ops_match_unfused_execution) {
     wasm_destroy(&rt);
 }
 
+/* (module
+     (memory 1)
+     (data (i32.const 0) "\01\02\03\04\05\06\07\08\09\0a\0b\0c\0d\0e\0f\10\11\12\13\14\ff\80")
+     (global $g64 (mut i64) (i64.const -1))
+     (global $g32 (mut i32) (i32.const 0))
+     (func $id (param i32) (result i32) (local.get 0))
+     (func $seven (result i32) (i32.const 7))
+     (func (export "call-after-sum") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (i32.add (i32.add (call $id (local.get $x)) (call $id (i32.const 3))) (call $seven))))
+     (func (export "size-after-sum") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (i32.sub (i32.add (call $id (local.get $x)) (call $id (i32.const 8))) (memory.size))))
+     (func (export "global-after-sum") (param $x i32) (param $y i64) (result i64)
+       (global.set $g32 (i32.const 5))
+       (i64.extend_i32_u (i32.xor (i32.add (call $id (local.get $x)) (call $id (i32.const 8))) (global.get $g32))))
+     (func (export "store-const-at-sum") (param $x i32) (param $y i64) (result i64)
+       (i64.store offset=64 (i32.add (call $id (local.get $x)) (call $id (i32.const 8))) (i64.const 0x123456789abc))
+       (i64.load offset=64 (i32.add (local.get $x) (i32.const 8))))
+     (func (export "store-local-at-sum") (param $x i32) (param $y i64) (result i64)
+       (i64.store offset=64 (i32.add (call $id (local.get $x)) (call $id (i32.const 8))) (local.get $y))
+       (i64.load offset=72 (local.get $x)))
+     (func (export "wrap-extend") (param $x i32) (param $y i64) (result i64) (i64.extend_i32_u (i32.wrap_i64 (local.get $y))))
+     (func (export "wrap-extend-s") (param $x i32) (param $y i64) (result i64) (i64.extend_i32_s (i32.wrap_i64 (local.get $y))))
+     (func (export "wrap-shr") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (i32.shr_u (i32.wrap_i64 (local.get $y)) (i32.const 1))))
+     (func (export "wrap-div") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (i32.div_u (i32.wrap_i64 (local.get $y)) (i32.const 2))))
+     (func (export "wrap-eq") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (i32.eq (i32.wrap_i64 (local.get $y)) (i32.const 5))))
+     (func (export "wrap-eqz") (param $x i32) (param $y i64) (result i64) (i64.extend_i32_u (i32.eqz (i32.wrap_i64 (local.get $y)))))
+     (func (export "wrap-select") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (select (i32.wrap_i64 (local.get $y)) (i32.const 0) (i32.wrap_i64 (local.get $y)))))
+     (func (export "wrap-address") (param $x i32) (param $y i64) (result i64) (i64.load8_u (i32.wrap_i64 (local.get $y))))
+     (func (export "wrap-arg") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (call $id (i32.wrap_i64 (local.get $y)))))
+     (func (export "wrap-tee") (param $x i32) (param $y i64) (result i64)
+       (i64.add (i64.extend_i32_u (local.tee $x (i32.wrap_i64 (local.get $y)))) (i64.extend_i32_u (local.get $x))))
+     (func (export "wrap-global") (param $x i32) (param $y i64) (result i64)
+       (global.set $g32 (i32.wrap_i64 (local.get $y))) (i64.extend_i32_u (global.get $g32)))
+     (func (export "wrap-global-add") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (i32.add (i32.wrap_i64 (global.get $g64)) (local.get $x)))
+       (i64.extend_i32_u (i32.add (i32.wrap_i64 (global.get $g64)) (i32.const 1)))
+       (i64.or))
+     (func (export "wrap-block") (param $x i32) (param $y i64) (result i64)
+       (i64.extend_i32_u (block (result i32) (i32.wrap_i64 (local.get $y)) (br_if 0 (local.get $x)))))
+     (func (export "wrap-branch") (param $x i32) (param $y i64) (result i64)
+       (if (result i64) (i32.wrap_i64 (local.get $y)) (then (i64.const 1)) (else (i64.const 2))))
+     (func (export "wrap-table") (param $x i32) (param $y i64) (result i64)
+       (block (block (block (br_table 0 1 2 (i32.wrap_i64 (local.get $y)))) (return (i64.const 10))) (return (i64.const 11)))
+       (i64.const 12))
+     (func (export "wrap-convert") (param $x i32) (param $y i64) (result i64)
+       (i64.trunc_f64_s (f64.convert_i32_u (i32.wrap_i64 (local.get $y)))))
+     (func (export "load-below") (param $x i32) (param $y i64) (result i64)
+       (i64.load8_u (i32.add (local.get $x) (i32.const -8))))
+     (func (export "load-below-offset") (param $x i32) (param $y i64) (result i64)
+       (i64.load8_u offset=8 (i32.add (local.get $x) (i32.const -8))))
+     (func (export "load-indexed-below") (param $x i32) (param $y i64) (result i64)
+       (i64.load8_u offset=4
+         (i32.add (i32.add (local.get $x) (i32.mul (i32.wrap_i64 (local.get $y)) (i32.const 4))) (i32.const -4))))
+     (func (export "load-const") (param $x i32) (param $y i64) (result i64) (i64.load32_u offset=2 (i32.const 1)))
+     (func (export "load-const-end") (param $x i32) (param $y i64) (result i64) (i64.load32_u offset=65532 (i32.const 1)))
+     (func (export "get-before-set") (param $x i32) (param $y i64) (result i64)
+       (i64.sub (local.get $y) (block (result i64) (local.set $y (i64.add (local.get $y) (i64.const 3))) (local.get $y))))
+     (func (export "get-before-tee") (param $x i32) (param $y i64) (result i64)
+       (i64.sub (i64.add (local.get $y) (i64.const 100)) (local.tee $y (i64.shl (local.get $y) (i64.const 1)))))
+     (func (export "get-before-if") (param $x i32) (param $y i64) (result i64)
+       (local.get $y) (if (local.get $x) (then (local.set $y (i64.const 9)))) (i64.mul (local.get $y)))
+     (func (export "branch-moves") (param $x i32) (param $y i64) (result i64)
+       (block (result i64 i64)
+         (i64.const 1000) (i64.add (local.get $y) (i64.const 1)) (local.get $y)
+         (br_if 0 (local.get $x)) (i64.add))
+       (i64.sub))
+     (func (export "branch-many") (param $x i32) (param $y i64) (result i64)
+       (block (result i64 i64 i64 i64 i64 i64 i64 i64 i64 i64)
+         (i64.const 7)
+         (i64.const 1) (local.get $y) (i64.const 3) (i64.const 4) (i64.const 5) (i64.const 6) (i64.const 7) (i64.const 8)
+         (i64.const 9) (i64.add (local.get $y) (i64.const 10))
+         (br_if 0 (local.get $x))
+         (drop) (drop) (i64.const 20) (i64.const 30)
+         (br 0))
+       (i64.add) (i64.add) (i64.add) (i64.add) (i64.add) (i64.add) (i64.add) (i64.add) (i64.sub))
+     (func (export "loop-params") (param $x i32) (param $y i64) (result i64)
+       (i64.const 1) (local.get $y)
+       (loop (param i64 i64) (result i64)
+         (local.set $y) (i64.mul (i64.const 3)) (i64.sub (local.get $y) (i64.const 1))
+         (br_if 0 (i64.gt_s (local.tee $y (i64.sub (local.get $y) (i64.const 1))) (i64.const 0)))
+         (drop)))
+     (func (export "nan-branch") (param $x i32) (param $y i64) (result i64)
+       (if (result i64) (f64.lt (f64.reinterpret_i64 (local.get $y)) (f64.const 1)) (then (i64.const 1)) (else (i64.const 2)))
+       (if (result i64) (i32.eqz (f64.ge (f64.reinterpret_i64 (local.get $y)) (f64.const 1))) (then (i64.const 10)) (else (i64.const 20)))
+       (i64.add))
+     (func (export "masked") (param $x i32) (param $y i64) (result i64)
+       (i64.or (i64.extend_i32_u (i32.and (i32.load16_s (local.get $x)) (i32.const 0xffff)))
+               (i64.shl (i64.extend_i32_u (i32.and (i32.load8_u (local.get $x)) (i32.const 0x7f))) (i64.const 32))))
+     (func (export "dropped-trap") (param $x i32) (param $y i64) (result i64)
+       (drop (i32.div_u (i32.const 1) (local.get $x))) (local.get $y))
+     (func (export "constants") (param $x i32) (param $y i64) (result i64)
+       (i64.sub (i64.add (i64.const 0x100000000) (i64.const 5)) (i64.extend_i32_s (i32.sub (i32.const 3) (i32.const 10)))))
+   ) */
+static const uint8_t wasm_test_lower_sections[] = {
+    0x01, 0x28, 0x06, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x00, 0x01, 0x7F, 0x60, 0x02, 0x7F, 0x7E, 0x01,
+    0x7E, 0x60, 0x00, 0x02, 0x7E, 0x7E, 0x60, 0x00, 0x0A, 0x7E, 0x7E, 0x7E, 0x7E, 0x7E, 0x7E, 0x7E, 0x7E,
+    0x7E, 0x7E, 0x60, 0x02, 0x7E, 0x7E, 0x01, 0x7E, 0x03, 0x27, 0x26, 0x00, 0x01, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02,
+    0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x02, 0x05, 0x03,
+    0x01, 0x00, 0x01, 0x06, 0x0B, 0x02, 0x7E, 0x01, 0x42, 0x7F, 0x0B, 0x7F, 0x01, 0x41, 0x00, 0x0B, 0x07,
+    0x95, 0x04, 0x24, 0x0E, 0x63, 0x61, 0x6C, 0x6C, 0x2D, 0x61, 0x66, 0x74, 0x65, 0x72, 0x2D, 0x73, 0x75,
+    0x6D, 0x00, 0x02, 0x0E, 0x73, 0x69, 0x7A, 0x65, 0x2D, 0x61, 0x66, 0x74, 0x65, 0x72, 0x2D, 0x73, 0x75,
+    0x6D, 0x00, 0x03, 0x10, 0x67, 0x6C, 0x6F, 0x62, 0x61, 0x6C, 0x2D, 0x61, 0x66, 0x74, 0x65, 0x72, 0x2D,
+    0x73, 0x75, 0x6D, 0x00, 0x04, 0x12, 0x73, 0x74, 0x6F, 0x72, 0x65, 0x2D, 0x63, 0x6F, 0x6E, 0x73, 0x74,
+    0x2D, 0x61, 0x74, 0x2D, 0x73, 0x75, 0x6D, 0x00, 0x05, 0x12, 0x73, 0x74, 0x6F, 0x72, 0x65, 0x2D, 0x6C,
+    0x6F, 0x63, 0x61, 0x6C, 0x2D, 0x61, 0x74, 0x2D, 0x73, 0x75, 0x6D, 0x00, 0x06, 0x0B, 0x77, 0x72, 0x61,
+    0x70, 0x2D, 0x65, 0x78, 0x74, 0x65, 0x6E, 0x64, 0x00, 0x07, 0x0D, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x65,
+    0x78, 0x74, 0x65, 0x6E, 0x64, 0x2D, 0x73, 0x00, 0x08, 0x08, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x73, 0x68,
+    0x72, 0x00, 0x09, 0x08, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x64, 0x69, 0x76, 0x00, 0x0A, 0x07, 0x77, 0x72,
+    0x61, 0x70, 0x2D, 0x65, 0x71, 0x00, 0x0B, 0x08, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x65, 0x71, 0x7A, 0x00,
+    0x0C, 0x0B, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x73, 0x65, 0x6C, 0x65, 0x63, 0x74, 0x00, 0x0D, 0x0C, 0x77,
+    0x72, 0x61, 0x70, 0x2D, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x00, 0x0E, 0x08, 0x77, 0x72, 0x61,
+    0x70, 0x2D, 0x61, 0x72, 0x67, 0x00, 0x0F, 0x08, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x74, 0x65, 0x65, 0x00,
+    0x10, 0x0B, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x67, 0x6C, 0x6F, 0x62, 0x61, 0x6C, 0x00, 0x11, 0x0F, 0x77,
+    0x72, 0x61, 0x70, 0x2D, 0x67, 0x6C, 0x6F, 0x62, 0x61, 0x6C, 0x2D, 0x61, 0x64, 0x64, 0x00, 0x12, 0x0A,
+    0x77, 0x72, 0x61, 0x70, 0x2D, 0x62, 0x6C, 0x6F, 0x63, 0x6B, 0x00, 0x13, 0x0B, 0x77, 0x72, 0x61, 0x70,
+    0x2D, 0x62, 0x72, 0x61, 0x6E, 0x63, 0x68, 0x00, 0x14, 0x0A, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x74, 0x61,
+    0x62, 0x6C, 0x65, 0x00, 0x15, 0x0C, 0x77, 0x72, 0x61, 0x70, 0x2D, 0x63, 0x6F, 0x6E, 0x76, 0x65, 0x72,
+    0x74, 0x00, 0x16, 0x0A, 0x6C, 0x6F, 0x61, 0x64, 0x2D, 0x62, 0x65, 0x6C, 0x6F, 0x77, 0x00, 0x17, 0x11,
+    0x6C, 0x6F, 0x61, 0x64, 0x2D, 0x62, 0x65, 0x6C, 0x6F, 0x77, 0x2D, 0x6F, 0x66, 0x66, 0x73, 0x65, 0x74,
+    0x00, 0x18, 0x12, 0x6C, 0x6F, 0x61, 0x64, 0x2D, 0x69, 0x6E, 0x64, 0x65, 0x78, 0x65, 0x64, 0x2D, 0x62,
+    0x65, 0x6C, 0x6F, 0x77, 0x00, 0x19, 0x0A, 0x6C, 0x6F, 0x61, 0x64, 0x2D, 0x63, 0x6F, 0x6E, 0x73, 0x74,
+    0x00, 0x1A, 0x0E, 0x6C, 0x6F, 0x61, 0x64, 0x2D, 0x63, 0x6F, 0x6E, 0x73, 0x74, 0x2D, 0x65, 0x6E, 0x64,
+    0x00, 0x1B, 0x0E, 0x67, 0x65, 0x74, 0x2D, 0x62, 0x65, 0x66, 0x6F, 0x72, 0x65, 0x2D, 0x73, 0x65, 0x74,
+    0x00, 0x1C, 0x0E, 0x67, 0x65, 0x74, 0x2D, 0x62, 0x65, 0x66, 0x6F, 0x72, 0x65, 0x2D, 0x74, 0x65, 0x65,
+    0x00, 0x1D, 0x0D, 0x67, 0x65, 0x74, 0x2D, 0x62, 0x65, 0x66, 0x6F, 0x72, 0x65, 0x2D, 0x69, 0x66, 0x00,
+    0x1E, 0x0C, 0x62, 0x72, 0x61, 0x6E, 0x63, 0x68, 0x2D, 0x6D, 0x6F, 0x76, 0x65, 0x73, 0x00, 0x1F, 0x0B,
+    0x62, 0x72, 0x61, 0x6E, 0x63, 0x68, 0x2D, 0x6D, 0x61, 0x6E, 0x79, 0x00, 0x20, 0x0B, 0x6C, 0x6F, 0x6F,
+    0x70, 0x2D, 0x70, 0x61, 0x72, 0x61, 0x6D, 0x73, 0x00, 0x21, 0x0A, 0x6E, 0x61, 0x6E, 0x2D, 0x62, 0x72,
+    0x61, 0x6E, 0x63, 0x68, 0x00, 0x22, 0x06, 0x6D, 0x61, 0x73, 0x6B, 0x65, 0x64, 0x00, 0x23, 0x0C, 0x64,
+    0x72, 0x6F, 0x70, 0x70, 0x65, 0x64, 0x2D, 0x74, 0x72, 0x61, 0x70, 0x00, 0x24, 0x09, 0x63, 0x6F, 0x6E,
+    0x73, 0x74, 0x61, 0x6E, 0x74, 0x73, 0x00, 0x25, 0x0A, 0xF3, 0x04, 0x26, 0x04, 0x00, 0x20, 0x00, 0x0B,
+    0x04, 0x00, 0x41, 0x07, 0x0B, 0x0F, 0x00, 0x20, 0x00, 0x10, 0x00, 0x41, 0x03, 0x10, 0x00, 0x6A, 0x10,
+    0x01, 0x6A, 0xAD, 0x0B, 0x0F, 0x00, 0x20, 0x00, 0x10, 0x00, 0x41, 0x08, 0x10, 0x00, 0x6A, 0x3F, 0x00,
+    0x6B, 0xAD, 0x0B, 0x13, 0x00, 0x41, 0x05, 0x24, 0x01, 0x20, 0x00, 0x10, 0x00, 0x41, 0x08, 0x10, 0x00,
+    0x6A, 0x23, 0x01, 0x73, 0xAD, 0x0B, 0x1E, 0x00, 0x20, 0x00, 0x10, 0x00, 0x41, 0x08, 0x10, 0x00, 0x6A,
+    0x42, 0xBC, 0xB5, 0xE2, 0xB3, 0xC5, 0xC6, 0x04, 0x37, 0x03, 0x40, 0x20, 0x00, 0x41, 0x08, 0x6A, 0x29,
+    0x03, 0x40, 0x0B, 0x15, 0x00, 0x20, 0x00, 0x10, 0x00, 0x41, 0x08, 0x10, 0x00, 0x6A, 0x20, 0x01, 0x37,
+    0x03, 0x40, 0x20, 0x00, 0x29, 0x03, 0x48, 0x0B, 0x06, 0x00, 0x20, 0x01, 0xA7, 0xAD, 0x0B, 0x06, 0x00,
+    0x20, 0x01, 0xA7, 0xAC, 0x0B, 0x09, 0x00, 0x20, 0x01, 0xA7, 0x41, 0x01, 0x76, 0xAD, 0x0B, 0x09, 0x00,
+    0x20, 0x01, 0xA7, 0x41, 0x02, 0x6E, 0xAD, 0x0B, 0x09, 0x00, 0x20, 0x01, 0xA7, 0x41, 0x05, 0x46, 0xAD,
+    0x0B, 0x07, 0x00, 0x20, 0x01, 0xA7, 0x45, 0xAD, 0x0B, 0x0C, 0x00, 0x20, 0x01, 0xA7, 0x41, 0x00, 0x20,
+    0x01, 0xA7, 0x1B, 0xAD, 0x0B, 0x08, 0x00, 0x20, 0x01, 0xA7, 0x31, 0x00, 0x00, 0x0B, 0x08, 0x00, 0x20,
+    0x01, 0xA7, 0x10, 0x00, 0xAD, 0x0B, 0x0C, 0x00, 0x20, 0x01, 0xA7, 0x22, 0x00, 0xAD, 0x20, 0x00, 0xAD,
+    0x7C, 0x0B, 0x0A, 0x00, 0x20, 0x01, 0xA7, 0x24, 0x01, 0x23, 0x01, 0xAD, 0x0B, 0x11, 0x00, 0x23, 0x00,
+    0xA7, 0x20, 0x00, 0x6A, 0xAD, 0x23, 0x00, 0xA7, 0x41, 0x01, 0x6A, 0xAD, 0x84, 0x0B, 0x0D, 0x00, 0x02,
+    0x7F, 0x20, 0x01, 0xA7, 0x20, 0x00, 0x0D, 0x00, 0x0B, 0xAD, 0x0B, 0x0D, 0x00, 0x20, 0x01, 0xA7, 0x04,
+    0x7E, 0x42, 0x01, 0x05, 0x42, 0x02, 0x0B, 0x0B, 0x1B, 0x00, 0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x20,
+    0x01, 0xA7, 0x0E, 0x02, 0x00, 0x01, 0x02, 0x0B, 0x42, 0x0A, 0x0F, 0x0B, 0x42, 0x0B, 0x0F, 0x0B, 0x42,
+    0x0C, 0x0B, 0x07, 0x00, 0x20, 0x01, 0xA7, 0xB8, 0xB0, 0x0B, 0x0A, 0x00, 0x20, 0x00, 0x41, 0x78, 0x6A,
+    0x31, 0x00, 0x00, 0x0B, 0x0A, 0x00, 0x20, 0x00, 0x41, 0x78, 0x6A, 0x31, 0x00, 0x08, 0x0B, 0x11, 0x00,
+    0x20, 0x00, 0x20, 0x01, 0xA7, 0x41, 0x04, 0x6C, 0x6A, 0x41, 0x7C, 0x6A, 0x31, 0x00, 0x04, 0x0B, 0x07,
+    0x00, 0x41, 0x01, 0x35, 0x02, 0x02, 0x0B, 0x09, 0x00, 0x41, 0x01, 0x35, 0x02, 0xFC, 0xFF, 0x03, 0x0B,
+    0x11, 0x00, 0x20, 0x01, 0x02, 0x7E, 0x20, 0x01, 0x42, 0x03, 0x7C, 0x21, 0x01, 0x20, 0x01, 0x0B, 0x7D,
+    0x0B, 0x10, 0x00, 0x20, 0x01, 0x42, 0xE4, 0x00, 0x7C, 0x20, 0x01, 0x42, 0x01, 0x86, 0x22, 0x01, 0x7D,
+    0x0B, 0x10, 0x00, 0x20, 0x01, 0x20, 0x00, 0x04, 0x40, 0x42, 0x09, 0x21, 0x01, 0x0B, 0x20, 0x01, 0x7E,
+    0x0B, 0x15, 0x00, 0x02, 0x03, 0x42, 0xE8, 0x07, 0x20, 0x01, 0x42, 0x01, 0x7C, 0x20, 0x01, 0x20, 0x00,
+    0x0D, 0x00, 0x7C, 0x0B, 0x7D, 0x0B, 0x33, 0x00, 0x02, 0x04, 0x42, 0x07, 0x42, 0x01, 0x20, 0x01, 0x42,
+    0x03, 0x42, 0x04, 0x42, 0x05, 0x42, 0x06, 0x42, 0x07, 0x42, 0x08, 0x42, 0x09, 0x20, 0x01, 0x42, 0x0A,
+    0x7C, 0x20, 0x00, 0x0D, 0x00, 0x1A, 0x1A, 0x42, 0x14, 0x42, 0x1E, 0x0C, 0x00, 0x0B, 0x7C, 0x7C, 0x7C,
+    0x7C, 0x7C, 0x7C, 0x7C, 0x7C, 0x7D, 0x0B, 0x20, 0x00, 0x42, 0x01, 0x20, 0x01, 0x03, 0x05, 0x21, 0x01,
+    0x42, 0x03, 0x7E, 0x20, 0x01, 0x42, 0x01, 0x7D, 0x20, 0x01, 0x42, 0x01, 0x7D, 0x22, 0x01, 0x42, 0x00,
+    0x55, 0x0D, 0x00, 0x1A, 0x0B, 0x0B, 0x2E, 0x00, 0x20, 0x01, 0xBF, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0xF0, 0x3F, 0x63, 0x04, 0x7E, 0x42, 0x01, 0x05, 0x42, 0x02, 0x0B, 0x20, 0x01, 0xBF, 0x44, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F, 0x66, 0x45, 0x04, 0x7E, 0x42, 0x0A, 0x05, 0x42, 0x14, 0x0B,
+    0x7C, 0x0B, 0x1B, 0x00, 0x20, 0x00, 0x2E, 0x01, 0x00, 0x41, 0xFF, 0xFF, 0x03, 0x71, 0xAD, 0x20, 0x00,
+    0x2D, 0x00, 0x00, 0x41, 0xFF, 0x00, 0x71, 0xAD, 0x42, 0x20, 0x86, 0x84, 0x0B, 0x0A, 0x00, 0x41, 0x01,
+    0x20, 0x00, 0x6E, 0x1A, 0x20, 0x01, 0x0B, 0x12, 0x00, 0x42, 0x80, 0x80, 0x80, 0x80, 0x10, 0x42, 0x05,
+    0x7C, 0x41, 0x03, 0x41, 0x0A, 0x6B, 0xAC, 0x7D, 0x0B, 0x0B, 0x1C, 0x01, 0x00, 0x41, 0x00, 0x0B, 0x16,
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11,
+    0x12, 0x13, 0x14, 0xFF, 0x80,
+};
+
+typedef struct wasm_test_lower_case_t {
+    const char* name;
+    int32_t x;
+    int64_t y;
+    wasm_error_t err;
+    int64_t expected;
+} wasm_test_lower_case_t;
+
+TEST(test_lowering_keeps_operand_values) {
+    static const wasm_test_lower_case_t cases[] = {
+        { "call-after-sum", 10, 0, WASM_OK, 20 },
+        { "size-after-sum", 10, 0, WASM_OK, 17 },
+        { "global-after-sum", 16, 0, WASM_OK, 29 },
+        { "store-const-at-sum", 8, 0, WASM_OK, INT64_C(20015998343868) },
+        { "store-local-at-sum", 8, INT64_C(-81985529216486896), WASM_OK, INT64_C(-81985529216486896) },
+        { "wrap-extend", 0, INT64_C(-4294967291), WASM_OK, 5 },
+        { "wrap-extend", 0, INT64_C(4294967295), WASM_OK, INT64_C(4294967295) },
+        { "wrap-extend-s", 0, INT64_C(4294967295), WASM_OK, -1 },
+        { "wrap-shr", 0, INT64_C(-4294967291), WASM_OK, 2 },
+        { "wrap-div", 0, INT64_C(-4294967291), WASM_OK, 2 },
+        { "wrap-eq", 0, INT64_C(-4294967291), WASM_OK, 1 },
+        { "wrap-eqz", 0, INT64_C(4294967296), WASM_OK, 1 },
+        { "wrap-select", 0, INT64_C(-4294967291), WASM_OK, 5 },
+        { "wrap-select", 0, INT64_C(4294967296), WASM_OK, 0 },
+        { "wrap-address", 0, INT64_C(-4294967291), WASM_OK, 6 },
+        { "wrap-arg", 0, INT64_C(-4294967291), WASM_OK, 5 },
+        { "wrap-tee", 0, INT64_C(-4294967291), WASM_OK, 10 },
+        { "wrap-global", 0, INT64_C(-4294967291), WASM_OK, 5 },
+        { "wrap-global-add", 1, 0, WASM_OK, 0 },
+        { "wrap-block", 0, INT64_C(-4294967291), WASM_OK, 5 },
+        { "wrap-block", 1, INT64_C(-4294967291), WASM_OK, 5 },
+        { "wrap-branch", 0, INT64_C(4294967296), WASM_OK, 2 },
+        { "wrap-branch", 0, INT64_C(4294967297), WASM_OK, 1 },
+        { "wrap-table", 0, INT64_C(4294967296), WASM_OK, 10 },
+        { "wrap-table", 0, INT64_C(4294967297), WASM_OK, 11 },
+        { "wrap-table", 0, -1, WASM_OK, 12 },
+        { "wrap-convert", 0, INT64_C(-4294967291), WASM_OK, 5 },
+        { "load-below", 16, 0, WASM_OK, 9 },
+        { "load-below", 0, 0, WASM_ERR_OUT_OF_BOUNDS, 0 },
+        { "load-below-offset", 16, 0, WASM_OK, 17 },
+        { "load-below-offset", 0, 0, WASM_ERR_OUT_OF_BOUNDS, 0 },
+        { "load-indexed-below", 4, 2, WASM_OK, 13 },
+        { "load-indexed-below", 0, 0, WASM_ERR_OUT_OF_BOUNDS, 0 },
+        { "load-indexed-below", 0, 1, WASM_OK, 5 },
+        { "load-const", 0, 0, WASM_OK, 117835012 },
+        { "load-const-end", 0, 0, WASM_ERR_OUT_OF_BOUNDS, 0 },
+        { "get-before-set", 0, 5, WASM_OK, -3 },
+        { "get-before-tee", 0, 5, WASM_OK, 95 },
+        { "get-before-if", 0, 5, WASM_OK, 25 },
+        { "get-before-if", 1, 5, WASM_OK, 45 },
+        { "branch-moves", 0, 5, WASM_OK, 989 },
+        { "branch-moves", 1, 5, WASM_OK, 1 },
+        { "branch-many", 0, 5, WASM_OK, -87 },
+        { "branch-many", 1, 5, WASM_OK, -61 },
+        { "loop-params", 0, 4, WASM_OK, 81 },
+        { "nan-branch", 0, INT64_C(9221120237041090560), WASM_OK, 12 },
+        { "nan-branch", 0, 0, WASM_OK, 11 },
+        { "nan-branch", 0, INT64_C(4611686018427387904), WASM_OK, 22 },
+        { "masked", 20, 0, WASM_OK, INT64_C(545460879615) },
+        { "masked", 19, 0, WASM_OK, INT64_C(85899411220) },
+        { "dropped-trap", 0, 5, WASM_ERR_DIV_BY_ZERO, 0 },
+        { "dropped-trap", 1, 5, WASM_OK, 5 },
+        { "constants", 0, 0, WASM_OK, INT64_C(4294967308) },
+    };
+    size_t i;
+
+    for (i = 0; i < COUNTOF(cases); i++) {
+        wasm_runtime_t rt;
+        wasm_module_t* m;
+        wasm_value_t args[2];
+        wasm_value_t result = wasm_i64(0);
+        wasm_error_t err;
+
+        wasm_init(&rt);
+        m = wasm_test_load_sections(&rt, wasm_test_lower_sections, sizeof(wasm_test_lower_sections));
+        CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+        if (m) {
+            args[0] = wasm_i32(cases[i].x);
+            args[1] = wasm_i64(cases[i].y);
+            err = wasm_call(m, cases[i].name, args, 2, &result, 1);
+            CHECK_MSG(t, err == cases[i].err, "%s(%d, %lld): got %d: %s", cases[i].name, (int)cases[i].x,
+                      (long long)cases[i].y, (int)err, rt.error_msg);
+            if (err == WASM_OK)
+                CHECK_MSG(t, result.of.i64 == cases[i].expected, "%s(%d, %lld): expected %lld, got %lld",
+                          cases[i].name, (int)cases[i].x, (long long)cases[i].y, (long long)cases[i].expected,
+                          (long long)result.of.i64);
+        }
+        wasm_module_free(m);
+        wasm_destroy(&rt);
+    }
+}
+
+/* Appends the sections before the code of a module that exports "run", (func (param i64) (result i64)). */
+static void wasm_test_emit_run_i64(wasm_builder_t* mod) {
+    static const uint8_t sections[] = {
+        0x01, 0x06, 0x01, 0x60, 0x01, 0x7E, 0x01, 0x7E, 0x03, 0x02, 0x01, 0x00,
+        0x07, 0x07, 0x01, 0x03, 0x72, 0x75, 0x6E, 0x00, 0x00,
+    };
+
+    emit_header(mod);
+    emit_bytes(mod, sections, sizeof(sections));
+}
+
+TEST(test_lowering_keeps_pending_operands_of_deep_stacks) {
+    const uint32_t depth = 600;
+    wasm_builder_t mod = { 0 };
+    wasm_builder_t sec = { 0 };
+    wasm_builder_t body = { 0 };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm_value_t arg = wasm_i64(5);
+    wasm_value_t result = wasm_i64(0);
+    uint32_t i;
+
+    emit_leb128_u32(&body, 0);
+    for (i = 0; i < depth; i++) {
+        emit(&body, 0x20);
+        emit(&body, 0x00);
+    }
+    emit(&body, 0x42);
+    emit(&body, 0x07);
+    emit(&body, 0x21);
+    emit(&body, 0x00);
+    for (i = 1; i < depth; i++) emit(&body, 0x7C);
+    emit(&body, 0x20);
+    emit(&body, 0x00);
+    emit(&body, 0x7D);
+    emit(&body, 0x0B);
+    emit_leb128_u32(&sec, 1);
+    emit_leb128_u32(&sec, body.len);
+    emit_bytes(&sec, body.buf, body.len);
+    wasm_test_emit_run_i64(&mod);
+    emit_section(&mod, 10, sec.buf, sec.len);
+
+    wasm_init(&rt);
+    m = wasm_load(&rt, mod.buf, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    if (m) {
+        WASM_CHECK_OK(t, wasm_call(m, "run", &arg, 1, &result, 1));
+        WASM_CHECK_I64(t, result.of.i64, 5 * (int64_t)depth - 7);
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
+/* (module
+     (type $f3 (func (param i64 i32 f64) (result i64)))
+     (memory 1)
+     (table funcref (elem $mix $pair))
+     (global $g (mut i64) (i64.const 0))
+     (func $mix (type $f3) (i64.add (local.get 0) (i64.add (i64.extend_i32_s (local.get 1)) (i64.trunc_f64_s (local.get 2)))))
+     (func $pair (param i64) (result i64 i64) (local.get 0) (i64.add (local.get 0) (i64.const 1)))
+     (func $wide (export "wide") (param $x i32) (param $y i64) (result i64 i64) (local (; count x i64 ;)) (local $i i32) (local $a i64) (local $d f64) (local $s f32)
+       (local.set $a (i64.mul (local.get $y) (i64.const 3)))
+       (local.set $d (f64.add (f64.convert_i64_s (local.get $a)) (f64.const 0.5)))
+       (local.set $s (f32.neg (f32.convert_i32_s (local.get $x))))
+       (local.set $i (i32.const 4))
+       (loop $l
+         (i64.store offset=8 (i32.add (local.get $x) (i32.mul (local.get $i) (i32.const 8))) (local.get $a))
+         (local.set $a (i64.add (local.get $a) (i64.load offset=8 (i32.add (local.get $x) (i32.mul (local.get $i) (i32.const 8))))))
+         (br_if $l (local.tee $i (i32.sub (local.get $i) (i32.const 1)))))
+       (local.set $a (select (local.get $a) (local.get $y) (i32.eqz (local.get $i))))
+       (global.set $g (local.get $a))
+       (local.set $a (call $mix (local.get $a) (local.get $x) (local.get $d)))
+       (local.set $a (call_indirect (type $f3) (local.get $a) (i32.trunc_f32_s (local.get $s)) (f64.abs (local.get $d)) (local.get $i)))
+       (call $pair (local.get $a))
+       (local.set $y) (local.set $a)
+       (block $b2 (block $b1 (block $b0 (br_table $b0 $b1 $b2 (local.get $x))) (local.set $a (i64.add (local.get $a) (i64.const 100))))
+         (local.set $a (i64.add (local.get $a) (i64.const 1000))))
+       (memory.fill (i32.const 200) (local.get $x) (i32.const 16))
+       (memory.copy (i32.const 300) (i32.const 200) (local.get $x))
+       (if (result i64 i64) (f64.gt (local.get $d) (f64.const 1000))
+         (then (local.get $a) (local.get $y))
+         (else (i64.sub (local.get $a) (global.get $g)) (i64.add (local.get $y) (i64.load8_u (i32.const 300))))))
+     (func (export "tail") (param $x i32) (param $y i64) (result i64) (local (; count x i64 ;)) (local $a i64) (local $d f64)
+       (local.set $a (local.get $y)) (local.set $d (f64.const 2))
+       (if (local.get $x) (then (return_call $mix (local.get $a) (local.get $x) (local.get $d))))
+       (return_call_indirect (type $f3) (local.get $a) (i32.const 1) (local.get $d) (local.get $x)))
+   ) */
+static const uint8_t wasm_test_wide_sections[] = { /* count is 70000 */
+    0x01, 0x20, 0x05, 0x60, 0x03, 0x7E, 0x7F, 0x7C, 0x01, 0x7E, 0x60, 0x01, 0x7E, 0x02, 0x7E, 0x7E, 0x60,
+    0x02, 0x7F, 0x7E, 0x02, 0x7E, 0x7E, 0x60, 0x00, 0x02, 0x7E, 0x7E, 0x60, 0x02, 0x7F, 0x7E, 0x01, 0x7E,
+    0x03, 0x05, 0x04, 0x00, 0x01, 0x02, 0x04, 0x04, 0x05, 0x01, 0x70, 0x01, 0x02, 0x02, 0x05, 0x03, 0x01,
+    0x00, 0x01, 0x06, 0x06, 0x01, 0x7E, 0x01, 0x42, 0x00, 0x0B, 0x07, 0x0F, 0x02, 0x04, 0x77, 0x69, 0x64,
+    0x65, 0x00, 0x02, 0x04, 0x74, 0x61, 0x69, 0x6C, 0x00, 0x03, 0x09, 0x0A, 0x01, 0x02, 0x00, 0x41, 0x00,
+    0x0B, 0x00, 0x02, 0x00, 0x01, 0x0A, 0xF6, 0x02, 0x04, 0x0C, 0x00, 0x20, 0x00, 0x20, 0x01, 0xAC, 0x20,
+    0x02, 0xB0, 0x7C, 0x7C, 0x0B, 0x09, 0x00, 0x20, 0x00, 0x20, 0x00, 0x42, 0x01, 0x7C, 0x0B, 0xA0, 0x02,
+    0x05, 0xF0, 0xA2, 0x04, 0x7E, 0x01, 0x7F, 0x01, 0x7E, 0x01, 0x7C, 0x01, 0x7D, 0x20, 0x01, 0x42, 0x03,
+    0x7E, 0x21, 0xF3, 0xA2, 0x04, 0x20, 0xF3, 0xA2, 0x04, 0xB9, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xE0, 0x3F, 0xA0, 0x21, 0xF4, 0xA2, 0x04, 0x20, 0x00, 0xB2, 0x8C, 0x21, 0xF5, 0xA2, 0x04, 0x41, 0x04,
+    0x21, 0xF2, 0xA2, 0x04, 0x03, 0x40, 0x20, 0x00, 0x20, 0xF2, 0xA2, 0x04, 0x41, 0x08, 0x6C, 0x6A, 0x20,
+    0xF3, 0xA2, 0x04, 0x37, 0x03, 0x08, 0x20, 0xF3, 0xA2, 0x04, 0x20, 0x00, 0x20, 0xF2, 0xA2, 0x04, 0x41,
+    0x08, 0x6C, 0x6A, 0x29, 0x03, 0x08, 0x7C, 0x21, 0xF3, 0xA2, 0x04, 0x20, 0xF2, 0xA2, 0x04, 0x41, 0x01,
+    0x6B, 0x22, 0xF2, 0xA2, 0x04, 0x0D, 0x00, 0x0B, 0x20, 0xF3, 0xA2, 0x04, 0x20, 0x01, 0x20, 0xF2, 0xA2,
+    0x04, 0x45, 0x1B, 0x21, 0xF3, 0xA2, 0x04, 0x20, 0xF3, 0xA2, 0x04, 0x24, 0x00, 0x20, 0xF3, 0xA2, 0x04,
+    0x20, 0x00, 0x20, 0xF4, 0xA2, 0x04, 0x10, 0x00, 0x21, 0xF3, 0xA2, 0x04, 0x20, 0xF3, 0xA2, 0x04, 0x20,
+    0xF5, 0xA2, 0x04, 0xA8, 0x20, 0xF4, 0xA2, 0x04, 0x99, 0x20, 0xF2, 0xA2, 0x04, 0x11, 0x00, 0x00, 0x21,
+    0xF3, 0xA2, 0x04, 0x20, 0xF3, 0xA2, 0x04, 0x10, 0x01, 0x21, 0x01, 0x21, 0xF3, 0xA2, 0x04, 0x02, 0x40,
+    0x02, 0x40, 0x02, 0x40, 0x20, 0x00, 0x0E, 0x02, 0x00, 0x01, 0x02, 0x0B, 0x20, 0xF3, 0xA2, 0x04, 0x42,
+    0xE4, 0x00, 0x7C, 0x21, 0xF3, 0xA2, 0x04, 0x0B, 0x20, 0xF3, 0xA2, 0x04, 0x42, 0xE8, 0x07, 0x7C, 0x21,
+    0xF3, 0xA2, 0x04, 0x0B, 0x41, 0xC8, 0x01, 0x20, 0x00, 0x41, 0x10, 0xFC, 0x0B, 0x00, 0x41, 0xAC, 0x02,
+    0x41, 0xC8, 0x01, 0x20, 0x00, 0xFC, 0x0A, 0x00, 0x00, 0x20, 0xF4, 0xA2, 0x04, 0x44, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x40, 0x8F, 0x40, 0x64, 0x04, 0x03, 0x20, 0xF3, 0xA2, 0x04, 0x20, 0x01, 0x05, 0x20, 0xF3,
+    0xA2, 0x04, 0x23, 0x00, 0x7D, 0x20, 0x01, 0x41, 0xAC, 0x02, 0x31, 0x00, 0x00, 0x7C, 0x0B, 0x0B, 0x3B,
+    0x02, 0xF1, 0xA2, 0x04, 0x7E, 0x01, 0x7C, 0x20, 0x01, 0x21, 0xF2, 0xA2, 0x04, 0x44, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x40, 0x21, 0xF3, 0xA2, 0x04, 0x20, 0x00, 0x04, 0x40, 0x20, 0xF2, 0xA2, 0x04,
+    0x20, 0x00, 0x20, 0xF3, 0xA2, 0x04, 0x12, 0x00, 0x0B, 0x20, 0xF2, 0xA2, 0x04, 0x41, 0x01, 0x20, 0xF3,
+    0xA2, 0x04, 0x20, 0x00, 0x13, 0x00, 0x00, 0x0B,
+};
+static const uint8_t wasm_test_wide_gap_sections[] = { /* count is 65530 */
+    0x01, 0x20, 0x05, 0x60, 0x03, 0x7E, 0x7F, 0x7C, 0x01, 0x7E, 0x60, 0x01, 0x7E, 0x02, 0x7E, 0x7E, 0x60,
+    0x02, 0x7F, 0x7E, 0x02, 0x7E, 0x7E, 0x60, 0x00, 0x02, 0x7E, 0x7E, 0x60, 0x02, 0x7F, 0x7E, 0x01, 0x7E,
+    0x03, 0x05, 0x04, 0x00, 0x01, 0x02, 0x04, 0x04, 0x05, 0x01, 0x70, 0x01, 0x02, 0x02, 0x05, 0x03, 0x01,
+    0x00, 0x01, 0x06, 0x06, 0x01, 0x7E, 0x01, 0x42, 0x00, 0x0B, 0x07, 0x0F, 0x02, 0x04, 0x77, 0x69, 0x64,
+    0x65, 0x00, 0x02, 0x04, 0x74, 0x61, 0x69, 0x6C, 0x00, 0x03, 0x09, 0x0A, 0x01, 0x02, 0x00, 0x41, 0x00,
+    0x0B, 0x00, 0x02, 0x00, 0x01, 0x0A, 0xF6, 0x02, 0x04, 0x0C, 0x00, 0x20, 0x00, 0x20, 0x01, 0xAC, 0x20,
+    0x02, 0xB0, 0x7C, 0x7C, 0x0B, 0x09, 0x00, 0x20, 0x00, 0x20, 0x00, 0x42, 0x01, 0x7C, 0x0B, 0xA0, 0x02,
+    0x05, 0xFA, 0xFF, 0x03, 0x7E, 0x01, 0x7F, 0x01, 0x7E, 0x01, 0x7C, 0x01, 0x7D, 0x20, 0x01, 0x42, 0x03,
+    0x7E, 0x21, 0xFD, 0xFF, 0x03, 0x20, 0xFD, 0xFF, 0x03, 0xB9, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0xE0, 0x3F, 0xA0, 0x21, 0xFE, 0xFF, 0x03, 0x20, 0x00, 0xB2, 0x8C, 0x21, 0xFF, 0xFF, 0x03, 0x41, 0x04,
+    0x21, 0xFC, 0xFF, 0x03, 0x03, 0x40, 0x20, 0x00, 0x20, 0xFC, 0xFF, 0x03, 0x41, 0x08, 0x6C, 0x6A, 0x20,
+    0xFD, 0xFF, 0x03, 0x37, 0x03, 0x08, 0x20, 0xFD, 0xFF, 0x03, 0x20, 0x00, 0x20, 0xFC, 0xFF, 0x03, 0x41,
+    0x08, 0x6C, 0x6A, 0x29, 0x03, 0x08, 0x7C, 0x21, 0xFD, 0xFF, 0x03, 0x20, 0xFC, 0xFF, 0x03, 0x41, 0x01,
+    0x6B, 0x22, 0xFC, 0xFF, 0x03, 0x0D, 0x00, 0x0B, 0x20, 0xFD, 0xFF, 0x03, 0x20, 0x01, 0x20, 0xFC, 0xFF,
+    0x03, 0x45, 0x1B, 0x21, 0xFD, 0xFF, 0x03, 0x20, 0xFD, 0xFF, 0x03, 0x24, 0x00, 0x20, 0xFD, 0xFF, 0x03,
+    0x20, 0x00, 0x20, 0xFE, 0xFF, 0x03, 0x10, 0x00, 0x21, 0xFD, 0xFF, 0x03, 0x20, 0xFD, 0xFF, 0x03, 0x20,
+    0xFF, 0xFF, 0x03, 0xA8, 0x20, 0xFE, 0xFF, 0x03, 0x99, 0x20, 0xFC, 0xFF, 0x03, 0x11, 0x00, 0x00, 0x21,
+    0xFD, 0xFF, 0x03, 0x20, 0xFD, 0xFF, 0x03, 0x10, 0x01, 0x21, 0x01, 0x21, 0xFD, 0xFF, 0x03, 0x02, 0x40,
+    0x02, 0x40, 0x02, 0x40, 0x20, 0x00, 0x0E, 0x02, 0x00, 0x01, 0x02, 0x0B, 0x20, 0xFD, 0xFF, 0x03, 0x42,
+    0xE4, 0x00, 0x7C, 0x21, 0xFD, 0xFF, 0x03, 0x0B, 0x20, 0xFD, 0xFF, 0x03, 0x42, 0xE8, 0x07, 0x7C, 0x21,
+    0xFD, 0xFF, 0x03, 0x0B, 0x41, 0xC8, 0x01, 0x20, 0x00, 0x41, 0x10, 0xFC, 0x0B, 0x00, 0x41, 0xAC, 0x02,
+    0x41, 0xC8, 0x01, 0x20, 0x00, 0xFC, 0x0A, 0x00, 0x00, 0x20, 0xFE, 0xFF, 0x03, 0x44, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x40, 0x8F, 0x40, 0x64, 0x04, 0x03, 0x20, 0xFD, 0xFF, 0x03, 0x20, 0x01, 0x05, 0x20, 0xFD,
+    0xFF, 0x03, 0x23, 0x00, 0x7D, 0x20, 0x01, 0x41, 0xAC, 0x02, 0x31, 0x00, 0x00, 0x7C, 0x0B, 0x0B, 0x3B,
+    0x02, 0xFB, 0xFF, 0x03, 0x7E, 0x01, 0x7C, 0x20, 0x01, 0x21, 0xFC, 0xFF, 0x03, 0x44, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x40, 0x21, 0xFD, 0xFF, 0x03, 0x20, 0x00, 0x04, 0x40, 0x20, 0xFC, 0xFF, 0x03,
+    0x20, 0x00, 0x20, 0xFD, 0xFF, 0x03, 0x12, 0x00, 0x0B, 0x20, 0xFC, 0xFF, 0x03, 0x41, 0x01, 0x20, 0xFD,
+    0xFF, 0x03, 0x20, 0x00, 0x13, 0x00, 0x00, 0x0B,
+};
+
+TEST(test_lowering_runs_wide_frames) {
+    static const struct {
+        int32_t x;
+        int64_t y;
+        int64_t first;
+        int64_t second;
+    } cases[] = { { 0, 7, 1142, 379 }, { 1, 7, 1042, 380 }, { 2, -9, 0, -429 }, { 3, 100000, 5400000, 5400001 } };
+    int k;
+
+    for (k = 0; k < 2; k++) {
+        const uint8_t* sections = k ? wasm_test_wide_gap_sections : wasm_test_wide_sections;
+        wasm_config_t cfg;
+        wasm_runtime_t rt;
+        wasm_module_t* m;
+        wasm_value_t args[2];
+        wasm_value_t results[2];
+        size_t i;
+
+        wasm_config_default(&cfg);
+        cfg.max_function_locals = 0;
+        wasm_init_config(&rt, &cfg);
+        m = wasm_test_load_sections(&rt, sections, k ? sizeof(wasm_test_wide_gap_sections)
+                                                     : sizeof(wasm_test_wide_sections));
+        CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+        for (i = 0; m && i < COUNTOF(cases); i++) {
+            memset(results, 0, sizeof(results));
+            args[0] = wasm_i32(cases[i].x);
+            args[1] = wasm_i64(cases[i].y);
+            WASM_CHECK_OK(t, wasm_call(m, "wide", args, 2, results, 2));
+            WASM_CHECK_I64(t, results[0].of.i64, cases[i].first);
+            WASM_CHECK_I64(t, results[1].of.i64, cases[i].second);
+        }
+        if (m) {
+            args[0] = wasm_i32(5);
+            args[1] = wasm_i64(6);
+            WASM_CHECK_OK(t, wasm_call(m, "tail", args, 2, results, 1));
+            WASM_CHECK_I64(t, results[0].of.i64, 13);
+            args[0] = wasm_i32(0);
+            WASM_CHECK_OK(t, wasm_call(m, "tail", args, 2, results, 1));
+            WASM_CHECK_I64(t, results[0].of.i64, 9);
+        }
+        wasm_module_free(m);
+        wasm_destroy(&rt);
+    }
+}
+
+/* (module (func (export "sum") (param $x i64) (param $c i32) (result i64)
+       (i64.mul (local.get $x) (i64.const 3))
+       (i64.const 2) (i64.rotr (local.get $x) (local.get $x)) (i64.mul) (i64.add)
+       (i32.mul (local.get $c) (i32.sub (local.get $c) (i32.const 1)))
+       (br_if 0) (i64.const 5) (i64.add))
+     (func (export "offset") (param $x i64) (param $c i32) (result i64)
+       (i64.const 7) (i64.const 2) (i64.rotr (local.get $x) (local.get $x)) (i64.add) (i64.add)
+       (i32.mul (local.get $c) (i32.sub (local.get $c) (i32.const 1)))
+       (br_if 0) (i64.const 5) (i64.add))) */
+static const uint8_t wasm_test_left_constant_sections[] = {
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7E, 0x7F, 0x01, 0x7E, 0x03, 0x03, 0x02, 0x00, 0x00, 0x07, 0x10, 0x02,
+    0x03, 0x73, 0x75, 0x6D, 0x00, 0x00, 0x06, 0x6F, 0x66, 0x66, 0x73, 0x65, 0x74, 0x00, 0x01, 0x0A, 0x3A,
+    0x02, 0x1D, 0x00, 0x20, 0x00, 0x42, 0x03, 0x7E, 0x42, 0x02, 0x20, 0x00, 0x20, 0x00, 0x8A, 0x7E, 0x7C,
+    0x20, 0x01, 0x20, 0x01, 0x41, 0x01, 0x6B, 0x6C, 0x0D, 0x00, 0x42, 0x05, 0x7C, 0x0B, 0x1A, 0x00, 0x42,
+    0x07, 0x42, 0x02, 0x20, 0x00, 0x20, 0x00, 0x8A, 0x7C, 0x7C, 0x20, 0x01, 0x20, 0x01, 0x41, 0x01, 0x6B,
+    0x6C, 0x0D, 0x00, 0x42, 0x05, 0x7C, 0x0B,
+};
+
+/* An operation with a constant on its left leaves an operand that reads slots well above its own. */
+TEST(test_lowering_keeps_operands_with_constants_on_the_left) {
+    static const int64_t values[] = { 1, 7, -1, INT64_C(4611686018427387904), INT64_C(-81985529216486896) };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    size_t i;
+
+    wasm_init(&rt);
+    m = wasm_test_load_sections(&rt, wasm_test_left_constant_sections, sizeof(wasm_test_left_constant_sections));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    for (i = 0; m && i < COUNTOF(values) * 2u; i++) {
+        int32_t c = i % 2u ? 3 : 1; /* the branch returns if c * (c - 1) is not 0 */
+        uint64_t x = (uint64_t)values[i / 2u];
+        uint32_t by = (uint32_t)x & 63u;
+        uint64_t rotated = by ? (x >> by) | (x << (64u - by)) : x;
+        uint64_t rest = c == 1 ? 5u : 0u;
+        wasm_value_t args[2];
+        wasm_value_t result = wasm_i64(0);
+
+        args[0] = wasm_i64((int64_t)x);
+        args[1] = wasm_i32(c);
+        WASM_CHECK_OK(t, wasm_call(m, "sum", args, 2, &result, 1));
+        WASM_CHECK_I64(t, result.of.i64, (int64_t)(x * 3u + rotated * 2u + rest));
+        WASM_CHECK_OK(t, wasm_call(m, "offset", args, 2, &result, 1));
+        WASM_CHECK_I64(t, result.of.i64, (int64_t)(rotated + 9u + rest));
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 static const test_case exec_translate_cases[] = {
     { "0xFC immediates are skipped while scanning dead branches", test_prefixed_opcode_in_dead_branch },
     { "loader: control-target scan accepts signed i32.const encodings", test_control_target_scan_accepts_signed_i32_const_leb },
-    { "fused ops: results, traps, fuel stops, interrupts, and collections match unfused execution", test_fused_ops_match_unfused_execution },
-    { "GC ops: results, fuel stops, and collections in loops match unfused execution", test_gc_ops_match_unfused_execution },
-    { "casts: results, fuel stops, and collections in loops match unfused execution", test_cast_ops_match_unfused_execution },
-    { "SIMD ops: results and fuel stops in loops match unfused execution", test_simd_ops_match_unfused_execution },
-    { "64-bit memories: results, traps, and fuel stops match unfused execution", test_memory64_ops_match_unfused_execution },
+    { "sequences: results, traps, and fuel do not depend on fuel stops, interrupts, and collections", test_sequences_run_the_same_in_fuel_steps },
+    { "sequences: GC loops cost and return the same through fuel stops and collections", test_gc_sequences_run_the_same_in_fuel_steps },
+    { "sequences: cast loops cost and return the same through fuel stops and collections", test_cast_sequences_run_the_same_in_fuel_steps },
+    { "sequences: SIMD loops cost and return the same through fuel stops", test_simd_sequences_run_the_same_in_fuel_steps },
+    { "sequences: accesses to 64-bit memories return, trap, and cost the same through fuel stops", test_memory64_sequences_run_the_same_in_fuel_steps },
+    { "translation: operands keep their values in every place and width", test_lowering_keeps_operand_values },
+    { "translation: operations with a constant on the left keep the values they wait for", test_lowering_keeps_operands_with_constants_on_the_left },
+    { "translation: a local set below hundreds of pending reads leaves them alone", test_lowering_keeps_pending_operands_of_deep_stacks },
+    { "translation: frames of more than 65536 slots run every kind of instruction", test_lowering_runs_wide_frames },
 };
 const test_suite exec_translate_suite = { "exec.translate", exec_translate_cases, COUNTOF(exec_translate_cases) };

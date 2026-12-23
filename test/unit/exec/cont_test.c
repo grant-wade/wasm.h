@@ -2645,7 +2645,6 @@ static wasm_runtime_t* wasm_test_cont_pool_runtime(wasm_module_t** out_m) {
     cfg.max_call_depth = 8;
     cfg.max_labels = 16;
     cfg.initial_gc_heap_size = 0;
-    cfg.frame_arena_size = 1024;
     *out_m = NULL;
     rt = wasm_runtime_new(&wasm_test_allocator, &cfg);
     if (!rt) return NULL;

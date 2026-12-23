@@ -100,10 +100,8 @@ WASM_PRIVATE wasm_error_t wasm__append_funcs(wasm_module_t* mod, uint32_t count,
     memset(mod->funcs + base, 0, count * sizeof(wasm_func_t));
     for (i = 0; i < count; i++) {
         mod->funcs[base + i].funcref_id = UINT32_MAX;
-#if WASM_REGISTER_VM
         mod->funcs[base + i].module = mod;
         mod->funcs[base + i].frame_slots = UINT32_MAX;
-#endif
     }
     mod->num_funcs = base + count;
     return WASM_OK;

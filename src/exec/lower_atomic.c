@@ -2,9 +2,8 @@
 #include "lower_memory.h"
 #include "../instructions.h"
 
-#if WASM_REGISTER_VM
 
-WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t, uint8_t op) {
+WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t) {
     static const wasm_valtype_t i32 = WASM_TYPE_I32;
     uint32_t subop = wasm__read_leb128_u32(&t->r);
     uint32_t kind; /* position of the op's group of sizes, 8 for cmpxchg */
@@ -24,7 +23,7 @@ WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t, uint8_t op) {
         return;
     }
     if (!wasm__atomic_access(subop, &size_log2, &type) || wasm__read_memarg(&t->r, &memarg) != WASM_OK) {
-        wasm__lower_unsupported(t, op, subop);
+        t->r.malformed = 1;
         return;
     }
     if (subop < 0x10) {
@@ -52,4 +51,3 @@ WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t, uint8_t op) {
     wasm__lower_def(t, operands[0].home, WASM__ACC_INT);
     wasm__lower_push_temp(t);
 }
-#endif /* WASM_REGISTER_VM */

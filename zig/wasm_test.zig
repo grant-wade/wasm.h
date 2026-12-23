@@ -1211,7 +1211,6 @@ test "continuation references" {
         .cont_call_depth = 8,
         .cont_initial_stack_values = 4,
         .cont_initial_call_depth = 1,
-        .cont_frame_arena_size = 1024,
         .max_cont_stacks = 1,
     });
     defer rt.deinit();

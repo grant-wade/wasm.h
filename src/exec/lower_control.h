@@ -3,7 +3,6 @@
 
 #include "lower.h"
 
-#if WASM_REGISTER_VM
 /* A branch condition: an operand, or the comparison that computed it, taken back out of the code. */
 typedef struct wasm__cond_t {
     wasm__operand_t value;
@@ -39,6 +38,5 @@ WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block);
 
 /* Shortens branches to branches, once the body is translated. */
 WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t);
-#endif
 
 #endif /* WASM_SRC_EXEC_LOWER_CONTROL_H */

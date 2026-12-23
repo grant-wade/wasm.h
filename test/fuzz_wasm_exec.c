@@ -236,7 +236,6 @@ static void wasm_fuzz_instance_open(wasm_fuzz_instance_t* inst, const uint8_t* d
     config.max_call_depth = 128u;
     config.max_labels = 1024u;
     config.initial_gc_heap_size = 256u * 1024u;
-    config.frame_arena_size = 512u * 1024u;
     config.max_memory_bytes = WASM_FUZZ_MAX_MEMORY_BYTES;
     config.max_table_elements = WASM_FUZZ_MAX_TABLE_ELEMENTS;
     config.max_gc_heap_bytes = WASM_FUZZ_MAX_GC_HEAP_BYTES;

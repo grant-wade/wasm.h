@@ -11,7 +11,7 @@
 #include "reader.h"
 #include "exec/cont.h"
 #include "exec/exceptions.h"
-#include "exec/interpreter.h"
+#include "exec/run.h"
 #include "gc.h"
 #include "platform/wasi_state.h"
 #include "platform/emscripten.h"
@@ -282,10 +282,8 @@ void wasm_config_default(wasm_config_t* config) {
     config->max_call_depth = WASM_MAX_CALL_DEPTH;
     config->max_labels = WASM_MAX_LABELS;
     config->initial_gc_heap_size = (size_t)WASM_GC_HEAP_SIZE;
-    config->frame_arena_size = (size_t)WASM_FRAME_ARENA_SIZE;
     config->cont_stack_values = WASM_CONT_STACK_VALUES;
     config->cont_call_depth = WASM_CONT_CALL_DEPTH;
-    config->cont_frame_arena_size = (size_t)WASM_CONT_FRAME_ARENA_SIZE;
     config->lazy_validation = 0;
     config->max_function_locals = WASM_MAX_FUNCTION_LOCALS;
     config->max_memory_bytes = (uint64_t)WASM_MAX_MEMORY_BYTES;
@@ -407,10 +405,9 @@ WASM_PRIVATE wasm_error_t wasm__runtime_init(wasm_runtime_t* rt, const wasm_allo
     rt->cont_call_depth = cfg.cont_call_depth;
     rt->cont_initial_stack_values = wasm__initial_size(cfg.cont_initial_stack_values, cfg.cont_stack_values);
     rt->cont_initial_call_depth = wasm__initial_size(cfg.cont_initial_call_depth, cfg.cont_call_depth);
-    rt->cont_frame_arena_size = cfg.cont_frame_arena_size;
 
     err = wasm__exec_stack_init(rt, &rt->main_stack, cfg.initial_stack_values, cfg.max_stack_values,
-                                cfg.initial_call_depth, cfg.max_call_depth, cfg.frame_arena_size);
+                                cfg.initial_call_depth, cfg.max_call_depth);
     if (err != WASM_OK) {
         WASM__SET_ERR(rt, err, "%s", err == WASM_ERR_OOM ? "failed to allocate execution stack" : "invalid runtime config");
         return err;
@@ -539,7 +536,6 @@ WASM_PRIVATE void wasm__runtime_destroy(wasm_runtime_t* rt) {
     wasm__free(&rt->allocator, rt->validator_map_refs);
     wasm__backtrace_destroy(rt);
     wasm__exec_stack_destroy(rt, &rt->main_stack);
-    wasm__arena_free_spare(rt);
     rt->gc_modules = NULL;
     wasm__gc_heap_destroy(rt);
 #if WASM_ENABLE_PLATFORM

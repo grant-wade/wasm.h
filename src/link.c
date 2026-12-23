@@ -2,7 +2,7 @@
 #include "runtime.h"
 #include "module.h"
 #include "exec/frames.h"
-#include "exec/interpreter.h"
+#include "exec/run.h"
 #include "types/canonical.h"
 #include "internal/alloc.h"
 #include <string.h>

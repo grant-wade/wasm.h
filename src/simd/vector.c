@@ -237,14 +237,14 @@ WASM_PRIVATE wasm__v128_t wasm__simd_ternary(uint32_t subop, const wasm__v128_t*
     }
 }
 
-WASM_PRIVATE wasm__v128_t wasm__simd_shift(uint32_t subop, const wasm__v128_t* x, uint32_t count) {
+WASM_PRIVATE WASM__MAYBE_UNUSED wasm__v128_t wasm__simd_shift(uint32_t subop, const wasm__v128_t* x, uint32_t count) {
     if (subop <= 0x6D) return wasm__simd_i8x16_shift(subop, x, count);
     if (subop <= 0x8D) return wasm__simd_i16x8_shift(subop, x, count);
     if (subop <= 0xAD) return wasm__simd_i32x4_shift(subop, x, count);
     return wasm__simd_i64x2_shift(subop, x, count);
 }
 
-WASM_PRIVATE uint32_t wasm__simd_test(uint32_t subop, const wasm__v128_t* x) {
+WASM_PRIVATE WASM__MAYBE_UNUSED uint32_t wasm__simd_test(uint32_t subop, const wasm__v128_t* x) {
     switch (subop) {
         case 0x53:
             return (uint32_t)wasm__simd_any_true(x);
@@ -267,7 +267,7 @@ WASM_PRIVATE uint32_t wasm__simd_test(uint32_t subop, const wasm__v128_t* x) {
     }
 }
 
-WASM_PRIVATE wasm__v128_t wasm__simd_splat(uint32_t subop, uint64_t scalar) {
+WASM_PRIVATE WASM__MAYBE_UNUSED wasm__v128_t wasm__simd_splat(uint32_t subop, uint64_t scalar) {
     wasm__v128_t result;
     uint32_t lane;
 
@@ -289,7 +289,7 @@ WASM_PRIVATE wasm__v128_t wasm__simd_splat(uint32_t subop, uint64_t scalar) {
     return result;
 }
 
-WASM_PRIVATE wasm__v128_t wasm__simd_load(uint32_t subop, const uint8_t* p) {
+WASM_PRIVATE WASM__MAYBE_UNUSED wasm__v128_t wasm__simd_load(uint32_t subop, const uint8_t* p) {
     wasm__v128_t result = wasm__v128_zero();
     uint32_t i;
 
@@ -337,7 +337,6 @@ WASM_PRIVATE wasm__v128_t wasm__simd_load(uint32_t subop, const uint8_t* p) {
     return result;
 }
 
-#if WASM_REGISTER_VM
 static wasm__v128_t wasm__vec_bytes(wasm__vec_t v) {
     wasm__v128_t bytes;
 
@@ -369,11 +368,10 @@ WASM_PRIVATE WASM__NOINLINE wasm__vec_t wasm__vec_call3(uint32_t subop, wasm__ve
     return wasm__vec_load(result.bytes);
 }
 
-WASM_PRIVATE WASM__NOINLINE wasm__vec_t wasm__vec_call_shuffle(wasm__vec_t x, wasm__vec_t y, const uint8_t* lanes) {
+WASM_PRIVATE WASM__MAYBE_UNUSED WASM__NOINLINE wasm__vec_t wasm__vec_call_shuffle(wasm__vec_t x, wasm__vec_t y, const uint8_t* lanes) {
     wasm__v128_t a = wasm__vec_bytes(x);
     wasm__v128_t b = wasm__vec_bytes(y);
     wasm__v128_t result = wasm__simd_shuffle(&a, &b, lanes);
 
     return wasm__vec_load(result.bytes);
 }
-#endif /* WASM_REGISTER_VM */

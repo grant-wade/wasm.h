@@ -230,14 +230,9 @@ static void wasm__gc_stack_slots(wasm__gc_mark_stack_t* stack, wasm_runtime_t* r
         uint32_t ref;
         uint32_t j;
 
-#if WASM_REGISTER_VM
         for (j = 0; stack && j < cf->func->num_held; j++) {
             wasm__exception_object_t* caught =
                 (wasm__exception_object_t*)wasm__slot_ref(&s->stack[cf->base + cf->func->held_base + j]);
-#else
-        for (j = 0; stack && j < cf->lsp; j++) {
-            wasm__exception_object_t* caught = cf->labels[j].caught;
-#endif
 
             if (caught && !caught->marked) {
                 caught->marked = 1;

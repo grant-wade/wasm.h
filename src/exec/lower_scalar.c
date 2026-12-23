@@ -5,7 +5,6 @@
 #include "../portable.h"
 #include <string.h>
 
-#if WASM_REGISTER_VM
 
 /* Positions in ops.h's lists. */
 enum { WASM__BIN_ADD, WASM__BIN_SUB, WASM__BIN_MUL, WASM__BIN_AND = 7, WASM__BIN_OR, WASM__BIN_XOR, WASM__BIN_SHL };
@@ -563,4 +562,3 @@ WASM_PRIVATE void wasm__lower_scalar(wasm__lower_t* t, uint8_t op) {
             break;
     }
 }
-#endif /* WASM_REGISTER_VM */
