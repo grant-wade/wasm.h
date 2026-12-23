@@ -489,8 +489,16 @@ typedef struct wasm_tag_import_t {
 } wasm_tag_import_t;
 
 /* ── Runtime configuration ────────────────────────────────────────── */
+/* 1 selects the register VM, which lacks some instructions, and 0 the interpreter. */
+#ifndef WASM_REGISTER_VM
+#define WASM_REGISTER_VM 0
+#endif
 #ifndef WASM_MAX_STACK
+#if WASM_REGISTER_VM
+#define WASM_MAX_STACK (1024 * 1024)
+#else
 #define WASM_MAX_STACK 4096
+#endif
 #endif
 #ifndef WASM_MAX_CALL_DEPTH
 #define WASM_MAX_CALL_DEPTH 512
@@ -542,7 +550,8 @@ typedef struct wasm_tag_import_t {
 #endif
 
 typedef struct wasm_config_t {
-    uint32_t max_stack_values; /* operand stack size in 8-byte slots; a v128 takes two */
+    uint32_t max_stack_values; /* operand stack size in 8-byte slots; a v128 takes two. The register VM keeps
+                                  locals there as well */
     uint32_t max_call_depth;
     uint32_t max_labels;
     size_t initial_gc_heap_size;

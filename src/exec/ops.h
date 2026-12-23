@@ -1,0 +1,250 @@
+#ifndef WASM_SRC_EXEC_OPS_H
+#define WASM_SRC_EXEC_OPS_H
+
+#include "../internal/config.h"
+#include "../module.h"
+
+/* An op is its handler word, an operand word of 16-bit fields W0 to W3 from its low bits, whose upper half is also
+ * WU (unsigned) or WI (signed), and any further words. */
+
+/* Operand suffixes: s frame slot, a accumulator, i immediate, w 64-bit immediate in the next word; l marks a branch
+ * that polls for interrupts. */
+#define WASM__R_V6(X, n) X(n##_ss) X(n##_as) X(n##_sa) X(n##_si) X(n##_ai) X(n##_is)
+#define WASM__R_V2(X, n) X(n##_s) X(n##_a)
+#define WASM__R_V3(X, n) X(n##_s) X(n##_a) X(n##_i)
+#define WASM__R_VBR(X, n)                                                                               \
+    X(n##_ss) X(n##_as) X(n##_sa) X(n##_si) X(n##_ai) X(n##_ssl) X(n##_asl) X(n##_sal) X(n##_sil)       \
+    X(n##_ail) X(n##_sw) X(n##_aw) X(n##_swl) X(n##_awl)
+#define WASM__R_VFBR(X, n)                                                                              \
+    X(n##_nz_ss) X(n##_nz_as) X(n##_nz_sa) X(n##_nz_ssl) X(n##_nz_asl) X(n##_nz_sal) X(n##_z_ss)        \
+    X(n##_z_as) X(n##_z_sa) X(n##_z_ssl) X(n##_z_asl) X(n##_z_sal)
+
+/* Address modes, 32 or 64 for the index type: m32 and m64 slot + WU, m32c and m64c slot + WI wrapping, m64g slot +
+ * the next word, k the address WU, within the memory's minimum size. */
+#define WASM__R_VMEM(X, n)                                                                              \
+    X(n##_m32_s) X(n##_m32_a) X(n##_m64_s) X(n##_m64_a) X(n##_m32c_s) X(n##_m32c_a) X(n##_m64c_s)       \
+    X(n##_m64c_a) X(n##_m64g_s) X(n##_k)
+#define WASM__R_VMEM_ST(X, n)                                                                           \
+    WASM__R_V3(X, n##_m32_s) WASM__R_V3(X, n##_m32_a) WASM__R_V3(X, n##_m64_s) WASM__R_V3(X, n##_m64_a) \
+    WASM__R_V3(X, n##_m32c_s) WASM__R_V3(X, n##_m32c_a) WASM__R_V3(X, n##_m64c_s)                       \
+    WASM__R_V3(X, n##_m64c_a) WASM__R_V3(X, n##_m64g_s) WASM__R_V3(X, n##_k)
+/* Accesses at W1 + W2 * W3 + a signed 32-bit addend, wrapping, + a 32-bit offset; the next word holds the last two.
+ * The suffix says which of base and index the accumulator holds. */
+#define WASM__R_VX(X, n) X(n##_x32_ss) X(n##_x32_as) X(n##_x32_sa) X(n##_x64_ss) X(n##_x64_as) X(n##_x64_sa)
+#define WASM__R_VX_ST(X, n)                                                                             \
+    WASM__R_V3(X, n##_x32_ss) WASM__R_V3(X, n##_x32_as) WASM__R_V3(X, n##_x32_sa)                       \
+    WASM__R_V3(X, n##_x64_ss) WASM__R_V3(X, n##_x64_as) WASM__R_V3(X, n##_x64_sa)
+
+/* Name and value of x op y; ut and st are the unsigned and signed operand types and sh the largest shift count. */
+#define WASM__R_INT_CMPS(X, p, T, S)      \
+    X(eq, x == y, p, T, S)                \
+    X(ne, x != y, p, T, S)                \
+    X(lt_s, (st)x < (st)y, p, T, S)       \
+    X(lt_u, x < y, p, T, S)               \
+    X(gt_s, (st)x > (st)y, p, T, S)       \
+    X(gt_u, x > y, p, T, S)               \
+    X(le_s, (st)x <= (st)y, p, T, S)      \
+    X(le_u, x <= y, p, T, S)              \
+    X(ge_s, (st)x >= (st)y, p, T, S)      \
+    X(ge_u, x >= y, p, T, S)
+
+#define WASM__R_INT_BINS(X, p, T, S)                                                                       \
+    X(add, r = x + y, p, T, S)                                                                             \
+    X(sub, r = x - y, p, T, S)                                                                             \
+    X(mul, r = x * y, p, T, S)                                                                             \
+    X(div_s, WASM__DIV0(y); if (y == (ut)-1 && x == (ut)1 << sh) WASM__TRAP_OP(WASM_ERR_INT_OVERFLOW);     \
+      r = (ut)((st)x / (st)y), p, T, S)                                                                    \
+    X(div_u, WASM__DIV0(y); r = x / y, p, T, S)                                                            \
+    X(rem_s, WASM__DIV0(y); r = y == (ut)-1 ? 0 : (ut)((st)x % (st)y), p, T, S)                            \
+    X(rem_u, WASM__DIV0(y); r = x % y, p, T, S)                                                            \
+    X(and, r = x & y, p, T, S)                                                                             \
+    X(or, r = x | y, p, T, S)                                                                              \
+    X(xor, r = x ^ y, p, T, S)                                                                             \
+    X(shl, r = x << (y & sh), p, T, S)                                                                     \
+    X(shr_s, r = (ut)((st)x >> (y & sh)), p, T, S)                                                         \
+    X(shr_u, r = x >> (y & sh), p, T, S)                                                                   \
+    X(rotl, r = (x << (y & sh)) | (x >> ((0u - y) & sh)), p, T, S)                                         \
+    X(rotr, r = (x >> (y & sh)) | (x << ((0u - y) & sh)), p, T, S)
+
+#define WASM__R_FLT_CMPS(X, c) \
+    X(eq, x == y, c)           \
+    X(ne, x != y, c)           \
+    X(lt, x < y, c)            \
+    X(gt, x > y, c)            \
+    X(le, x <= y, c)           \
+    X(ge, x >= y, c)
+
+/* Float binary operations: name, class of the operands and result, statement. */
+#define WASM__R_F32_BINS(X)                         \
+    X(f32_add, f32, r = wasm__f32_checked(x + y, x, y)) \
+    X(f32_sub, f32, r = wasm__f32_checked(x - y, x, y)) \
+    X(f32_mul, f32, r = wasm__f32_checked(x * y, x, y)) \
+    X(f32_div, f32, r = wasm__f32_checked(x / y, x, y)) \
+    X(f32_min, f32, r = wasm__f32_min(x, y))        \
+    X(f32_max, f32, r = wasm__f32_max(x, y))        \
+    X(f32_copysign, b32, r = (x & 0x7FFFFFFFu) | (y & 0x80000000u))
+#define WASM__R_F64_BINS(X)                         \
+    X(f64_add, f64, r = wasm__f64_checked(x + y, x, y)) \
+    X(f64_sub, f64, r = wasm__f64_checked(x - y, x, y)) \
+    X(f64_mul, f64, r = wasm__f64_checked(x * y, x, y)) \
+    X(f64_div, f64, r = wasm__f64_checked(x / y, x, y)) \
+    X(f64_min, f64, r = wasm__f64_min(x, y))        \
+    X(f64_max, f64, r = wasm__f64_max(x, y))        \
+    X(f64_copysign, b64, r = (x & UINT64_C(0x7FFFFFFFFFFFFFFF)) | (y & UINT64_C(0x8000000000000000)))
+
+/* Unary operations: name, operand class, result class, statement. b32 and b64 are the bits of a float. */
+#define WASM__R_UNS(X)                                                                          \
+    X(i32_clz, i32, i, r = wasm__op_clz32(x))                                                   \
+    X(i32_ctz, i32, i, r = wasm__op_ctz32(x))                                                   \
+    X(i32_popcnt, i32, i, r = wasm__op_popcnt32(x))                                             \
+    X(i32_ext8, i32, i, r = (uint32_t)(int32_t)(int8_t)x)                                       \
+    X(i32_ext16, i32, i, r = (uint32_t)(int32_t)(int16_t)x)                                     \
+    X(i64_clz, i64, i, r = wasm__op_clz64(x))                                                   \
+    X(i64_ctz, i64, i, r = wasm__op_ctz64(x))                                                   \
+    X(i64_popcnt, i64, i, r = wasm__op_popcnt64(x))                                             \
+    X(i64_ext8, i64, i, r = (uint64_t)(int64_t)(int8_t)x)                                       \
+    X(i64_ext16, i64, i, r = (uint64_t)(int64_t)(int16_t)x)                                     \
+    X(i64_ext32, i64, i, r = (uint64_t)(int64_t)(int32_t)x)                                     \
+    X(wrap, i32, i, r = x)                                                                      \
+    X(f32_abs, b32, b32, r = x & 0x7FFFFFFFu)                                                   \
+    X(f32_neg, b32, b32, r = x ^ 0x80000000u)                                                   \
+    X(f32_ceil, f32, f32, r = wasm__ceil_f32(x))                                                \
+    X(f32_floor, f32, f32, r = wasm__floor_f32(x))                                              \
+    X(f32_trunc, f32, f32, r = wasm__trunc_f32(x))                                              \
+    X(f32_nearest, f32, f32, r = wasm__nearest_f32(x))                                          \
+    X(f32_sqrt, f32, f32, r = wasm__sqrt_f32(x))                                                \
+    X(f64_abs, b64, b64, r = x & UINT64_C(0x7FFFFFFFFFFFFFFF))                                  \
+    X(f64_neg, b64, b64, r = x ^ UINT64_C(0x8000000000000000))                                  \
+    X(f64_ceil, f64, f64, r = wasm__ceil_f64(x))                                                \
+    X(f64_floor, f64, f64, r = wasm__floor_f64(x))                                              \
+    X(f64_trunc, f64, f64, r = wasm__trunc_f64(x))                                              \
+    X(f64_nearest, f64, f64, r = wasm__nearest_f64(x))                                          \
+    X(f64_sqrt, f64, f64, r = wasm__sqrt_f64(x))                                                \
+    X(i32_trunc_f32_s, f32, i, WASM__TRUNC(wasm__trunc_i32_s, int32_t); r = (uint32_t)v_)       \
+    X(i32_trunc_f32_u, f32, i, WASM__TRUNC(wasm__trunc_i32_u, uint32_t); r = v_)                \
+    X(i32_trunc_f64_s, f64, i, WASM__TRUNC(wasm__trunc_i32_s, int32_t); r = (uint32_t)v_)       \
+    X(i32_trunc_f64_u, f64, i, WASM__TRUNC(wasm__trunc_i32_u, uint32_t); r = v_)                \
+    X(i64_trunc_f32_s, f32, i, WASM__TRUNC(wasm__trunc_i64_s, int64_t); r = (uint64_t)v_)       \
+    X(i64_trunc_f32_u, f32, i, WASM__TRUNC(wasm__trunc_i64_u, uint64_t); r = v_)                \
+    X(i64_trunc_f64_s, f64, i, WASM__TRUNC(wasm__trunc_i64_s, int64_t); r = (uint64_t)v_)       \
+    X(i64_trunc_f64_u, f64, i, WASM__TRUNC(wasm__trunc_i64_u, uint64_t); r = v_)                \
+    X(i32_sat_f32_s, f32, i, r = (uint32_t)wasm__trunc_sat_i32_s((double)x))                    \
+    X(i32_sat_f32_u, f32, i, r = wasm__trunc_sat_i32_u((double)x))                              \
+    X(i32_sat_f64_s, f64, i, r = (uint32_t)wasm__trunc_sat_i32_s(x))                            \
+    X(i32_sat_f64_u, f64, i, r = wasm__trunc_sat_i32_u(x))                                      \
+    X(i64_sat_f32_s, f32, i, r = (uint64_t)wasm__trunc_sat_i64_s((double)x))                    \
+    X(i64_sat_f32_u, f32, i, r = wasm__trunc_sat_i64_u((double)x))                              \
+    X(i64_sat_f64_s, f64, i, r = (uint64_t)wasm__trunc_sat_i64_s(x))                            \
+    X(i64_sat_f64_u, f64, i, r = wasm__trunc_sat_i64_u(x))                                      \
+    X(f32_conv_i32_s, i32, f32, r = (float)(int32_t)x)                                          \
+    X(f32_conv_i32_u, i32, f32, r = (float)x)                                                   \
+    X(f32_conv_i64_s, i64, f32, r = (float)(int64_t)x)                                          \
+    X(f32_conv_i64_u, i64, f32, r = (float)x)                                                   \
+    X(f32_demote, b64, b32, r = wasm__f32_demote_bits(x))                                       \
+    X(f64_conv_i32_s, i32, f64, r = (double)(int32_t)x)                                         \
+    X(f64_conv_i32_u, i32, f64, r = (double)x)                                                  \
+    X(f64_conv_i64_s, i64, f64, r = (double)(int64_t)x)                                         \
+    X(f64_conv_i64_u, i64, f64, r = (double)x)                                                  \
+    X(f64_promote, b32, b64, r = wasm__f64_promote_bits(x))
+
+/* Loads: name, bytes, result class, value at p. */
+#define WASM__R_LOADS(X)                                                         \
+    X(ld_u32, 4u, i, wasm__op_get32(p))                                          \
+    X(ld_u64, 8u, i, wasm__op_get64(p))                                          \
+    X(ld_f32, 4u, b32, wasm__op_get32(p))                                        \
+    X(ld_f64, 8u, b64, wasm__op_get64(p))                                        \
+    X(ld_i32_8s, 1u, i, (uint32_t)(int32_t)(int8_t)*p)                           \
+    X(ld_u8, 1u, i, *p)                                                          \
+    X(ld_i32_16s, 2u, i, (uint32_t)(int32_t)(int16_t)wasm__op_get16(p))          \
+    X(ld_u16, 2u, i, wasm__op_get16(p))                                          \
+    X(ld_i64_8s, 1u, i, (uint64_t)(int64_t)(int8_t)*p)                           \
+    X(ld_i64_16s, 2u, i, (uint64_t)(int64_t)(int16_t)wasm__op_get16(p))          \
+    X(ld_i64_32s, 4u, i, (uint64_t)(int64_t)(int32_t)wasm__op_get32(p))
+/* Stores of the integer v at p: name, bytes, statement. */
+#define WASM__R_STORES(X)                       \
+    X(st_8, 1u, *p = (uint8_t)v)                \
+    X(st_16, 2u, wasm__op_put16(p, (uint16_t)v)) \
+    X(st_32, 4u, wasm__op_put32(p, (uint32_t)v)) \
+    X(st_64, 8u, wasm__op_put64(p, v))
+/* Byte counts of memory.copy and memory.fill that have ops of their own. */
+#define WASM__R_COPY_SIZES(X, p, T) \
+    X(8, p, T) X(16, p, T) X(24, p, T) X(32, p, T) X(40, p, T) X(48, p, T) X(64, p, T)
+
+/* The body of a function that uses an instruction the VM lacks: its opcode is the lower half of the operand word,
+ * its subopcode the upper. */
+#define WASM__R_STUBS(X) X(unsupported)
+/* Where calls from the host and from other modules return to. */
+#define WASM__R_RETURN_STUBS(X) X(exit) X(reload)
+/* Moves of slot WU to and from a low slot and into the accumulator, for frames of more than 65536 slots. */
+#define WASM__R_WIDE_MOVES(X) X(get_wide) X(put_wide) X(lda)
+/* Calls with the callee's frame at slot W0, or for _w the 32-bit lower half; the _out forms call any module. */
+#define WASM__R_CALLS(X)                                                                                  \
+    X(call) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
+    X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
+/* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
+#define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
+#define WASM__R_MISC(X)                                                                                   \
+    WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_WIDE_MOVES(X) WASM__R_CALLS(X) WASM__R_TAIL_CALLS(X) \
+    X(unreachable) X(mov) X(mov2) X(movn) X(const32) X(const64) X(br) X(brl) X(br_nz_s) X(br_nz_a)        \
+    X(br_nz_sl) X(br_nz_al) X(br_z_s) X(br_z_a) X(br_z_sl) X(br_z_al) X(br_table_s) X(br_table_a) X(ret0) \
+    X(ret_s) X(ret_a) X(ret_f64) X(ret_f32) X(retn) X(select_s) X(select_a) X(gget32) X(gget64)           \
+    X(gget_func) X(gset32_s) X(gset64_s) X(gset32_a) X(gset64_a) X(gset_ref) X(ref_func) X(mem_size)      \
+    X(mem_grow) X(copy) X(fill) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
+    X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
+    X(gget32_add) X(gget64_add) X(b_tst_nz_s) X(b_tst_nz_a) X(b_tst_nz_sl) X(b_tst_nz_al) X(b_tst_z_s)    \
+    X(b_tst_z_a) X(b_tst_z_sl) X(b_tst_z_al) X(add32_brl) X(add64_brl) X(mov_br) X(const_br)
+
+#define WASM__R_N_V6(n, e, p, T, S) WASM__R_V6(WASM__R_NAME, p##n)
+#define WASM__R_N_BR(n, e, p, T, S) WASM__R_VBR(WASM__R_NAME, p##n)
+#define WASM__R_N_FCMP(n, e, c) WASM__R_V6(WASM__R_NAME, c##_##n)
+#define WASM__R_N_FBR(n, e, c) WASM__R_VFBR(WASM__R_NAME, b_##c##_##n)
+#define WASM__R_N_FBIN(n, c, e) WASM__R_V6(WASM__R_NAME, n)
+#define WASM__R_N_UN(n, s, d, e) WASM__R_V2(WASM__R_NAME, n)
+#define WASM__R_N_LD(n, w, c, e) WASM__R_VMEM(WASM__R_NAME, n)
+#define WASM__R_N_ST(n, w, e) WASM__R_VMEM_ST(WASM__R_NAME, n)
+#define WASM__R_N_LDX(n, w, c, e) WASM__R_VX(WASM__R_NAME, n)
+#define WASM__R_N_STX(n, w, e) WASM__R_VX_ST(WASM__R_NAME, n)
+#define WASM__R_N_COPY(n, p, T) WASM__R_NAME(p##n)
+
+/* Expands WASM__R_NAME, which the includer defines, once for each op. */
+#define WASM__R_ALL_OPS                                                           \
+    WASM__R_MISC(WASM__R_NAME)                                                    \
+    WASM__R_INT_CMPS(WASM__R_N_V6, i32_, 0, 0)                                    \
+    WASM__R_INT_CMPS(WASM__R_N_V6, i64_, 0, 0)                                    \
+    WASM__R_INT_BINS(WASM__R_N_V6, i32_, 0, 0)                                    \
+    WASM__R_INT_BINS(WASM__R_N_V6, i64_, 0, 0)                                    \
+    WASM__R_INT_CMPS(WASM__R_N_BR, b_i32_, 0, 0)                                  \
+    WASM__R_INT_CMPS(WASM__R_N_BR, b_i64_, 0, 0)                                  \
+    WASM__R_FLT_CMPS(WASM__R_N_FCMP, f32)                                         \
+    WASM__R_FLT_CMPS(WASM__R_N_FCMP, f64)                                         \
+    WASM__R_FLT_CMPS(WASM__R_N_FBR, f32)                                          \
+    WASM__R_FLT_CMPS(WASM__R_N_FBR, f64)                                          \
+    WASM__R_F32_BINS(WASM__R_N_FBIN)                                              \
+    WASM__R_F64_BINS(WASM__R_N_FBIN)                                              \
+    WASM__R_UNS(WASM__R_N_UN)                                                     \
+    WASM__R_LOADS(WASM__R_N_LD)                                                   \
+    WASM__R_STORES(WASM__R_N_ST)                                                  \
+    WASM__R_LOADS(WASM__R_N_LDX)                                                  \
+    WASM__R_STORES(WASM__R_N_STX)                                                 \
+    WASM__R_VMEM(WASM__R_NAME, st_f32) WASM__R_VMEM(WASM__R_NAME, st_f64)         \
+    WASM__R_COPY_SIZES(WASM__R_N_COPY, copy32_, 0)                                \
+    WASM__R_COPY_SIZES(WASM__R_N_COPY, copy64_, 0)                                \
+    WASM__R_COPY_SIZES(WASM__R_N_COPY, zero32_, 0)                                \
+    WASM__R_COPY_SIZES(WASM__R_N_COPY, zero64_, 0)
+
+enum {
+#define WASM__R_NAME(n) WASM__R_##n,
+    WASM__R_ALL_OPS
+#undef WASM__R_NAME
+    WASM__R_COUNT
+};
+
+/* What a relocated word points at. */
+enum {
+    WASM__RELOC_FUNC,   /* a wasm_func_t of the instance */
+    WASM__RELOC_TABLE,  /* the table a table index names, through any import */
+    WASM__RELOC_GLOBAL, /* a wasm_global_t of the instance */
+    WASM__RELOC_CELL    /* the value of a global, through any import */
+};
+
+#endif /* WASM_SRC_EXEC_OPS_H */

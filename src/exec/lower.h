@@ -1,0 +1,241 @@
+#ifndef WASM_SRC_EXEC_LOWER_H
+#define WASM_SRC_EXEC_LOWER_H
+
+#include "../internal/config.h"
+
+#if WASM_REGISTER_VM
+#include "ops.h"
+#include "translate.h"
+#include "../instructions.h"
+#include "../reader.h"
+
+#define WASM__NO_SLOT UINT32_MAX
+
+/* What an operand stands for until an op needs it in its own slot; the kinds after WASM__E_CONST are values no op
+ * has computed yet. */
+enum {
+    WASM__E_TEMP,   /* its own slot */
+    WASM__E_LOCAL,  /* the local at slot */
+    WASM__E_CONST,  /* imm */
+    WASM__E_OFFSET, /* slot + imm */
+    WASM__E_SCALED, /* index * scale */
+    WASM__E_INDEXED /* slot + index * scale + imm */
+};
+
+/* An operand stack entry. */
+typedef struct wasm__operand_t {
+    uint8_t kind;
+    uint8_t dirty; /* an i32 whose slot may have upper bits set */
+    uint8_t is_64; /* width of a pending addition or multiplication */
+    uint8_t bits;  /* if nonzero, the value is below 1 << bits */
+    uint16_t scale;
+    uint8_t slots; /* slots it occupies */
+    uint32_t home; /* its own slot */
+    uint32_t slot;
+    uint32_t index; /* slot of the index */
+    uint64_t imm;   /* constant bits, or a sign-extended 32-bit addend */
+} wasm__operand_t;
+
+/* An open block. */
+typedef struct wasm__block_t {
+    uint8_t opcode;           /* 0 for the function body */
+    uint32_t height;          /* operands below its parameters */
+    uint32_t num_params;
+    uint32_t num_results;
+    const wasm_valtype_t* params;
+    const wasm_valtype_t* results; /* NULL if inline_result is the only one */
+    wasm_valtype_t inline_result;
+    uint32_t start;      /* loop: word index of the body */
+    uint32_t fixups;     /* index + 1 of the first fixup to its end */
+    uint32_t if_fixup;   /* index + 1 of the fixup to its else body */
+    uint32_t init_mark;  /* locals initialized when it opened */
+    uint32_t table_mark; /* the br_table that last branched to it, and the word index of the jump it made */
+    uint32_t table_jump;
+} wasm__block_t;
+
+/* A branch distance to fill in: word's upper half receives target - base. */
+typedef struct wasm__fixup_t {
+    uint32_t word;
+    uint32_t base;
+    uint32_t next;
+} wasm__fixup_t;
+
+typedef enum { WASM__ACC_INT, WASM__ACC_F64, WASM__ACC_F32 } wasm__acc_class_t;
+
+/* The slot each accumulator mirrors, or WASM__NO_SLOT. */
+typedef struct wasm__accs_t {
+    uint32_t i;
+    uint32_t f64;
+    uint32_t f32;
+} wasm__accs_t;
+
+enum {
+    WASM__LAST_NONE,
+    WASM__LAST_OTHER,
+    WASM__LAST_MOV,
+    WASM__LAST_CONST,
+    WASM__LAST_INT_CMP,
+    WASM__LAST_FLT_CMP,
+    WASM__LAST_AND,
+    WASM__LAST_ADD,
+    WASM__LAST_GLOBAL
+};
+
+/* The op just emitted, while no label follows it, for a later one to absorb. */
+typedef struct wasm__last_op_t {
+    uint32_t kind;
+    uint32_t at;
+    uint32_t dst;
+    wasm__acc_class_t cls;
+    wasm__accs_t before; /* the accumulators before it */
+    uint32_t cmp;        /* comparison, in the order of ops.h's list */
+    int is_64;
+    wasm__operand_t x;
+    wasm__operand_t y;
+} wasm__last_op_t;
+
+/* State of the translation of one function body. Slot numbers in it count locals, then operands; an op's fields
+ * hold them as wasm__lower_use and wasm__lower_dst return them. */
+typedef struct wasm__lower_t {
+    const wasm_allocator_t* allocator;
+    wasm_module_t* mod;
+    wasm_func_t* func;
+    const wasm__body_info_t* info;
+    wasm__reader_t r;
+    uint32_t at; /* bytecode offset of the instruction being translated */
+    uint64_t* code;
+    uint32_t len;
+    uint32_t code_cap;
+    uint32_t* offsets; /* as op_offsets in wasm_func_t */
+    uint32_t num_offsets;
+    uint32_t offsets_cap;
+    wasm__reloc_t* relocs;
+    uint32_t num_relocs;
+    uint32_t relocs_cap;
+    wasm__operand_t* stack;
+    uint32_t sp;
+    uint32_t settled; /* no entry below it names a slot other than its own */
+    wasm__block_t* blocks;
+    uint32_t num_blocks;
+    wasm__fixup_t* fixups;
+    uint32_t num_fixups;
+    uint32_t fixups_cap;
+    uint32_t* branches; /* word and base of each branch distance */
+    uint32_t num_branches;
+    uint32_t branches_cap;
+    uint32_t* local_slots; /* slot of each local, or NULL if they are the same */
+    uint32_t num_local_slots;
+    uint8_t* init;      /* whether each local has been set on every path to here */
+    uint32_t* init_log; /* locals in the order they were set */
+    uint32_t num_init;
+    uint32_t zero_start; /* local slots a call zeroes */
+    uint32_t zero_end;
+    uint32_t num_tables; /* br_tables translated */
+    uint32_t map_cursor; /* first of info's stack maps not before at */
+    uint32_t gap;        /* first of the low slots a wide frame reserves, or WASM__NO_SLOT if the frame is not wide */
+    uint32_t put_from;   /* wide frames: the slot wasm__lower_def moves the result to, or WASM__NO_SLOT */
+    wasm__accs_t acc;
+    wasm__last_op_t last;
+    int mem_64;         /* memory 0 has 64-bit addresses */
+    uint64_t mem_bytes; /* its declared minimum size */
+    int is_dead;        /* the code up to the next else or end of the innermost block cannot run */
+    int is_done;
+    int is_unsupported;
+    uint64_t unsupported; /* operand word of the unsupported op */
+    int failed;           /* out of memory */
+} wasm__lower_t;
+
+/* Gives up on the function: it traps when called, naming op and its subopcode. op 0 stands for a v128 value. */
+WASM_PRIVATE void wasm__lower_unsupported(wasm__lower_t* t, uint32_t op, uint32_t subop);
+
+/* Grows *buf to hold need elements of size bytes; returns 0, with t failed, if out of memory. */
+WASM_PRIVATE int wasm__lower_reserve(wasm__lower_t* t, void** buf, uint32_t* cap, uint32_t need, size_t size);
+
+WASM_PRIVATE uint64_t wasm__lower_pack(uint32_t w0, uint32_t w1, uint32_t upper);
+
+WASM_PRIVATE uint64_t wasm__lower_pack4(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t w3);
+
+WASM_PRIVATE void wasm__lower_word(wasm__lower_t* t, uint64_t word);
+
+/* Appends a word that points at what index names; kind is a WASM__RELOC_*. */
+WASM_PRIVATE void wasm__lower_reloc(wasm__lower_t* t, uint32_t kind, uint32_t index);
+
+/* Appends op and its operand word. */
+WASM_PRIVATE void wasm__lower_op(wasm__lower_t* t, uint32_t op, uint64_t operands);
+
+/* As wasm__lower_op, for an op that can trap, call, or stop: it maps to the instruction being translated. */
+WASM_PRIVATE void wasm__lower_trap_op(wasm__lower_t* t, uint32_t op, uint64_t operands);
+
+/* Returns where slot is in the frame, which may be past what an op's field can name. */
+WASM_PRIVATE uint32_t wasm__lower_position(const wasm__lower_t* t, uint32_t slot);
+
+/* Returns the field naming slot, an operand of the next op. Operands of one op need distinct k below 3. */
+WASM_PRIVATE uint32_t wasm__lower_use(wasm__lower_t* t, uint32_t slot, uint32_t k);
+
+/* Returns the field naming slot, the result of the next op, which wasm__lower_def must follow. */
+WASM_PRIVATE uint32_t wasm__lower_dst(wasm__lower_t* t, uint32_t slot);
+
+/* Records that the op just emitted, with all of its words, wrote slot and the accumulator of class cls. */
+WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_class_t cls);
+
+/* Sets what a later op may absorb the op wasm__lower_def recorded as; returns 0 if nothing may. */
+WASM_PRIVATE int wasm__lower_set_last(wasm__lower_t* t, uint32_t kind);
+
+/* Drops the op t->last describes, which must be the last one. */
+WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t);
+
+/* Must run where control can arrive from elsewhere and after ops that leave the accumulators undefined. */
+WASM_PRIVATE void wasm__lower_forget(wasm__lower_t* t);
+
+/* Must run after ops that call out without leaving the float accumulators intact. */
+WASM_PRIVATE void wasm__lower_forget_floats(wasm__lower_t* t);
+
+/* Returns the slot the next operand pushed will have. */
+WASM_PRIVATE uint32_t wasm__lower_next_home(const wasm__lower_t* t);
+
+/* Must run before a push whose slot anything may write: the entry below may still read that slot. */
+WASM_PRIVATE void wasm__lower_guard(wasm__lower_t* t);
+
+WASM_PRIVATE wasm__operand_t wasm__lower_pop(wasm__lower_t* t);
+
+/* Pushes e, whose home is set to the next slot. */
+WASM_PRIVATE void wasm__lower_push(wasm__lower_t* t, wasm__operand_t e);
+
+/* Pushes a value that is in its own slot. */
+WASM_PRIVATE void wasm__lower_push_temp(wasm__lower_t* t);
+
+WASM_PRIVATE void wasm__lower_push_const(wasm__lower_t* t, uint64_t bits);
+
+/* Pushes values of types that are in their own slots. */
+WASM_PRIVATE void wasm__lower_push_types(wasm__lower_t* t, const wasm_valtype_t* types, uint32_t count);
+
+/* Emits the ops that leave e in slot dst. */
+WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, uint32_t dst);
+
+/* Moves e into its own slot. */
+WASM_PRIVATE void wasm__lower_settle(wasm__lower_t* t, wasm__operand_t* e);
+
+/* Moves the top count operands into their own slots. */
+WASM_PRIVATE void wasm__lower_settle_top(wasm__lower_t* t, uint32_t count);
+
+/* Moves every operand that names another slot into its own. */
+WASM_PRIVATE void wasm__lower_settle_all(wasm__lower_t* t);
+
+/* Returns a slot that holds e; an i32 there may have upper bits set. */
+WASM_PRIVATE uint32_t wasm__lower_slot(wasm__lower_t* t, wasm__operand_t* e);
+
+/* As wasm__lower_slot, with the upper bits of an i32 clear. */
+WASM_PRIVATE uint32_t wasm__lower_clean_slot(wasm__lower_t* t, wasm__operand_t* e);
+
+/* Returns whether e, not yet computed or in a slot, reads slot. */
+WASM_PRIVATE int wasm__lower_reads(const wasm__operand_t* e, uint32_t slot);
+
+/* Returns the _ss, _as, or _sa variant for operands in slots x and y. */
+WASM_PRIVATE uint32_t wasm__lower_variant(uint32_t acc, uint32_t x, uint32_t y);
+
+WASM_PRIVATE int wasm__lower_fits32(uint64_t v);
+
+WASM_PRIVATE int wasm__lower_fits16(int64_t v);
+
+#endif /* WASM_REGISTER_VM */
+#endif /* WASM_SRC_EXEC_LOWER_H */

@@ -80,6 +80,16 @@ struct wasm_runtime_t {
     uint64_t next_tag_identity;
     wasm__exec_stack_t* exec; /* the stack execution is running on */
     wasm__exec_stack_t* loop_stack; /* the stack the innermost interpreter loop started on */
+#if WASM_REGISTER_VM
+    /* What the running handlers read of exec and of the module running on it; wasm__run_sync sets them. */
+    wasm__slot_t* slots_end;
+    wasm__call_frame_t* last_frame;
+    wasm_memory_t* memory0;   /* NULL if the module has none */
+    wasm__slot_t call_result; /* first slot a host function left */
+    wasm_error_t run_error;   /* what the last run stopped with */
+    uint64_t ret_exit[1];     /* code a frame the host called returns to */
+    uint64_t ret_reload[1];   /* code a frame another module called returns to */
+#endif
     uint64_t fuel;
     int fuel_enabled;
     size_t interrupt_requested; /* set by wasm_runtime_interrupt from any thread; accessed atomically */
@@ -139,6 +149,7 @@ struct wasm_runtime_t {
     uint64_t* validator_local_init_bits;
     uint64_t* validator_local_init_entry_bits;
     size_t validator_local_init_capacity;
+    uint32_t validator_stack_capacity; /* entries the validator stack arrays hold */
     uint32_t* validator_stack_slots; /* slot height below each validator stack entry */
     uint32_t* validator_stack_refs;  /* reference entries below each validator stack entry */
     uint32_t* validator_heights; /* slot height before each byte offset of the body being validated */

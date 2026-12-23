@@ -155,11 +155,14 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
     wasm_func_t fake_func;
     wasm_valtype_t fake_local_types[1];
     uint32_t fake_local_slots[1] = { 0 };
-    uint32_t fake_ops[1] = { 0x01 };
+    wasm__code_t fake_ops[1] = { 0x01 };
     uint32_t fake_op_offsets[2] = { 0, 0 };
     uint32_t fake_maps[3] = { 0, 0, 1 };
     uint32_t fake_map_bits[1] = { WASM__SLOT_KIND_ANY };
-    wasm__slot_t frame_locals[1];
+#if !WASM_REGISTER_VM
+    wasm__slot_t locals[1];
+#endif
+    wasm__slot_t* frame_locals;
     wasm_gc_struct_t* child;
     wasm_gc_struct_t* parent;
     wasm_gc_struct_t* table_root;
@@ -187,7 +190,6 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
     memset(tables, 0, sizeof(tables));
     memset(table_elems, 0, sizeof(table_elems));
     memset(&fake_func, 0, sizeof(fake_func));
-    memset(frame_locals, 0, sizeof(frame_locals));
 
     wasm_init(&rt);
 
@@ -235,8 +237,18 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
     memset(&rt.exec->call_frames[0], 0, sizeof(rt.exec->call_frames[0]));
     rt.exec->call_frame_sp = 1;
     rt.exec->call_frames[0].func = &fake_func;
-    rt.exec->call_frames[0].locals = frame_locals;
+#if WASM_REGISTER_VM
+    fake_func.operand_base = 1;
+    WASM_CHECK_OK(t, wasm__exec_stack_reserve(&rt, rt.exec, 2));
+    rt.exec->sp = 1;
+    rt.exec->call_frames[0].pc = fake_ops;
+    frame_locals = rt.exec->stack;
+#else
+    rt.exec->call_frames[0].locals = locals;
     rt.exec->call_frames[0].op_at = fake_ops;
+    frame_locals = locals;
+#endif
+    memset(frame_locals, 0, sizeof(*frame_locals));
 
     wasm__gc_push_root(&rt, &root, &held_values, &held_count);
     for (held_count = 0; held_count < 6; held_count++) {
@@ -308,7 +320,7 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
                                                   &types[0].of.struct_,
                                                   0,
                                                   &loaded[3]);
-    stack_field = wasm_test_gc_struct_field_value((wasm_gc_struct_t*)wasm__slot_ref(&rt.exec->stack[0]),
+    stack_field = wasm_test_gc_struct_field_value((wasm_gc_struct_t*)wasm__slot_ref(&rt.exec->stack[rt.exec->sp - 1u]),
                                                   &types[0].of.struct_,
                                                   0,
                                                   &loaded[4]);

@@ -225,11 +225,14 @@ static void wasm__gc_stack_slots(wasm__gc_mark_stack_t* stack, wasm_runtime_t* r
     }
     for (i = 0; i < s->call_frame_sp; i++) {
         wasm__call_frame_t* cf = &s->call_frames[i];
-        uint32_t end = i + 1u < s->call_frame_sp ? s->call_frames[i + 1u].sp_base : s->sp;
+        uint32_t end = i + 1u < s->call_frame_sp ? wasm__frame_base(&s->call_frames[i + 1u]) : s->sp;
+        uint32_t operands = wasm__frame_operand_base(cf);
+        wasm__slot_t* locals = wasm__frame_locals(s, cf);
         uint32_t map_slots;
         const uint32_t* map;
         uint32_t j;
 
+#if !WASM_REGISTER_VM
         for (j = 0; stack && j < cf->lsp; j++) {
             wasm__exception_object_t* caught = cf->labels[j].caught;
 
@@ -238,12 +241,13 @@ static void wasm__gc_stack_slots(wasm__gc_mark_stack_t* stack, wasm_runtime_t* r
                 wasm__gc_push_exception(stack, caught);
             }
         }
+#endif
         if (!cf->func || !cf->func->ops) continue;
         map = wasm__frame_stack_map(s, i, &map_slots);
-        for (j = 0; map && j < map_slots && cf->sp_base + j < end; j++)
-            wasm__gc_frame_slot(stack, rt, &s->stack[cf->sp_base + j], wasm__stack_map_kind(map, j));
-        for (j = 0; cf->locals && j < cf->func->num_locals; j++)
-            wasm__gc_frame_slot(stack, rt, &cf->locals[cf->func->local_slots[j]],
+        for (j = 0; map && j < map_slots && operands + j < end; j++)
+            wasm__gc_frame_slot(stack, rt, &s->stack[operands + j], wasm__stack_map_kind(map, j));
+        for (j = 0; locals && j < cf->func->num_locals; j++)
+            wasm__gc_frame_slot(stack, rt, &locals[wasm__func_local_slot(cf->func, j)],
                                 wasm__slot_kind(cf->func->locals[j]));
     }
 }

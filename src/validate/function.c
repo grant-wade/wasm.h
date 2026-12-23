@@ -1535,6 +1535,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
     info.num_maps = v.num_maps;
     info.map_bits = mod->rt->validator_map_bits;
     info.num_map_bits = v.num_map_bits;
+    info.max_blocks = v.max_fp;
     err = wasm__translate_function(mod, func_idx, &info);
     if (err != WASM_OK) {
         if (err == WASM_ERR_OOM)

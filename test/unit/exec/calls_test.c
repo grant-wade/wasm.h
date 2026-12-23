@@ -355,7 +355,9 @@ TEST(test_calls_reach_the_depth_limit_with_fresh_locals_per_frame) {
             CHECK(t, wasm_call(m, "deep", &arg, 1, &result, 1) == WASM_ERR_CALL_STACK_EXHAUSTED);
             WASM_CHECK_I32(t, (int32_t)wasm_runtime_call_depth(&rt), 300);
             CHECK(t, rt.exec->call_frame_sp == 0 && rt.exec->sp == 0);
+#if !WASM_REGISTER_VM
             CHECK(t, rt.exec->frame_arena != NULL && rt.exec->frame_arena->prev == NULL && rt.exec->frame_arena->used == 0u);
+#endif
         }
         arg = wasm_i32(40);
         CHECK(t, wasm_test_run_in_fuel_steps(t, m, "deep", &arg, 1, 1, 0, &result) > 500u);
@@ -598,8 +600,10 @@ TEST(test_calls_keep_references_in_locals_through_collections_and_throws) {
     arg = wasm_i32(6);
     CHECK(t, wasm_test_run_in_fuel_steps(t, m, "catcher", &arg, 1, 1, 0, &result) > 50u);
     WASM_CHECK_I32(t, result.of.i32, 1017);
-    CHECK(t, rt.exec->call_frame_sp == 0 && rt.exec->frame_arena != NULL && rt.exec->frame_arena->prev == NULL &&
-                 rt.exec->frame_arena->used == 0u);
+    CHECK(t, rt.exec->call_frame_sp == 0);
+#if !WASM_REGISTER_VM
+    CHECK(t, rt.exec->frame_arena != NULL && rt.exec->frame_arena->prev == NULL && rt.exec->frame_arena->used == 0u);
+#endif
 
     wasm_module_free(m);
     wasm_destroy(&rt);

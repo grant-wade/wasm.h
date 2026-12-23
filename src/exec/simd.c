@@ -7,6 +7,8 @@
 #include "../simd/v128.h"
 #include <string.h>
 
+#if !WASM_REGISTER_VM
+
 WASM_INLINE const wasm__v128_t* wasm__simd_operand(const wasm__slot_t* slots) {
     return (const wasm__v128_t*)(const void*)slots;
 }
@@ -491,3 +493,4 @@ WASM_PRIVATE WASM__NOINLINE wasm__slot_t* wasm__exec_simd_memory(uint32_t subop,
     memcpy(sp - 1, &result, sizeof(result));
     return sp + 1;
 }
+#endif /* !WASM_REGISTER_VM */

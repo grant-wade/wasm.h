@@ -17,6 +17,8 @@
 #include "../types/references.h"
 #include "../values.h"
 
+#if !WASM_REGISTER_VM
+
 #define WASM__PUSH_REF(rt, value)                    \
     do {                                             \
         wasm_value_t wasm__pushed = (value);         \
@@ -460,3 +462,4 @@ WASM_PRIVATE int wasm__exec_cast_matches(const wasm_module_t* mod, uint32_t targ
     value = wasm__value_from_slot(mod->rt, wasm__ref_top_type(ref.type), NULL, slot);
     return wasm__runtime_value_matches_type(mod, &value, ref.type, &ref);
 }
+#endif /* !WASM_REGISTER_VM */

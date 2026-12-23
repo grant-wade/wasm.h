@@ -24,6 +24,10 @@ static const char* const wasm_runtime_sources[] = {
     "src/exec/calls.c",
     "src/exec/cont.c",
     "src/exec/translate.c",
+    "src/exec/lower.c",
+    "src/exec/lower_control.c",
+    "src/exec/lower_memory.c",
+    "src/exec/lower_scalar.c",
     "src/exec/exceptions.c",
     "src/exec/frames.c",
     "src/exec/gc.c",
@@ -32,6 +36,7 @@ static const char* const wasm_runtime_sources[] = {
     "src/exec/slots.c",
     "src/exec/stack.c",
     "src/exec/interpreter.c",
+    "src/exec/run.c",
     "src/gc.c",
     "src/handles.c",
     "src/init_expr.c",
@@ -109,6 +114,8 @@ typedef struct {
     int spec_proposals; /* also run proposal suites the runtime does not implement */
     int gc_stress;      /* collect garbage before every GC allocation */
     int stack_stress;   /* move an execution stack's arrays on every push that could grow them */
+    int register_vm;    /* run code on the register VM (WASM_REGISTER_VM) */
+    const char* vm_dispatch; /* how its handlers reach each other: tail, goto, or switch; NULL for the best one */
     int regenerate_examples; /* rebuild the committed example module and its wrappers with emcc */
     int announce; /* report missing optional tools */
     int msvc;
@@ -301,6 +308,12 @@ static void base_options(target_t* t) {
         cbuild_add_cflags(ctx, t, opt.release ? "-O3 -DNDEBUG" : "-g");
         if (opt.x86_32) cbuild_add_cflags(ctx, t, "-msse2 -mfpmath=sse");
         cbuild_add_link_library(ctx, t, "m");
+    }
+    if (opt.register_vm) cbuild_add_define(ctx, t, "WASM_REGISTER_VM=1");
+    if (opt.vm_dispatch) {
+        cbuild_add_define(ctx, t, strcmp(opt.vm_dispatch, "tail") == 0   ? "WASM_VM_DISPATCH=1"
+                                  : strcmp(opt.vm_dispatch, "goto") == 0 ? "WASM_VM_DISPATCH=2"
+                                                                         : "WASM_VM_DISPATCH=3");
     }
 }
 
@@ -981,6 +994,14 @@ static void read_options(int argc, char** argv) {
     opt.spec_proposals = cbuild_has_flag(argc, argv, "spec-proposals", 0);
     opt.gc_stress = cbuild_has_flag(argc, argv, "gc-stress", 0);
     opt.stack_stress = cbuild_has_flag(argc, argv, "stack-stress", 0);
+    opt.register_vm = cbuild_has_flag(argc, argv, "register-vm", 0);
+    opt.vm_dispatch = cbuild_get_flag_value(argc, argv, "vm-dispatch", 0);
+    if (opt.vm_dispatch && !*opt.vm_dispatch) opt.vm_dispatch = NULL;
+    if (opt.vm_dispatch && strcmp(opt.vm_dispatch, "tail") != 0 && strcmp(opt.vm_dispatch, "goto") != 0 &&
+        strcmp(opt.vm_dispatch, "switch") != 0) {
+        fprintf(stderr, "--vm-dispatch must be tail, goto, or switch.\n");
+        exit(1);
+    }
     opt.regenerate_examples = cbuild_has_flag(argc, argv, "regenerate-examples", 0);
     opt.announce = cbuild_has_flag(argc, argv, "test", 0) || cbuild_has_flag(argc, argv, "list-tests", 0);
 
@@ -994,11 +1015,15 @@ static void read_options(int argc, char** argv) {
     opt.msvc = is_msvc_compiler(opt.cc);
 
     opt.build_dir = cbuild_get_flag_value(argc, argv, "build-dir", 0);
-    if (!opt.build_dir || !*opt.build_dir)
+    if (!opt.build_dir || !*opt.build_dir) {
         opt.build_dir = opt.gc_stress      ? (opt.stack_stress ? "build/gc-stack-stress" : "build/gc-stress")
                         : opt.stack_stress ? "build/stack-stress"
                         : opt.release      ? "build/release"
                                            : "build/debug";
+        if (opt.register_vm)
+            opt.build_dir = fmt("%s-register-vm%s%s", opt.build_dir, opt.vm_dispatch ? "-" : "",
+                                opt.vm_dispatch ? opt.vm_dispatch : "");
+    }
     opt.cflags = join_flags(getenv("CFLAGS"), cbuild_get_flag_value(argc, argv, "cflags", 0));
     opt.ldflags = join_flags(getenv("LDFLAGS"), cbuild_get_flag_value(argc, argv, "ldflags", 0));
 
@@ -1029,6 +1054,13 @@ static void read_options(int argc, char** argv) {
                               "Move execution stacks on every push that could grow them (WASM_STACK_STRESS) in "
                               "build/stack-stress",
                               &bound_bool);
+    cbuild_register_flag_bool(ctx, "register-vm", 0, CBUILD_FLAG_PRE,
+                              "Run code on the register VM (WASM_REGISTER_VM) and add -register-vm to the output directory",
+                              &bound_bool);
+    cbuild_register_flag_str(ctx, "vm-dispatch", 0, CBUILD_FLAG_PRE,
+                             "How the register VM's handlers reach each other: tail, goto, or switch (default: the best the "
+                             "compiler has)",
+                             &bound_str);
     cbuild_register_flag_bool(ctx, "regenerate-examples", 0, CBUILD_FLAG_PRE,
                               "Rebuild examples/session_math.wasm with emcc and rewrite its committed wrappers",
                               &bound_bool);
@@ -1178,7 +1210,7 @@ int main(int argc, char** argv) {
                opt.regenerate_examples ? " and example regeneration" : "");
     }
 
-    if (opt.zig) zig_package_tests();
+    if (opt.zig && !opt.register_vm) zig_package_tests();
 
     if (opt.fuzzer) {
         target_t* fuzzer = cbuild_executable(ctx, "wasm_load_fuzzer");

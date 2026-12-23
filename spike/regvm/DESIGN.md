@@ -4,7 +4,7 @@ The contract for moving `src/exec` from the stack interpreter to a register VM. 
 
 ## Goal
 
-One engine, as fast as it can reasonably be, with every feature `wasm.h` has. The gate is the corax self-build: at most 96 G cycles on the Mac (prototype 91.6 G, stack interpreter 169.4 G), with output identical to the native compiler's. Breaking the public API is allowed where it makes the result simpler or faster; list each break in the phase report.
+One engine, as fast as it can reasonably be, with every feature `wasm.h` has. The gate is the corax self-build, with output identical to the native compiler's: the target for phase 5 is at most 96 G cycles on the Mac (prototype 91.6 G, stack interpreter 169.4 G), and earlier phases may be a little over it. Breaking the public API is allowed where it makes the result simpler or faster; list each break in the phase report.
 
 ## Build flag
 
@@ -31,6 +31,7 @@ Keep areas in separate files, with small registration points in shared files, be
 ## Code
 
 - Code is an array of `uint64_t`: a handler address, then a word of 16-bit slot numbers and immediates, then any further words. Handler addresses go through one accessor, so a denser encoding can be tried later.
+- The operand word's fields, from the low bits, are W0 to W3. Computations write slot W0 from slots W1 and W2 or an immediate in the upper half. Branches test W0 and W1 and hold their distance in the upper half. Loads have the result in W0, the address in W1, and the offset above; stores the address in W0 and the value in W1. `src/exec/ops.h` describes the rest.
 - Handler bodies are written once and build three ways: tail calls where the compiler has `musttail` and `preserve_none` (clang, and GCC 16 on arm64 and x86-64, both verified), computed goto on other GCC and clang versions, and a standard C switch elsewhere (MSVC). A define forces each mode for tests.
 - 32-bit hosts are supported.
 - Slots beyond 16 bits are reached with wide move ops through low scratch slots. No valid function is rejected for its size.

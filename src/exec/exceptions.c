@@ -12,6 +12,14 @@
 #include "../types/canonical.h"
 #include <string.h>
 
+#if WASM_REGISTER_VM && (defined(__GNUC__) || defined(__clang__))
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#elif WASM_REGISTER_VM && defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4505)
+#endif
+
 /* Bytes of the entries references are made to since the last collection below which the exception table never
  * asks for one. */
 #define WASM__EXN_GC_MIN_BYTES ((size_t)256u * 1024u)
@@ -349,6 +357,7 @@ WASM_PRIVATE wasm_error_t wasm__report_uncaught_exception(wasm_runtime_t* rt) {
     return WASM_ERR_TRAP;
 }
 
+#if !WASM_REGISTER_VM
 WASM_PRIVATE wasm_error_t wasm__branch_frame(wasm__call_frame_t* cf, const uint32_t* desc) {
     wasm_runtime_t* rt = cf->module->rt;
     wasm__exec_stack_t* exec = rt->exec;
@@ -532,3 +541,10 @@ WASM_PRIVATE wasm_error_t wasm__handle_exception_in_frame(wasm__call_frame_t* cf
     exec->sp = cf->sp_base;
     return WASM__ERR_EXCEPTION;
 }
+#endif
+
+#if WASM_REGISTER_VM && (defined(__GNUC__) || defined(__clang__))
+#pragma GCC diagnostic pop
+#elif WASM_REGISTER_VM && defined(_MSC_VER)
+#pragma warning(pop)
+#endif

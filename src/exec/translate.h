@@ -214,6 +214,7 @@ typedef struct wasm__body_info_t {
     uint32_t num_maps;
     const uint32_t* map_bits;
     uint32_t num_map_bits;
+    uint32_t max_blocks;          /* deepest nesting of blocks, counting the body */
 } wasm__body_info_t;
 
 WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t func_idx, const wasm__body_info_t* info);
@@ -222,7 +223,11 @@ WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm
 
 WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t* func);
 
+#if WASM_REGISTER_VM
+/* Returns the bytecode offset of the instruction a frame of func whose pc is op is at. */
+#else
 /* Returns the bytecode offset of the instruction translated to the word at op. */
-WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uint32_t* op);
+#endif
+WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const wasm__code_t* op);
 
 #endif /* WASM_SRC_EXEC_TRANSLATE_H */

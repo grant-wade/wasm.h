@@ -7,6 +7,7 @@
 #include "exceptions.h"
 #include "frames.h"
 #include "gc.h"
+#include "numeric.h"
 #include "simd.h"
 #include "slots.h"
 #include "stack.h"
@@ -27,6 +28,8 @@
 #include "../types/references.h"
 #include "../values.h"
 #include <string.h>
+
+#if !WASM_REGISTER_VM
 
 WASM_INLINE void wasm__drop_labels(wasm_runtime_t* rt, wasm__label_t* labels, uint32_t lsp, uint32_t count) {
     while (count-- > 0) {
@@ -81,40 +84,6 @@ WASM_INLINE int wasm__cast_matches(const wasm_runtime_t* rt, const wasm_module_t
             break;
     }
     return wasm__exec_cast_matches(mod, target, type_idx, slot);
-}
-
-/* Calls a host import of type ft, whose type indices belong to mod. Results start as typed
- * defaults, so a host may set only the payload, and must match ft when it returns. */
-static wasm_error_t wasm__invoke_host_func(wasm_module_t* mod,
-                                           const wasm_functype_t* ft,
-                                           wasm_host_func_t host_func,
-                                           const wasm_value_t* args,
-                                           wasm_value_t* results,
-                                           void* userdata) {
-    wasm_error_t err;
-    uint32_t i;
-
-    if (!mod || !mod->rt || !ft || !host_func) return WASM_ERR_MALFORMED;
-    for (i = 0; i < ft->num_results; i++) {
-        const wasm_reftype_t* reftype = ft->result_reftypes ? &ft->result_reftypes[i] : NULL;
-
-        results[i] = wasm__is_ref_type(ft->results[i]) ? wasm__typed_ref_null(ft->results[i], reftype)
-                                                       : wasm__default_value(ft->results[i]);
-    }
-    mod->rt->nonresumable_depth++;
-    err = host_func(mod, args, ft->num_params, results, ft->num_results, userdata);
-    mod->rt->nonresumable_depth--;
-    if (err != WASM_OK) return err;
-    for (i = 0; i < ft->num_results; i++) {
-        const wasm_reftype_t* reftype = ft->result_reftypes ? &ft->result_reftypes[i] : NULL;
-
-        if (!wasm__runtime_value_matches_type(mod, &results[i], ft->results[i], reftype)) {
-            WASM__SET_ERR(mod->rt, WASM_ERR_TYPE_MISMATCH,
-                          "host function result %u does not match its declared type", (unsigned)i);
-            return WASM_ERR_TYPE_MISMATCH;
-        }
-    }
-    return WASM_OK;
 }
 
 /* Returns the address of width bytes at base + offset, or NULL if out of bounds. */
@@ -320,36 +289,6 @@ WASM_INLINE uint64_t wasm__i64_binop(uint32_t op, uint64_t a, uint64_t b) {
     }
 }
 
-/* Returns the bits of r, an f32 result computed from operands with bits a and b; a NaN result is a if a is a
- * NaN, else b if b is one, made quiet, else the positive canonical NaN. */
-WASM_INLINE uint32_t wasm__f32_result_bits(float r, uint32_t a, uint32_t b) {
-    uint32_t bits;
-
-    if (r != r) {
-        if ((a & 0x7FFFFFFFu) > 0x7F800000u) return a | 0x00400000u;
-        if ((b & 0x7FFFFFFFu) > 0x7F800000u) return b | 0x00400000u;
-        return 0x7FC00000u;
-    }
-    memcpy(&bits, &r, sizeof(bits));
-    return bits;
-}
-
-/* Returns the bits of r, an f64 result computed from operands with bits a and b; a NaN result is a if a is a
- * NaN, else b if b is one, made quiet, else the positive canonical NaN. */
-WASM_INLINE uint64_t wasm__f64_result_bits(double r, uint64_t a, uint64_t b) {
-    uint64_t bits;
-
-    if (r != r) {
-        if ((a & UINT64_C(0x7FFFFFFFFFFFFFFF)) > UINT64_C(0x7FF0000000000000))
-            return a | UINT64_C(0x0008000000000000);
-        if ((b & UINT64_C(0x7FFFFFFFFFFFFFFF)) > UINT64_C(0x7FF0000000000000))
-            return b | UINT64_C(0x0008000000000000);
-        return UINT64_C(0x7FF8000000000000);
-    }
-    memcpy(&bits, &r, sizeof(bits));
-    return bits;
-}
-
 /* op is f64.add, f64.sub, f64.mul, or f64.div; returns the bits of a op b. */
 WASM_INLINE uint64_t wasm__f64_binop(uint32_t op, const wasm__slot_t* a, const wasm__slot_t* b) {
     double x = wasm__slot_f64(a);
@@ -378,44 +317,6 @@ WASM_INLINE uint64_t wasm__f64_binop(uint32_t op, const wasm__slot_t* a, const w
 #else
 #define WASM__UNLIKELY(x) (x)
 #endif
-
-/* args holds the slots of ft's parameters just above rt->exec->sp. */
-static WASM__NOINLINE wasm_error_t wasm__call_host_from_stack(wasm_module_t* mod,
-                                               const wasm_functype_t* ft,
-                                               const wasm_func_t* func,
-                                               const wasm__slot_t* args) {
-    wasm_runtime_t* rt = mod->rt;
-    wasm__exec_stack_t* exec = rt->exec;
-    wasm_value_t args_buf[16];
-    wasm_value_t results_buf[8];
-    wasm_value_t* call_args = args_buf;
-    wasm_value_t* call_results = results_buf;
-    uint32_t num_params = ft->num_params;
-    wasm__gc_root_t root;
-    wasm_error_t err = WASM_ERR_OOM;
-
-    if (num_params > 8) call_args = (wasm_value_t*)wasm__malloc_array(&mod->rt->allocator, num_params, 2u * sizeof(wasm_value_t));
-    if (ft->num_results > 8) call_results = (wasm_value_t*)wasm__malloc_array(&mod->rt->allocator, ft->num_results, sizeof(wasm_value_t));
-    if (call_args && call_results) {
-        wasm_value_t* host_args = call_args;
-
-        wasm__values_from_slots(rt, ft->params, ft->param_reftypes, num_params, args, call_args);
-        if (func->traces_params) {
-            host_args = call_args + num_params;
-            wasm__values_to_host(rt, call_args, host_args, num_params);
-            wasm__gc_push_root(rt, &root, &call_args, &num_params);
-            root.mirror = host_args;
-        }
-        err = wasm__invoke_host_func(mod, ft, func->host_func, host_args, call_results, func->host_userdata);
-        if (func->traces_params) wasm__gc_pop_root(rt, &root);
-        if (err == WASM_OK) err = wasm__values_from_host(rt, call_results, ft->num_results);
-        if (err == WASM_OK) err = wasm__exec_stack_reserve(rt, exec, wasm__valtypes_slots(ft->results, ft->num_results));
-        if (err == WASM_OK) exec->sp += wasm__slots_from_values(&exec->stack[exec->sp], call_results, ft->num_results);
-    }
-    if (call_args != args_buf) wasm__free(&mod->rt->allocator, call_args);
-    if (call_results != results_buf) wasm__free(&mod->rt->allocator, call_results);
-    return err;
-}
 
 static WASM__NOINLINE void wasm__set_global_from_slot(wasm_runtime_t* rt, wasm_global_t* global, const wasm__slot_t* s) {
     wasm__global_set_value(global, wasm__value_from_slot(rt, global->type, &global->ref_type, s));
@@ -3033,3 +2934,4 @@ WASM_PRIVATE void wasm__interp_cancel_using(wasm_runtime_t* rt, const wasm_modul
         }
     }
 }
+#endif /* !WASM_REGISTER_VM */

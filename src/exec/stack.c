@@ -96,6 +96,9 @@ WASM_PRIVATE wasm_error_t wasm__exec_stack_init(wasm_runtime_t* rt, wasm__exec_s
 #endif
     s->max_stack = max_stack;
     s->max_call_frames = max_call_frames;
+#if WASM_REGISTER_VM
+    frame_arena_size = 0;
+#endif
     if (!wasm__exec_stack_move_slots(rt, s, init_stack) || !wasm__exec_stack_move_frames(rt, s, init_call_frames) ||
         wasm__arena_init(rt, s, frame_arena_size) != WASM_OK) {
         wasm__exec_stack_destroy(rt, s);

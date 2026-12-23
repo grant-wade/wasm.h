@@ -11,6 +11,8 @@
 #include "state.h"
 #include <string.h>
 
+#if !WASM_REGISTER_VM
+
 /* A block being translated; fixups chains unresolved target words as index + 1, 0 ending it. */
 typedef struct wasm__xframe_t {
     uint8_t opcode;    /* 0x02, 0x03, 0x04, 0x06, or 0x1F; 0 for the function body */
@@ -1469,3 +1471,4 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uin
     }
     return func->op_offsets[lo * 2u + 1u];
 }
+#endif /* !WASM_REGISTER_VM */

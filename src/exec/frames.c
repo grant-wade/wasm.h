@@ -18,7 +18,11 @@ WASM_PRIVATE void wasm__clear_backtrace(wasm_runtime_t* rt) {
 
 static uint32_t wasm__call_frame_offset(const wasm__call_frame_t* cf) {
     if (!cf || !cf->func) return 0;
+#if WASM_REGISTER_VM
+    return wasm__translated_offset(cf->func, cf->pc);
+#else
     return wasm__translated_offset(cf->func, cf->op_at);
+#endif
 }
 
 WASM_PRIVATE void wasm__capture_backtrace(wasm_runtime_t* rt, const wasm__exec_stack_t* base_stack,
@@ -34,8 +38,8 @@ WASM_PRIVATE void wasm__capture_backtrace(wasm_runtime_t* rt, const wasm__exec_s
         for (i = s->call_frame_sp; i > floor && depth < rt->backtrace_capacity; i--, depth++) {
             const wasm__call_frame_t* cf = &s->call_frames[i - 1u];
 
-            rt->backtrace_func_indices[depth] = cf->func_idx;
-            rt->backtrace_modules[depth] = cf->module;
+            rt->backtrace_func_indices[depth] = wasm__frame_func_idx(cf);
+            rt->backtrace_modules[depth] = wasm__frame_module(cf);
             rt->backtrace_offsets[depth] = wasm__call_frame_offset(cf);
         }
     }
@@ -46,15 +50,17 @@ WASM_PRIVATE const uint32_t* wasm__frame_stack_map(const wasm__exec_stack_t* s, 
                                                    uint32_t* out_slots) {
     const wasm__call_frame_t* cf = &s->call_frames[frame_index];
     const wasm_func_t* func = cf->func;
-    const uint32_t* at = cf->op_at;
     uint32_t offset;
     uint32_t lo = 0;
     uint32_t hi;
 
     *out_slots = 0;
     if (!func || !func->ops || func->num_stack_maps == 0) return NULL;
-    if (s->parked && frame_index + 1u == s->call_frame_sp && cf->pc) at = cf->pc;
-    offset = wasm__translated_offset(func, at);
+#if WASM_REGISTER_VM
+    offset = wasm__call_frame_offset(cf);
+#else
+    offset = wasm__translated_offset(func, s->parked && frame_index + 1u == s->call_frame_sp && cf->pc ? cf->pc : cf->op_at);
+#endif
     hi = func->num_stack_maps;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;
@@ -89,7 +95,7 @@ static void wasm__check_ref_slot(const wasm_runtime_t* rt, const wasm__call_fram
     if (valid) return;
     if (cf)
         fprintf(stderr, "stack map mismatch in function %u at offset %u: %s slot %u of kind %u holds %p\n",
-                (unsigned)cf->func_idx, (unsigned)wasm__translated_offset(cf->func, cf->op_at), where,
+                (unsigned)wasm__frame_func_idx(cf), (unsigned)wasm__call_frame_offset(cf), where,
                 (unsigned)slot, (unsigned)kind, (void*)bits);
     else
         fprintf(stderr, "stack map mismatch in continuation arguments: slot %u of kind %u holds %p\n",
@@ -125,18 +131,20 @@ WASM_PRIVATE void wasm__check_stack_maps(const wasm_runtime_t* rt) {
         }
         for (i = 0; i < s->call_frame_sp; i++) {
             const wasm__call_frame_t* cf = &s->call_frames[i];
-            uint32_t end = i + 1u < s->call_frame_sp ? s->call_frames[i + 1u].sp_base : s->sp;
+            uint32_t end = i + 1u < s->call_frame_sp ? wasm__frame_base(&s->call_frames[i + 1u]) : s->sp;
+            uint32_t operands = wasm__frame_operand_base(cf);
+            const wasm__slot_t* locals = wasm__frame_locals(s, cf);
             uint32_t map_slots;
             const uint32_t* map;
             uint32_t j;
 
             if (!cf->func || !cf->func->ops) continue;
             map = wasm__frame_stack_map(s, i, &map_slots);
-            for (j = 0; map && j < map_slots && cf->sp_base + j < end; j++)
-                wasm__check_ref_slot(rt, cf, "operand", j, wasm__stack_map_kind(map, j), &s->stack[cf->sp_base + j]);
-            for (j = 0; j < cf->func->num_locals && cf->locals; j++)
+            for (j = 0; map && j < map_slots && operands + j < end; j++)
+                wasm__check_ref_slot(rt, cf, "operand", j, wasm__stack_map_kind(map, j), &s->stack[operands + j]);
+            for (j = 0; j < cf->func->num_locals && locals; j++)
                 wasm__check_ref_slot(rt, cf, "local", j, wasm__slot_kind(cf->func->locals[j]),
-                                     &cf->locals[cf->func->local_slots[j]]);
+                                     &locals[wasm__func_local_slot(cf->func, j)]);
         }
     }
 }
@@ -173,8 +181,8 @@ WASM_PRIVATE int wasm__visible_call_frame_info(const wasm_runtime_t* rt,
         const wasm__call_frame_t* cf = wasm__running_frame(rt, depth);
 
         if (!cf) return 0;
-        if (out_module) *out_module = cf->module;
-        if (out_func_idx) *out_func_idx = cf->func_idx;
+        if (out_module) *out_module = wasm__frame_module(cf);
+        if (out_func_idx) *out_func_idx = wasm__frame_func_idx(cf);
         if (out_offset) *out_offset = wasm__call_frame_offset(cf);
         return 1;
     }

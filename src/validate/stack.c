@@ -14,6 +14,9 @@
 #include <stdio.h>
 #include <stdarg.h>
 
+/* Entries the validator's operand stack has room for at first. */
+#define WASM__VALIDATOR_INITIAL_STACK 256u
+
 static uint32_t wasm__validator_local_init_word_count(uint32_t num_locals) {
     return num_locals ? ((num_locals + 63u) >> 6) : 0u;
 }
@@ -75,6 +78,35 @@ WASM_PRIVATE void wasm__validator_restore_entry_local_init(wasm__validator_t* v,
     wasm__validator_copy_local_init(frame->local_init, frame->local_init_entry, v->local_init_words);
 }
 
+/* Makes rt's validator stack arrays hold capacity entries; returns 0 if out of memory. */
+static int wasm__validator_grow_stack(wasm_runtime_t* rt, uint32_t capacity) {
+    const wasm_allocator_t* a = &rt->allocator;
+    void* grown;
+
+    if (capacity <= rt->validator_stack_capacity) return 1;
+    grown = wasm__realloc_array(a, rt->validator_stack, capacity, sizeof(*rt->validator_stack));
+    if (!grown) return 0;
+    rt->validator_stack = (wasm_valtype_t*)grown;
+    grown = wasm__realloc_array(a, rt->validator_stack_reftypes, capacity, sizeof(*rt->validator_stack_reftypes));
+    if (!grown) return 0;
+    rt->validator_stack_reftypes = (wasm_reftype_t*)grown;
+    grown = wasm__realloc_array(a, rt->validator_stack_slots, (size_t)capacity + 1u, sizeof(uint32_t));
+    if (!grown) return 0;
+    rt->validator_stack_slots = (uint32_t*)grown;
+    grown = wasm__realloc_array(a, rt->validator_stack_refs, (size_t)capacity + 1u, sizeof(uint32_t));
+    if (!grown) return 0;
+    rt->validator_stack_refs = (uint32_t*)grown;
+    rt->validator_stack_capacity = capacity;
+    return 1;
+}
+
+static void wasm__validator_use_stack(wasm__validator_t* v, const wasm_runtime_t* rt) {
+    v->stack = rt->validator_stack;
+    v->stack_reftypes = rt->validator_stack_reftypes;
+    v->stack_slots = rt->validator_stack_slots;
+    v->stack_refs = rt->validator_stack_refs;
+}
+
 WASM_PRIVATE void wasm__validator_destroy(wasm__validator_t* v) {
     if (!v) return;
     v->stack = NULL;
@@ -111,25 +143,9 @@ WASM_PRIVATE wasm_error_t wasm__validator_init(wasm__validator_t* v, wasm_module
     /* Each block, loop, if, try, or try_table opener takes at least two bytes of the body. */
     if (frame_capacity > func->code_len / 2u + 2u) frame_capacity = func->code_len / 2u + 2u;
 
-    if (!rt->validator_stack) {
-        rt->validator_stack = (wasm_valtype_t*)wasm__malloc_array(&rt->allocator, (size_t)stack_capacity, sizeof(*rt->validator_stack));
-        if (!rt->validator_stack) return WASM_ERR_OOM;
-    }
-    if (!rt->validator_stack_reftypes) {
-        rt->validator_stack_reftypes =
-            (wasm_reftype_t*)wasm__malloc_array(&rt->allocator, (size_t)stack_capacity, sizeof(*rt->validator_stack_reftypes));
-        if (!rt->validator_stack_reftypes) return WASM_ERR_OOM;
-    }
-    if (!rt->validator_stack_slots) {
-        rt->validator_stack_slots =
-            (uint32_t*)wasm__malloc_array(&rt->allocator, (size_t)stack_capacity + 1u, sizeof(uint32_t));
-        if (!rt->validator_stack_slots) return WASM_ERR_OOM;
-    }
-    if (!rt->validator_stack_refs) {
-        rt->validator_stack_refs =
-            (uint32_t*)wasm__malloc_array(&rt->allocator, (size_t)stack_capacity + 1u, sizeof(uint32_t));
-        if (!rt->validator_stack_refs) return WASM_ERR_OOM;
-    }
+    if (!wasm__validator_grow_stack(rt, stack_capacity < WASM__VALIDATOR_INITIAL_STACK ? stack_capacity
+                                                                                     : WASM__VALIDATOR_INITIAL_STACK))
+        return WASM_ERR_OOM;
     if (rt->validator_frame_capacity < frame_capacity) {
         wasm__val_frame_t* frames = (wasm__val_frame_t*)wasm__realloc_array(&rt->allocator, rt->validator_frames,
                                                                            frame_capacity, sizeof(*frames));
@@ -140,10 +156,7 @@ WASM_PRIVATE wasm_error_t wasm__validator_init(wasm__validator_t* v, wasm_module
     }
     memset(rt->validator_frames, 0, sizeof(*rt->validator_frames));
 
-    v->stack = rt->validator_stack;
-    v->stack_reftypes = rt->validator_stack_reftypes;
-    v->stack_slots = rt->validator_stack_slots;
-    v->stack_refs = rt->validator_stack_refs;
+    wasm__validator_use_stack(v, rt);
     v->stack_slots[0] = 0;
     v->stack_refs[0] = 0;
     v->frames = rt->validator_frames;
@@ -276,6 +289,14 @@ WASM_PRIVATE wasm_error_t wasm__validator_push_typed(wasm__validator_t* v,
                                                const wasm_reftype_t* ref_type) {
     if (v->sp >= v->stack_capacity)
         return wasm__validator_error(v, at, "operand stack overflow");
+    if (v->sp >= v->mod->rt->validator_stack_capacity) {
+        uint32_t capacity = v->mod->rt->validator_stack_capacity;
+
+        capacity = capacity > v->stack_capacity / 2u ? v->stack_capacity : capacity * 2u;
+        if (!wasm__validator_grow_stack(v->mod->rt, capacity))
+            return wasm__validator_error(v, at, "failed to allocate validator state");
+        wasm__validator_use_stack(v, v->mod->rt);
+    }
     v->stack_slots[v->sp + 1] = v->stack_slots[v->sp] + wasm__valtype_slots(type);
     v->stack_refs[v->sp + 1] = v->stack_refs[v->sp] + (wasm__slot_kind(type) != WASM__SLOT_KIND_NONE);
     v->stack[v->sp++] = type;

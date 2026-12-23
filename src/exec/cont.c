@@ -30,12 +30,17 @@ static uint32_t wasm__cont_tag_bits[(WASM__CONT_UNIQUE_TAGS + 31u) / 32u];
 static uint32_t wasm__cont_slice_bits[(WASM__CONT_SLICES + 31u) / 32u];
 
 static void wasm__cont_stack_clear(wasm_runtime_t* rt, wasm__exec_stack_t* s) {
+#if WASM_REGISTER_VM
+    (void)rt;
+    s->call_frame_sp = 0;
+#else
     while (s->call_frame_sp > 0) {
         wasm__call_frame_t* cf = &s->call_frames[--s->call_frame_sp];
 
         wasm__clear_call_frame(rt, cf);
         wasm__arena_reset(rt, s, cf->arena_saved);
     }
+#endif
     s->sp = 0;
     s->parked = 0;
     s->parent = NULL;
@@ -512,6 +517,7 @@ WASM_PRIVATE wasm_error_t wasm__cont_bind(wasm_runtime_t* rt, wasm__cont_object_
     return WASM_OK;
 }
 
+#if !WASM_REGISTER_VM
 WASM_PRIVATE wasm_error_t wasm__cont_resume(wasm_runtime_t* rt, wasm__cont_object_t* k, const wasm__slot_t* args,
                                             uint32_t slots, const uint32_t* handlers) {
     wasm__exec_stack_t* top = k->top;
@@ -641,6 +647,8 @@ WASM_PRIVATE wasm_error_t wasm__cont_switch(wasm_runtime_t* rt, wasm__cont_objec
     return err;
 }
 
+#endif
+
 WASM_PRIVATE void wasm__cont_unwind(wasm_runtime_t* rt, wasm__exec_stack_t* base) {
     while (rt->exec != base && rt->exec->parent) {
         wasm__exec_stack_t* parent = rt->exec->parent;
@@ -660,7 +668,7 @@ static int wasm__cont_stack_uses(const wasm__exec_stack_t* s, const wasm_module_
 
     if (s->start_module == mod) return 1;
     for (i = 0; i < s->call_frame_sp; i++) {
-        if (s->call_frames[i].module == mod) return 1;
+        if (wasm__frame_module(&s->call_frames[i]) == mod) return 1;
     }
     return 0;
 }

@@ -11,6 +11,8 @@
 #include "../values.h"
 #include <string.h>
 
+#if !WASM_REGISTER_VM
+
 /* Full 128-bit product of two unsigned 64-bit values, built from 32-bit partial products. */
 static void wasm__mul_wide_u64(uint64_t a, uint64_t b, uint64_t* lo, uint64_t* hi) {
     uint64_t a_lo = a & 0xFFFFFFFFu, a_hi = a >> 32;
@@ -336,3 +338,4 @@ WASM_PRIVATE wasm_error_t wasm__exec_bulk(wasm_module_t* mod, wasm__call_frame_t
 cleanup:
     return err;
 }
+#endif /* !WASM_REGISTER_VM */

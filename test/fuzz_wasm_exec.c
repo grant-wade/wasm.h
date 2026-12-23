@@ -283,7 +283,7 @@ static wasm_error_t wasm_fuzz_call_in_steps(wasm_fuzz_instance_t* inst, uint32_t
                                             uint32_t num_args, wasm_value_t* results, uint32_t num_results,
                                             uint64_t step) {
     wasm_runtime_t* rt = inst->rt;
-    const uint32_t* last_pc = NULL;
+    const wasm__code_t* last_pc = NULL;
     uint32_t last_depth = 0;
     uint32_t steps = 0;
     uint64_t fuel = step;

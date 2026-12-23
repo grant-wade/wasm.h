@@ -3,14 +3,47 @@
 
 #include "internal/config.h"
 
+#if WASM_REGISTER_VM
+/* A word of translated code. */
+typedef uint64_t wasm__code_t;
+
+/* A word of translated code that points into its module instance. */
+typedef struct wasm__reloc_t {
+    uint32_t word;  /* its index in ops */
+    uint32_t kind;  /* one of exec/ops.h's WASM__RELOC_* */
+    uint32_t index; /* of the function, table, or global */
+} wasm__reloc_t;
+#else
+typedef uint32_t wasm__code_t;
+#endif
+
 struct wasm_func_t {
+#if WASM_REGISTER_VM
+    wasm__code_t* ops;    /* translated body (exec/ops.h), built once the body validates */
+    uint32_t frame_slots; /* num_slots, or UINT32_MAX if a call must check more than that */
+    uint32_t zero_start;  /* slots of its frame that a call zeroes, an even number */
+    uint32_t zero_end;
+    uint32_t num_slots;   /* slots its frame spans */
+    wasm_module_t* module;
+#endif
     uint32_t type_idx;
     uint32_t num_locals;
     wasm_valtype_t* locals;
     wasm_reftype_t* local_reftypes;
     const uint8_t* code;
     uint32_t code_len;
-    uint32_t* ops;        /* translated body (exec/translate.h), built once the body validates */
+#if WASM_REGISTER_VM
+    uint32_t num_ops;
+    uint32_t* op_offsets; /* 0 and the offset of the first instruction, then the index in ops and bytecode offset
+                             of each op that can trap, call, or stop */
+    uint32_t num_op_offsets;
+    wasm__reloc_t* relocs;
+    uint32_t num_relocs;
+    uint32_t operand_base; /* slot of its frame where its operand stack starts */
+    uint32_t* local_slots; /* slot of each local, or NULL if they are the same */
+    uint32_t num_local_slots;
+#else
+    wasm__code_t* ops;    /* translated body (exec/translate.h), built once the body validates */
     uint32_t num_ops;
     uint32_t* op_offsets; /* for each translated instruction, its index in ops and bytecode offset */
     uint32_t num_op_offsets;
@@ -19,6 +52,7 @@ struct wasm_func_t {
     uint32_t* local_slots; /* slot offset of each local in the frame's locals */
     uint32_t num_local_slots;
     uint32_t frame_bytes; /* frame arena bytes a call reserves for its locals, then its handler labels */
+#endif
     uint32_t param_slots;
     uint32_t result_slots;
     uint32_t* stack_maps;     /* bytecode offset, bits index, and slot count of each map, by offset */

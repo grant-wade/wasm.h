@@ -1421,7 +1421,7 @@ TEST(test_stack_switching_linked_imports) {
     err = wasm_call(b, "in-cont", NULL, 0, &result, 1);
     CHECK_MSG(t, err == WASM_ERR_OUT_OF_FUEL, "expected WASM_ERR_OUT_OF_FUEL, got %d", (int)err);
     CHECK(t, rt.num_cont_stacks == 1);
-    CHECK(t, rt.exec != &rt.main_stack && rt.exec->call_frames[rt.exec->call_frame_sp - 1u].module == a);
+    CHECK(t, rt.exec != &rt.main_stack && wasm__frame_module(&rt.exec->call_frames[rt.exec->call_frame_sp - 1u]) == a);
     wasm_module_free(a);
     CHECK(t, wasm_runtime_suspended(&rt) == WASM_OK);
     CHECK(t, rt.exec == &rt.main_stack);

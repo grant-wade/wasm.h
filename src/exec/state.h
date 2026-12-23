@@ -1,9 +1,20 @@
 #ifndef WASM_EXEC_STATE_H
 #define WASM_EXEC_STATE_H
 
+#include "../module.h"
 #include "../reader.h"
 #include "../runtime.h"
 
+#if WASM_REGISTER_VM
+/* A running call. */
+struct wasm__call_frame_t {
+    const wasm__code_t* pc;  /* where the frame resumes: past the first word of the op it stopped at, or its first op */
+    const wasm__code_t* ret; /* what returning from it runs: its caller's pc, or a wasm_runtime_t.ret_* */
+    wasm_func_t* func;
+    uint32_t base;  /* index of its first slot, which is its first local, in the stack's slots */
+    uint32_t delta; /* slots from its caller's base to its own */
+};
+#else
 /* A try or try_table block that is running: the only blocks that keep a label at run time. */
 typedef struct wasm__label_t {
     const uint32_t* handler;                 /* its clause table in the translated body */
@@ -26,6 +37,57 @@ struct wasm__call_frame_t {
     wasm_value_t* results_dst; /* where a root frame's results go */
     wasm__arena_mark_t arena_saved;
 };
+#endif
+
+WASM_INLINE wasm_module_t* wasm__frame_module(const wasm__call_frame_t* cf) {
+#if WASM_REGISTER_VM
+    return cf->func->module;
+#else
+    return cf->module;
+#endif
+}
+
+WASM_INLINE uint32_t wasm__frame_func_idx(const wasm__call_frame_t* cf) {
+#if WASM_REGISTER_VM
+    return (uint32_t)(cf->func - cf->func->module->funcs);
+#else
+    return cf->func_idx;
+#endif
+}
+
+/* Returns the index in the stack's slots of cf's first slot. */
+WASM_INLINE uint32_t wasm__frame_base(const wasm__call_frame_t* cf) {
+#if WASM_REGISTER_VM
+    return cf->base;
+#else
+    return cf->sp_base;
+#endif
+}
+
+/* Returns the index in the stack's slots of the bottom of cf's operand stack. */
+WASM_INLINE uint32_t wasm__frame_operand_base(const wasm__call_frame_t* cf) {
+#if WASM_REGISTER_VM
+    return cf->base + cf->func->operand_base;
+#else
+    return cf->sp_base;
+#endif
+}
+
+/* Returns the locals of cf, a frame of s, or NULL if it has none. */
+WASM_INLINE wasm__slot_t* wasm__frame_locals(const wasm__exec_stack_t* s, const wasm__call_frame_t* cf) {
+#if WASM_REGISTER_VM
+    return s->stack + cf->base;
+#else
+    (void)s;
+    return cf->locals;
+#endif
+}
+
+/* Returns the slot of local index in func's locals. */
+WASM_INLINE uint32_t wasm__func_local_slot(const wasm_func_t* func, uint32_t index) {
+    return func->local_slots ? func->local_slots[index] : index;
+}
+
 #define WASM__ERR_EXCEPTION ((wasm_error_t) - 1)
 #define WASM__ERR_CALL_FRAME ((wasm_error_t) - 2)
 #define WASM__ERR_RETURN_FRAME ((wasm_error_t) - 3)

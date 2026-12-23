@@ -9,6 +9,8 @@
 #include "../runtime.h"
 #include <stdio.h>
 
+#if !WASM_REGISTER_VM
+
 
 /* Applies a 0x1E-0x47 read-modify-write subop; the group of seven selects add, sub, and, or, xor, xchg. */
 static uint64_t wasm__atomic_rmw(uint8_t* p, uint32_t size, uint32_t subop, uint64_t operand) {
@@ -134,3 +136,4 @@ WASM_PRIVATE wasm_error_t wasm__exec_atomic(wasm_module_t* mod, wasm__call_frame
 cleanup:
     return err;
 }
+#endif /* !WASM_REGISTER_VM */

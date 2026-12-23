@@ -1,0 +1,517 @@
+#include "lower_scalar.h"
+#include "run.h"
+#include "../internal/slot.h"
+#include "../module.h"
+#include "../portable.h"
+#include <string.h>
+
+#if WASM_REGISTER_VM
+
+/* Positions in ops.h's lists. */
+enum { WASM__BIN_ADD, WASM__BIN_SUB, WASM__BIN_MUL, WASM__BIN_AND = 7, WASM__BIN_OR, WASM__BIN_XOR, WASM__BIN_SHL };
+static const uint8_t wasm__int_cmp_inverse[10] = { 1, 0, 8, 9, 6, 7, 4, 5, 2, 3 };
+static const uint8_t wasm__int_cmp_mirror[10] = { 0, 1, 4, 5, 2, 3, 8, 9, 6, 7 };
+
+WASM_PRIVATE uint32_t wasm__lower_inverse_cmp(uint32_t cmp) {
+    return wasm__int_cmp_inverse[cmp];
+}
+
+/* Whether the instruction after a push consumes it at once without writing its slot. */
+static int wasm__lower_next_is_store(const wasm__lower_t* t) {
+    return *t->r.ptr >= 0x36 && *t->r.ptr <= 0x3E;
+}
+
+static void wasm__lower_constant(wasm__lower_t* t, uint64_t bits) {
+    uint8_t next = *t->r.ptr;
+
+    if (!wasm__lower_next_is_store(t) && next != 0x6A && next != 0x7C) wasm__lower_guard(t);
+    wasm__lower_push_const(t, bits);
+}
+
+static void wasm__lower_get_local(wasm__lower_t* t, uint32_t slot, uint32_t index) {
+    wasm__operand_t e;
+
+    if (!t->init[index]) {
+        if (t->zero_start == WASM__NO_SLOT || slot < t->zero_start) t->zero_start = slot;
+        if (slot + 1u > t->zero_end) t->zero_end = slot + 1u;
+    }
+    if (!wasm__lower_next_is_store(t)) wasm__lower_guard(t);
+    memset(&e, 0, sizeof(e));
+    e.kind = WASM__E_LOCAL;
+    e.slots = 1;
+    e.slot = slot;
+    wasm__lower_push(t, e);
+}
+
+static void wasm__lower_set_local(wasm__lower_t* t, uint32_t slot, uint32_t index, int is_tee) {
+    wasm__operand_t v = wasm__lower_pop(t);
+    uint32_t i;
+
+    if (!t->init[index]) {
+        t->init[index] = 1;
+        t->init_log[t->num_init++] = index;
+    }
+    if (v.kind != WASM__E_LOCAL || v.slot != slot || v.dirty) {
+        for (i = t->settled; i < t->sp; i++) {
+            if (t->stack[i].kind != WASM__E_TEMP && wasm__lower_reads(&t->stack[i], slot))
+                wasm__lower_settle(t, &t->stack[i]);
+        }
+        if (v.kind == WASM__E_TEMP && !v.dirty && t->last.kind != WASM__LAST_NONE && t->last.dst == v.slot) {
+            uint32_t kind = t->last.kind;
+            uint64_t* operands = &t->code[t->last.at + 1u];
+
+            *operands = (*operands & ~(uint64_t)0xFFFFu) | slot;
+            if (t->acc.i == v.slot) t->acc.i = WASM__NO_SLOT;
+            if (t->acc.f64 == v.slot) t->acc.f64 = WASM__NO_SLOT;
+            if (t->acc.f32 == v.slot) t->acc.f32 = WASM__NO_SLOT;
+            wasm__lower_def(t, slot, t->last.cls);
+            t->last.kind = kind;
+        } else {
+            wasm__lower_put(t, &v, slot);
+        }
+    }
+    if (is_tee) {
+        wasm__lower_guard(t);
+        if (v.kind > WASM__E_CONST) v.bits = 0;
+        if (v.kind != WASM__E_CONST) {
+            v.kind = WASM__E_LOCAL;
+            v.slot = slot;
+            v.dirty = 0;
+        }
+        wasm__lower_push(t, v);
+    }
+}
+
+static void wasm__lower_global(wasm__lower_t* t, uint32_t index, int is_set) {
+    const wasm_global_t* global = &t->mod->globals[index];
+    uint32_t dst = wasm__lower_next_home(t);
+    int is_ref = global->type != WASM_TYPE_I32 && global->type != WASM_TYPE_I64 && global->type != WASM_TYPE_F32 &&
+                 global->type != WASM_TYPE_F64;
+    int is_64 = is_ref ? sizeof(uintptr_t) == 8u : global->type == WASM_TYPE_I64 || global->type == WASM_TYPE_F64;
+
+    if (global->type == WASM_TYPE_V128) {
+        wasm__lower_unsupported(t, 0, 0);
+    } else if (!is_set) {
+        uint32_t op = is_64 ? WASM__R_gget64 : WASM__R_gget32;
+
+        wasm__lower_guard(t);
+        if (global->type == WASM_TYPE_FUNCREF || global->type == WASM_TYPE_NOFUNC) op = WASM__R_gget_func;
+        wasm__lower_op(t, op, wasm__lower_dst(t, dst));
+        wasm__lower_reloc(t, WASM__RELOC_CELL, index);
+        wasm__lower_def(t, dst, WASM__ACC_INT);
+        if ((global->type == WASM_TYPE_I32 || global->type == WASM_TYPE_I64) &&
+            wasm__lower_set_last(t, WASM__LAST_GLOBAL))
+            t->last.is_64 = is_64;
+        wasm__lower_push_temp(t);
+    } else {
+        wasm__operand_t v = wasm__lower_pop(t);
+        uint32_t slot = wasm__lower_slot(t, &v);
+        uint32_t field = wasm__lower_use(t, slot, 0);
+
+        if (is_ref) {
+            wasm__lower_op(t, WASM__R_gset_ref, field);
+            wasm__lower_reloc(t, WASM__RELOC_GLOBAL, index);
+            wasm__lower_forget_floats(t);
+            return;
+        }
+        if (t->acc.i == slot)
+            wasm__lower_op(t, is_64 ? WASM__R_gset64_a : WASM__R_gset32_a, field);
+        else
+            wasm__lower_op(t, is_64 ? WASM__R_gset64_s : WASM__R_gset32_s, field);
+        wasm__lower_reloc(t, WASM__RELOC_CELL, index);
+    }
+}
+
+static void wasm__lower_select(wasm__lower_t* t) {
+    wasm__operand_t cond = wasm__lower_pop(t);
+    wasm__operand_t y = wasm__lower_pop(t);
+    wasm__operand_t x = wasm__lower_pop(t);
+    uint32_t slot_x = wasm__lower_clean_slot(t, &x);
+    uint32_t slot_y = wasm__lower_clean_slot(t, &y);
+    uint32_t slot_cond = wasm__lower_slot(t, &cond);
+
+    slot_x = wasm__lower_use(t, slot_x, 0);
+    slot_y = wasm__lower_use(t, slot_y, 1);
+    wasm__lower_op(t, WASM__R_select_s + (t->acc.i == slot_cond),
+                   wasm__lower_pack4(wasm__lower_dst(t, x.home), slot_x, slot_y, wasm__lower_use(t, slot_cond, 2)));
+    wasm__lower_def(t, x.home, WASM__ACC_INT);
+    wasm__lower_push_temp(t);
+}
+
+/* Tries to leave x op y, for a width of 64 or 32 bits, as an operand no op computes yet; returns 0 if it cannot. */
+static int wasm__lower_pending_bin(wasm__lower_t* t, uint32_t bin, int is_64, wasm__operand_t x, wasm__operand_t y) {
+    uint64_t imm = y.imm;
+
+    if (y.kind != WASM__E_CONST) {
+        wasm__operand_t base = x;
+        wasm__operand_t index = y;
+        int is_scaled;
+
+        if (bin != WASM__BIN_ADD) return 0;
+        if (base.kind == WASM__E_SCALED && index.kind != WASM__E_SCALED) {
+            base = y;
+            index = x;
+        }
+        is_scaled = index.kind == WASM__E_SCALED && index.is_64 == is_64;
+        if (!is_scaled && is_64 != t->mem_64) return 0;
+        if (base.kind == WASM__E_SCALED || base.kind == WASM__E_INDEXED ||
+            (base.kind == WASM__E_OFFSET && base.is_64 != is_64))
+            wasm__lower_settle(t, &base);
+        if (!is_scaled) {
+            index.index = wasm__lower_slot(t, &index);
+            index.scale = 1;
+        }
+        index.imm = base.kind == WASM__E_OFFSET ? base.imm : 0u;
+        index.kind = WASM__E_INDEXED;
+        index.slot = base.slot;
+        index.is_64 = (uint8_t)is_64;
+        index.dirty = 0;
+        index.bits = 0;
+        wasm__lower_push(t, index);
+        return 1;
+    }
+    if (bin == WASM__BIN_AND && x.bits > 0 && x.kind <= WASM__E_LOCAL && !x.dirty &&
+        (~imm & ((UINT64_C(1) << x.bits) - 1u)) == 0 && (x.kind == WASM__E_LOCAL || x.home == wasm__lower_next_home(t))) {
+        wasm__lower_push(t, x);
+        return 1;
+    }
+    if ((bin == WASM__BIN_MUL || bin == WASM__BIN_SHL) && x.kind <= WASM__E_LOCAL) {
+        uint32_t shift = (uint32_t)imm & (is_64 ? 63u : 31u);
+        uint64_t scale = bin == WASM__BIN_MUL ? imm : shift < 16u ? UINT64_C(1) << shift : 0u;
+
+        if (scale == 0 || scale > 0xFFFFu) return 0;
+        x.index = x.slot;
+        x.scale = (uint16_t)scale;
+        x.kind = WASM__E_SCALED;
+        x.is_64 = (uint8_t)is_64;
+        x.dirty = 0;
+        x.bits = 0;
+        wasm__lower_push(t, x);
+        return 1;
+    }
+    if (bin == WASM__BIN_ADD || bin == WASM__BIN_SUB) {
+        if (bin == WASM__BIN_SUB) imm = 0u - imm;
+        if (!wasm__lower_fits32(imm)) return 0;
+        if (x.kind == WASM__E_OFFSET || x.kind == WASM__E_INDEXED) {
+            if (x.is_64 != is_64 || !wasm__lower_fits32(x.imm + imm)) return 0;
+            x.imm += imm;
+            wasm__lower_push(t, x);
+            return 1;
+        }
+        if (x.kind == WASM__E_CONST) return 0;
+        if (x.kind == WASM__E_SCALED) wasm__lower_settle(t, &x);
+        x.kind = WASM__E_OFFSET;
+        x.bits = 0;
+        x.imm = imm;
+        x.is_64 = (uint8_t)is_64;
+        x.dirty = 0;
+        wasm__lower_push(t, x);
+        return 1;
+    }
+    return 0;
+}
+
+/* op is an i32 or i64 binary or comparison opcode. */
+static void wasm__lower_int_bin(wasm__lower_t* t, uint8_t op) {
+    wasm__operand_t y = wasm__lower_pop(t);
+    wasm__operand_t x = wasm__lower_pop(t);
+    int is_cmp = op <= 0x5A;
+    int is_64 = (op >= 0x51 && op <= 0x5A) || op >= 0x7C;
+    uint32_t rel = op - (is_cmp ? (is_64 ? 0x51u : 0x46u) : (is_64 ? 0x7Cu : 0x6Au));
+    int can_trap = !is_cmp && rel >= 3u && rel <= 6u;
+    int commutes = !is_cmp && (rel == WASM__BIN_ADD || rel == WASM__BIN_MUL || (rel >= WASM__BIN_AND && rel <= WASM__BIN_XOR));
+    uint32_t dst = x.home;
+    uint32_t slot_x;
+    uint32_t slot_y;
+    uint32_t base;
+    uint64_t operands;
+
+    if (x.kind == WASM__E_CONST && y.kind == WASM__E_CONST) wasm__lower_settle(t, &x);
+    if (x.kind == WASM__E_CONST && (commutes || is_cmp)) {
+        wasm__operand_t swap = x;
+
+        x = y;
+        y = swap;
+        if (is_cmp) rel = wasm__int_cmp_mirror[rel];
+    }
+    if (!is_64) {
+        if (x.kind == WASM__E_CONST) x.imm = (uint64_t)(int64_t)(int32_t)(uint32_t)x.imm;
+        if (y.kind == WASM__E_CONST) y.imm = (uint64_t)(int64_t)(int32_t)(uint32_t)y.imm;
+    }
+    if (!is_cmp && x.kind != WASM__E_CONST && wasm__lower_pending_bin(t, rel, is_64, x, y)) return;
+
+    base = (is_cmp ? (is_64 ? WASM__R_i64_eq_ss : WASM__R_i32_eq_ss) : (is_64 ? WASM__R_i64_add_ss : WASM__R_i32_add_ss)) +
+           rel * 6u;
+    if (y.kind == WASM__E_CONST && wasm__lower_fits32(y.imm)) {
+        slot_x = wasm__lower_slot(t, &x);
+        base += 3u + (t->acc.i == slot_x);
+        operands = wasm__lower_pack(0, wasm__lower_use(t, slot_x, 0), (uint32_t)y.imm);
+    } else if (x.kind == WASM__E_CONST && wasm__lower_fits32(x.imm)) {
+        slot_y = wasm__lower_slot(t, &y);
+        base += 5u;
+        operands = wasm__lower_pack(0, wasm__lower_use(t, slot_y, 0), (uint32_t)x.imm);
+    } else {
+        slot_x = wasm__lower_slot(t, &x);
+        slot_y = wasm__lower_slot(t, &y);
+        base += wasm__lower_variant(t->acc.i, slot_x, slot_y);
+        slot_x = wasm__lower_use(t, slot_x, 0);
+        operands = wasm__lower_pack4(0, slot_x, wasm__lower_use(t, slot_y, 1), 0);
+    }
+    operands |= wasm__lower_dst(t, dst);
+    if (can_trap)
+        wasm__lower_trap_op(t, base, operands);
+    else
+        wasm__lower_op(t, base, operands);
+    wasm__lower_def(t, dst, WASM__ACC_INT);
+    if (is_cmp) {
+        if (wasm__lower_set_last(t, WASM__LAST_INT_CMP)) {
+            t->last.cmp = rel;
+            t->last.is_64 = is_64;
+            t->last.x = x;
+            t->last.y = y;
+        }
+        wasm__lower_push_temp(t);
+        t->stack[t->sp - 1u].bits = 1;
+    } else if (!is_64 && rel == WASM__BIN_AND && y.kind == WASM__E_CONST) {
+        uint32_t mask = (uint32_t)y.imm;
+
+        if (mask <= 0xFFFFu && wasm__lower_set_last(t, WASM__LAST_AND)) {
+            t->last.x = x;
+            t->last.y = y;
+        }
+        wasm__lower_push_temp(t);
+        if ((mask & (mask + 1u)) == 0 && mask < 0xFFFFFFu) t->stack[t->sp - 1u].bits = (uint8_t)wasm__popcnt32(mask);
+    } else {
+        wasm__lower_push_temp(t);
+    }
+}
+
+static void wasm__lower_eqz(wasm__lower_t* t, int is_64) {
+    const wasm__operand_t* e = &t->stack[t->sp - 1u];
+
+    if (!is_64 && e->kind == WASM__E_TEMP && t->last.kind == WASM__LAST_INT_CMP && t->last.dst == e->slot) {
+        uint32_t inverse = wasm__int_cmp_inverse[t->last.cmp];
+        uint32_t first = t->last.is_64 ? WASM__R_i64_eq_ss : WASM__R_i32_eq_ss;
+        uint32_t v;
+
+        for (v = 0; v < 6u; v++) {
+            if (t->code[t->last.at] != wasm__op_word(first + t->last.cmp * 6u + v)) continue;
+            t->code[t->last.at] = wasm__op_word(first + inverse * 6u + v);
+            t->last.cmp = inverse;
+            return;
+        }
+    }
+    wasm__lower_push_const(t, 0);
+    wasm__lower_int_bin(t, is_64 ? 0x51 : 0x46);
+}
+
+/* base is the _ss variant of the op; cmp its position among the comparisons if is_cmp. */
+static void wasm__lower_float_bin(wasm__lower_t* t, uint32_t base, wasm__acc_class_t cls, int is_cmp, uint32_t cmp) {
+    wasm__operand_t y = wasm__lower_pop(t);
+    wasm__operand_t x = wasm__lower_pop(t);
+    const wasm__operand_t* imm = NULL;
+    uint32_t acc;
+    uint32_t dst = x.home;
+
+    if (x.kind == WASM__E_CONST && y.kind == WASM__E_CONST) wasm__lower_settle(t, &x);
+    if (x.kind == WASM__E_CONST || y.kind == WASM__E_CONST) {
+        wasm__operand_t* e = x.kind == WASM__E_CONST ? &y : &x;
+        uint32_t slot = wasm__lower_slot(t, e);
+
+        imm = e == &x ? &y : &x;
+        acc = cls == WASM__ACC_F64 ? t->acc.f64 : t->acc.f32;
+        base += imm == &x ? 5u : acc == slot ? 4u : 3u;
+        slot = wasm__lower_use(t, slot, 0);
+        wasm__lower_op(t, base, wasm__lower_pack(wasm__lower_dst(t, dst), slot,
+                                                 cls == WASM__ACC_F32 ? (uint32_t)imm->imm : 0u));
+        if (cls == WASM__ACC_F64) wasm__lower_word(t, imm->imm);
+    } else {
+        uint32_t slot_x = wasm__lower_slot(t, &x);
+        uint32_t slot_y = wasm__lower_slot(t, &y);
+
+        acc = cls == WASM__ACC_F64 ? t->acc.f64 : t->acc.f32;
+        base += wasm__lower_variant(acc, slot_x, slot_y);
+        slot_x = wasm__lower_use(t, slot_x, 0);
+        slot_y = wasm__lower_use(t, slot_y, 1);
+        wasm__lower_op(t, base, wasm__lower_pack4(wasm__lower_dst(t, dst), slot_x, slot_y, 0));
+    }
+    wasm__lower_def(t, dst, is_cmp ? WASM__ACC_INT : cls);
+    if (is_cmp && !imm && wasm__lower_set_last(t, WASM__LAST_FLT_CMP)) {
+        t->last.cmp = cmp;
+        t->last.is_64 = cls == WASM__ACC_F64;
+        t->last.x = x;
+        t->last.y = y;
+    }
+    wasm__lower_push_temp(t);
+}
+
+/* op is the _s variant. */
+static void wasm__lower_unary(wasm__lower_t* t, uint32_t op, wasm__acc_class_t from, wasm__acc_class_t to,
+                              int can_trap) {
+    wasm__operand_t x = wasm__lower_pop(t);
+    uint32_t slot = wasm__lower_slot(t, &x);
+    uint32_t acc = from == WASM__ACC_INT ? t->acc.i : from == WASM__ACC_F64 ? t->acc.f64 : t->acc.f32;
+    uint64_t operands;
+
+    op += acc == slot;
+    slot = wasm__lower_use(t, slot, 0);
+    operands = wasm__lower_pack(wasm__lower_dst(t, x.home), slot, 0);
+    if (can_trap)
+        wasm__lower_trap_op(t, op, operands);
+    else
+        wasm__lower_op(t, op, operands);
+    wasm__lower_def(t, x.home, to);
+    wasm__lower_push_temp(t);
+}
+
+WASM_PRIVATE void wasm__lower_trunc_sat(wasm__lower_t* t, uint32_t subop) {
+    wasm__lower_unary(t, WASM__R_i32_sat_f32_s_s + subop * 2u, (subop & 2u) ? WASM__ACC_F64 : WASM__ACC_F32,
+                      WASM__ACC_INT, 0);
+}
+
+/* op is a unary numeric opcode, not one that keeps the bits of its operand. */
+static void wasm__lower_numeric_unary(wasm__lower_t* t, uint8_t op) {
+    uint32_t to = 0;
+
+    if (op >= 0x67 && op <= 0x69)
+        to = WASM__R_i32_clz_s + (op - 0x67u) * 2u;
+    else if (op >= 0x79 && op <= 0x7B)
+        to = WASM__R_i64_clz_s + (op - 0x79u) * 2u;
+    else if (op == 0xC0 || op == 0xC1)
+        to = WASM__R_i32_ext8_s + (op - 0xC0u) * 2u;
+    else if (op >= 0xC2 && op <= 0xC4)
+        to = WASM__R_i64_ext8_s + (op - 0xC2u) * 2u;
+    else if (op == 0xAC)
+        to = WASM__R_i64_ext32_s;
+    if (to != 0)
+        wasm__lower_unary(t, to, WASM__ACC_INT, WASM__ACC_INT, 0);
+    else if (op >= 0x8B && op <= 0x91)
+        wasm__lower_unary(t, WASM__R_f32_abs_s + (op - 0x8Bu) * 2u, WASM__ACC_F32, WASM__ACC_F32, 0);
+    else if (op >= 0x99 && op <= 0x9F)
+        wasm__lower_unary(t, WASM__R_f64_abs_s + (op - 0x99u) * 2u, WASM__ACC_F64, WASM__ACC_F64, 0);
+    else if (op >= 0xA8 && op <= 0xAB)
+        wasm__lower_unary(t, WASM__R_i32_trunc_f32_s_s + (op - 0xA8u) * 2u, op <= 0xA9 ? WASM__ACC_F32 : WASM__ACC_F64,
+                          WASM__ACC_INT, 1);
+    else if (op >= 0xAE && op <= 0xB1)
+        wasm__lower_unary(t, WASM__R_i64_trunc_f32_s_s + (op - 0xAEu) * 2u, op <= 0xAF ? WASM__ACC_F32 : WASM__ACC_F64,
+                          WASM__ACC_INT, 1);
+    else if (op >= 0xB2 && op <= 0xB6)
+        wasm__lower_unary(t, WASM__R_f32_conv_i32_s_s + (op - 0xB2u) * 2u, op == 0xB6 ? WASM__ACC_F64 : WASM__ACC_INT,
+                          WASM__ACC_F32, 0);
+    else
+        wasm__lower_unary(t, WASM__R_f64_conv_i32_s_s + (op - 0xB7u) * 2u, op == 0xBB ? WASM__ACC_F32 : WASM__ACC_INT,
+                          WASM__ACC_F64, 0);
+}
+
+WASM_PRIVATE void wasm__lower_scalar(wasm__lower_t* t, uint8_t op) {
+    switch (op) {
+        case 0x1A:
+            (void)wasm__lower_pop(t);
+            break;
+        case 0x1B:
+        case 0x1C:
+            wasm__skip_immediates(op, &t->r);
+            wasm__lower_select(t);
+            break;
+        case 0x20:
+        case 0x21:
+        case 0x22: {
+            uint32_t index = wasm__read_leb128_u32(&t->r);
+            uint32_t slot = t->local_slots ? t->local_slots[index] : index;
+
+            if (op == 0x20)
+                wasm__lower_get_local(t, slot, index);
+            else
+                wasm__lower_set_local(t, slot, index, op == 0x22);
+            break;
+        }
+        case 0x23:
+        case 0x24:
+            wasm__lower_global(t, wasm__read_leb128_u32(&t->r), op == 0x24);
+            break;
+        case 0x41:
+            wasm__lower_constant(t, (uint32_t)wasm__read_leb128_i32(&t->r));
+            break;
+        case 0x42:
+            wasm__lower_constant(t, (uint64_t)wasm__read_leb128_i64(&t->r));
+            break;
+        case 0x43: {
+            uint32_t bits = wasm__load_le32(t->r.ptr);
+
+            t->r.ptr += 4;
+            wasm__lower_constant(t, bits);
+            break;
+        }
+        case 0x44: {
+            uint64_t bits = wasm__load_le64(t->r.ptr);
+
+            t->r.ptr += 8;
+            wasm__lower_constant(t, bits);
+            break;
+        }
+        case 0x45:
+        case 0x50:
+            wasm__lower_eqz(t, op == 0x50);
+            break;
+        case 0xA7: { /* i32.wrap_i64 */
+            wasm__operand_t* e = &t->stack[t->sp - 1u];
+
+            if (e->kind > WASM__E_CONST) wasm__lower_settle(t, e);
+            if (e->kind == WASM__E_CONST)
+                e->imm = (uint32_t)e->imm;
+            else if (e->bits == 0)
+                e->dirty = 1;
+            break;
+        }
+        case 0xAD: /* i64.extend_i32_u and the reinterpretations keep the slot */
+        case 0xBC:
+        case 0xBD:
+        case 0xBE:
+        case 0xBF: {
+            wasm__operand_t* e = &t->stack[t->sp - 1u];
+
+            if (e->dirty || e->kind > WASM__E_CONST) wasm__lower_settle(t, e);
+            break;
+        }
+        case 0xD0: { /* A reference must not be left as WASM__E_CONST: stack maps name its own slot. */
+            uint32_t dst = wasm__lower_next_home(t);
+
+            wasm__skip_immediates(op, &t->r);
+            wasm__lower_guard(t);
+            wasm__lower_op(t, WASM__R_const32, wasm__lower_dst(t, dst));
+            wasm__lower_def(t, dst, WASM__ACC_INT);
+            wasm__lower_push_temp(t);
+            break;
+        }
+        case 0xD1:
+            wasm__lower_push_const(t, 0);
+            wasm__lower_int_bin(t, 0x51);
+            break;
+        case 0xD2: {
+            uint32_t dst = wasm__lower_next_home(t);
+            uint32_t func_idx = wasm__read_leb128_u32(&t->r);
+
+            wasm__lower_guard(t);
+            wasm__lower_trap_op(t, WASM__R_ref_func, wasm__lower_pack(wasm__lower_dst(t, dst), 0, func_idx));
+            wasm__lower_forget_floats(t);
+            wasm__lower_def(t, dst, WASM__ACC_INT);
+            wasm__lower_push_temp(t);
+            break;
+        }
+        default:
+            if (op >= 0x5B && op <= 0x60)
+                wasm__lower_float_bin(t, WASM__R_f32_eq_ss + (op - 0x5Bu) * 6u, WASM__ACC_F32, 1, op - 0x5Bu);
+            else if (op >= 0x61 && op <= 0x66)
+                wasm__lower_float_bin(t, WASM__R_f64_eq_ss + (op - 0x61u) * 6u, WASM__ACC_F64, 1, op - 0x61u);
+            else if (op >= 0x92 && op <= 0x98)
+                wasm__lower_float_bin(t, WASM__R_f32_add_ss + (op - 0x92u) * 6u, WASM__ACC_F32, 0, 0);
+            else if (op >= 0xA0 && op <= 0xA6)
+                wasm__lower_float_bin(t, WASM__R_f64_add_ss + (op - 0xA0u) * 6u, WASM__ACC_F64, 0, 0);
+            else if (op <= 0x5A || (op >= 0x6A && op <= 0x78) || (op >= 0x7C && op <= 0x8A))
+                wasm__lower_int_bin(t, op);
+            else
+                wasm__lower_numeric_unary(t, op);
+            break;
+    }
+}
+#endif /* WASM_REGISTER_VM */

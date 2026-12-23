@@ -14,7 +14,7 @@ TEST(test_runtime_operand_stack_overflow_traps_at_call) {
     wasm_value_t result = wasm_i32(0);
 
     wasm_config_default(&cfg);
-    cfg.max_stack_values = 16;
+    cfg.max_stack_values = WASM_REGISTER_VM ? 32 : 16; /* the register VM keeps locals there too */
     cfg.max_call_depth = 1000;
     wasm_init_config(&rt, &cfg);
     m = wasm_load(&rt, module_bytes, sizeof(module_bytes));
@@ -156,8 +156,10 @@ TEST(test_runtime_grows_frame_arena_for_execution) {
     err = wasm_call(m, "run", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
     if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 7);
+#if !WASM_REGISTER_VM
     CHECK(t, rt.exec->frame_arena != NULL && rt.exec->frame_arena->prev == NULL && rt.exec->frame_arena->used == 0u);
     CHECK(t, rt.frame_arena_spare != NULL && rt.frame_arena_spare->size > 16u);
+#endif
 
     wasm_module_free(m);
     wasm_destroy(&rt);
