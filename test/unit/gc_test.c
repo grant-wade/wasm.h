@@ -155,7 +155,7 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
     wasm_func_t fake_func;
     wasm_valtype_t fake_local_types[1];
     uint32_t fake_local_slots[1] = { 0 };
-    wasm__code_t fake_ops[1] = { 0x01 };
+    uint64_t fake_ops[1] = { 0x01 };
     uint32_t fake_op_offsets[2] = { 0, 0 };
     uint32_t fake_maps[2] = { 0, 1 };
     uint32_t fake_map_refs[2] = { 0, WASM__SLOT_KIND_ANY };
@@ -222,7 +222,6 @@ TEST(test_gc_collect_marks_runtime_roots_and_preserves_object_graphs) {
     fake_func.num_locals = 1;
     fake_func.locals = fake_local_types;
     fake_func.local_slots = fake_local_slots;
-    fake_func.num_local_slots = 1;
     fake_func.ops = fake_ops;
     fake_func.num_ops = 1;
     fake_func.op_offsets = fake_op_offsets;
