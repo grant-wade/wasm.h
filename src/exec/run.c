@@ -980,6 +980,10 @@ c_op_stopped:                                           \
 /* Runs the ops of the vector handlers from regs up to one it lacks, or returns 0 if one stopped. */
 static WASM__NOINLINE int wasm__run_vector_loop(wasm_runtime_t* rt, wasm__run_regs_t* regs);
 
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+/* MSVC takes over ten minutes to optimize wasm__run_loop for ARM64. */
+#pragma optimize("", off)
+#endif
 /* Runs from pc in frame cf, rt->call_result in the accumulators, until the frames above the host's caller are gone or
  * one stops. */
 static WASM__NOINLINE int wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf, const uint64_t* pc) {
@@ -1021,6 +1025,9 @@ static WASM__NOINLINE int wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t*
         WASM__END_SWITCH
     }
 }
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#pragma optimize("", on)
+#endif
 
 static WASM__NOINLINE int wasm__run_vector_loop(wasm_runtime_t* rt, wasm__run_regs_t* regs) {
     const uint64_t* pc;
