@@ -325,7 +325,8 @@ static void base_options(target_t* t) {
 
 static void warning_options(target_t* t) {
     if (opt.msvc) {
-        cbuild_add_cflags(ctx, t, opt.werror ? "/std:c11 /W4 /WX" : "/std:c11 /W4");
+        /* C4883 reports a function too large to optimize. */
+        cbuild_add_cflags(ctx, t, opt.werror ? "/std:c11 /W4 /w14883 /WX" : "/std:c11 /W4 /w14883");
     } else {
         cbuild_add_cflags(ctx, t, opt.werror ? "-Wall -Wextra -Werror" : "-Wall -Wextra");
     }
