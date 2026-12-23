@@ -185,7 +185,6 @@ WASM_PRIVATE void wasm__lower_land(wasm__lower_t* t, wasm__block_t* block) {
     wasm__lower_end_charge(t);
 }
 
-/* Translates try or try_table. */
 static void wasm__lower_try(wasm__lower_t* t, uint8_t op) {
     const uint8_t* clauses;
     wasm__blocktype_t type;

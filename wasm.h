@@ -22475,22 +22475,21 @@ WASM_PRIVATE wasm_error_t wasm__handle_exception_frames(wasm_runtime_t* rt, uint
 #ifndef WASM_SRC_EXEC_OPS_CONT_H
 #define WASM_SRC_EXEC_OPS_CONT_H
 
-/* Ops of the stack switching instructions, in the format of ops.h. The operand word is that of a WASM__C_OP. Its upper
- * half and the lower and upper halves of the next word are
- *   cont_new: the type index of the continuation;
- *   cont_bind: the slots of the arguments, the type index of the result;
- *   suspend: the tag, the slots of the payload;
- *   cont_switch: the slots of the arguments, the type index of the continuation it passes, the tag;
- *   resume, resume_throw, resume_throw_ref: the slots below the continuation, how many handlers follow, the tag thrown.
- * Continuations return to cont_exit. */
-#define WASM__R_CONT_OPS(X)                                                                          \
-    X(cont_new) X(cont_bind) X(suspend) X(cont_switch) X(resume) X(resume_throw) X(resume_throw_ref) \
-    X(cont_exit)
+/* Ops of the stack switching instructions, in the format of ops.h, each with the upper half of its WASM__C_OP's operand
+ * word and the lower and upper halves of the next word. */
+#define WASM__R_CONT_OPS(X)                                                                   \
+    X(cont_new)         /* type index of the continuation */                                  \
+    X(cont_bind)        /* argument slots, type index of the result */                        \
+    X(suspend)          /* tag, payload slots */                                              \
+    X(cont_switch)      /* argument slots, type index of the continuation passed on, tag */   \
+    X(resume)           /* slots below the continuation, number of handlers */                \
+    X(resume_throw)     /* slots below the continuation, number of handlers, tag thrown */    \
+    X(resume_throw_ref) /* slots below the continuation, number of handlers */                \
+    X(cont_exit)        /* where the first frame of a continuation returns to */
 
-/* Words of a resume before its handlers, and of each handler: the tag, with 1 in the upper half if it handles switch;
- * the type index of the continuation and how many legacy catch clauses run around the label; the slot the payload
- * starts at and the distance from the resume to the label. */
-#define WASM__RESUME_WORDS 3u
+#define WASM__RESUME_WORDS 3u /* words of a resume before its handlers */
+/* Words of a handler, by halves from the low one: tag, 1 if for switch; type index of the continuation, legacy catch
+ * clauses open around the label; slot the payload goes to, distance from the resume to the label. */
 #define WASM__RESUME_HANDLER_WORDS 3u
 
 #endif /* WASM_SRC_EXEC_OPS_CONT_H */
@@ -25073,10 +25072,12 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uin
 #ifndef WASM_SRC_EXEC_OPS_EXCEPTIONS_H
 #define WASM_SRC_EXEC_OPS_EXCEPTIONS_H
 
-/* Ops of the exception instructions, in the format of ops.h. throw has its payload from slot WASM__C_OP's operand word
- * names, the tag in its upper half, and the slots of the payload in the next word; rethrow has the slot that holds its
- * exception in the upper half. exn_drop releases what the slots from WU up, as many as the lower half says, hold. */
-#define WASM__R_EXCEPTION_OPS(X) X(throw) X(rethrow) X(throw_ref) X(exn_drop)
+/* Ops of the exception instructions, in the format of ops.h; all but exn_drop have the operand word of a WASM__C_OP. */
+#define WASM__R_EXCEPTION_OPS(X)                                                                   \
+    X(throw)     /* tag; next word: payload slots */                                               \
+    X(rethrow)   /* slot of the exception */                                                       \
+    X(throw_ref)                                                                                   \
+    X(exn_drop)  /* releases the exceptions in the slots from WU up, as many as the lower half */
 
 #endif /* WASM_SRC_EXEC_OPS_EXCEPTIONS_H */
 /* END src/exec/ops_exceptions.h */
@@ -28332,7 +28333,6 @@ WASM_PRIVATE void wasm__lower_land(wasm__lower_t* t, wasm__block_t* block) {
     wasm__lower_end_charge(t);
 }
 
-/* Translates try or try_table. */
 static void wasm__lower_try(wasm__lower_t* t, uint8_t op) {
     const uint8_t* clauses;
     wasm__blocktype_t type;
