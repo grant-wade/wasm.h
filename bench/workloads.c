@@ -1,5 +1,5 @@
-/* Programs for comparing engines on compiled C: the first argument names one, and it prints a checksum.
- * emcc -O3 -sSTANDALONE_WASM spike/regvm/workloads.c -o workloads.wasm */
+/* Compiled C to benchmark: the first argument names a program, which prints a checksum.
+ * emcc -O3 -sSTANDALONE_WASM bench/workloads.c -o workloads.wasm && wasm workloads.wasm run sha256 */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>

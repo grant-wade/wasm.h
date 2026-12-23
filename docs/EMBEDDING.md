@@ -72,12 +72,10 @@ config.initial_stack_values = 256;
 config.initial_call_depth = 32;
 config.max_labels = 4096;
 config.initial_gc_heap_size = 2u * 1024u * 1024u;
-config.frame_arena_size = 256u * 1024u;
-config.cont_stack_values = 1024;
+config.cont_stack_values = 16384;
 config.cont_call_depth = 128;
 config.cont_initial_stack_values = 64;
 config.cont_initial_call_depth = 8;
-config.cont_frame_arena_size = 8u * 1024u;
 config.lazy_validation = 0;
 config.max_function_locals = 50000;
 config.max_memory_bytes = 256u * 1024u * 1024u;
@@ -91,7 +89,9 @@ config.features = WASM_FEATURES_ALL & ~WASM_FEATURE_THREADS;
 rt = wasm_runtime_new(wasm_libc_allocator(), &config);
 ```
 
-`max_stack_values` limits the operand stack in 8-byte slots, and a `v128` takes two. With `lazy_validation` disabled, `wasm_load` validates all function bodies. Enabling it defers individual body validation until first execution. The main stack starts with `initial_stack_values` slots (default 256) and `initial_call_depth` call frames (default 32), and doubles each as needed up to `max_stack_values` and `max_call_depth`. Frame locals live in blocks added as calls nest deeper and released as they return; a stack's first block is at most 1 KiB, and each later one doubles up to `frame_arena_size` bytes, or holds one larger frame. A continuation gets its own stack when it first runs: it starts with `cont_initial_stack_values` slots (default 64) and `cont_initial_call_depth` call frames (default 8) and grows up to `cont_stack_values` slots (default 1,024) and `cont_call_depth` call frames (default 128), with blocks up to `cont_frame_arena_size` bytes (default 8 KiB). A finished continuation's stack is kept for reuse at its initial size. An initial size of 0, or one above its limit, starts at the limit. Calls past a limit trap with `WASM_ERR_STACK_OVERFLOW` or `WASM_ERR_CALL_STACK_EXHAUSTED`.
+The locals and operands of nested calls share one stack of 8-byte slots, where a `v128` takes two. The main stack starts with `initial_stack_values` slots (default 256) and `initial_call_depth` call frames (default 32), and doubles each as needed up to `max_stack_values` (default 1,048,576) and `max_call_depth` (default 512). A continuation gets its own stack when it first runs: it starts with `cont_initial_stack_values` slots (default 64) and `cont_initial_call_depth` call frames (default 8) and grows up to `cont_stack_values` slots (default 262,144) and `cont_call_depth` call frames (default 128). A finished continuation's stack is kept for reuse at its initial size. An initial size of 0, or one above its limit, starts at the limit. Calls past a limit trap with `WASM_ERR_STACK_OVERFLOW` or `WASM_ERR_CALL_STACK_EXHAUSTED`.
+
+`max_labels` (default 4,096) limits how deep blocks nest in a function, whose body counts as one. With `lazy_validation` disabled, `wasm_load` validates all function bodies and translates them for the interpreter. Enabling it defers both to a function's first call.
 
 The remaining fields bound what a module can make the host allocate; 0 removes a limit:
 
@@ -315,7 +315,7 @@ if (err == WASM_ERR_OUT_OF_FUEL) {
 }
 ```
 
-Every instruction except `block`, `loop`, and `end` costs one unit. Bulk instructions also cost a unit per 64 bytes (`memory.fill`, `memory.copy`, `memory.init`, `memory.grow`) or per 8 elements (table and array bulk instructions, `table.grow`, and `array.new` and its variants) they touch. A metering runtime starts with `UINT64_MAX` units, and `wasm_runtime_fuel` returns what is left. After a trap, instructions near it that did not run may count as used. `wasm_runtime_set_fuel` fails with `WASM_ERR_MALFORMED` on a runtime that does not meter fuel. A compiled module can be instantiated in either kind of runtime.
+Every instruction except `block`, `loop`, `end`, `delegate`, and the reinterpretations costs one unit. Bulk instructions also cost a unit per 64 bytes (`memory.fill`, `memory.copy`, `memory.init`, `memory.grow`) or per 8 elements (table and array bulk instructions, `table.grow`, and `array.new` and its variants) they touch. A metering runtime starts with `UINT64_MAX` units, and `wasm_runtime_fuel` returns what is left. A trap counts the rest of its basic block as used. `wasm_runtime_set_fuel` fails with `WASM_ERR_MALFORMED` on a runtime that does not meter fuel. A compiled module can be instantiated in either kind of runtime.
 
 To stop a guest from another thread, call `wasm_runtime_interrupt`. The running call stops with `WASM_ERR_INTERRUPTED` at its next loop iteration, function entry, atomic wait, or WASI sleep; if no call is running, the next one fails before it starts.
 
@@ -342,7 +342,7 @@ while (err == WASM_ERR_OUT_OF_FUEL && wasm_runtime_suspended(rt)) {
 
 A yielding host function's results are passed to `wasm_runtime_resume`, which checks them against the import's result types; after a fuel or interrupt stop it takes none. Its `results` buffer receives the call's results, also for a call started with `wasm_call_fmt`, whose result pointers are left unwritten. A resumed call may stop again.
 
-- Fuel and interrupt stops fall between instructions; the call continues with the instruction it stopped before, and `memory.atomic.wait` waits again.
+- A fuel stop falls before a basic block or bulk instruction that the fuel does not cover, and an interrupt stop at a loop iteration, function entry, or atomic wait. The call continues there, and `memory.atomic.wait` waits again.
 - A fuel stop leaves 0 units, and the call may owe more, such as for the size of a bulk instruction. Resuming pays that first and stops again if the fuel does not cover it. A call uses the same fuel in total however often it stops.
 - `wasm_runtime_resume` clears a pending interrupt.
 - Only the outermost call suspends, also when it stops inside a continuation; `wasm_runtime_resume` continues inside that continuation. Calls made by host functions and start functions run by `wasm_load` or `wasm_instantiate` fail with the stop's code.

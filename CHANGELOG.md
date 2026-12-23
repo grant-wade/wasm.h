@@ -6,18 +6,23 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 ### Breaking
 
+- `wasm_config_t.max_stack_values` and `cont_stack_values` count locals as well as operands, and default to 1,048,576 and 262,144 slots.
+- `wasm_config_t.frame_arena_size` and `cont_frame_arena_size`, and the macros `WASM_FRAME_ARENA_SIZE` and `WASM_CONT_FRAME_ARENA_SIZE`, were removed.
 - `wasm_config_t.meter_fuel` chooses fuel metering when a runtime is created, and `wasm_runtime_set_fuel` returns `wasm_error_t` and fails on a runtime that does not meter fuel.
 - `wasm_runtime_disable_fuel` was removed; `UINT64_MAX` units, which a metering runtime starts with, do not limit a call.
-- In Zig, `Config.fuel` turns metering on, `Runtime.setFuel` returns an error union, and `Runtime.disableFuel` was removed.
+- Fuel stops fall before a basic block or bulk instruction that the fuel does not cover, and a trap counts the rest of its basic block as used.
+- A call stopped by fuel owes what its next step costs beyond the fuel it had, and resuming it pays that first.
+- In Zig, `Config.fuel` turns metering on, `Runtime.setFuel` returns an error union, and `Runtime.disableFuel`, `Config.frame_arena_size`, and `Config.cont_frame_arena_size` were removed.
 
 ### Changed
 
-- A call stopped by the fuel for the size of a bulk instruction owes the rest, which resuming it pays.
+- Functions are translated to register code, and `wasm_bench` runs in about half the time (release build).
+- Host functions that take and return at most eight numbers each way are called in about half the time.
 
-- Scalar loads and stores, `v128.load`, and `v128.store` on 64-bit memories run inside the interpreter loop.
-- `memory.copy` and `memory.fill` within memory 0 run inside the interpreter loop on runtimes that do not meter fuel.
-- `global.get` and `global.set` of i32 and i64 globals run inside the interpreter loop.
-- Common sequences of i64 arithmetic, comparisons, and 64-bit memory accesses run as single interpreter ops.
+### Added
+
+- `WASM_VM_DISPATCH` and `./cbuild --vm-dispatch` choose how the interpreter's handlers reach each other.
+- `bench/workloads.c`, C programs to compile to Wasm and benchmark.
 
 ## [2.1.0] - 2026-12-21
 

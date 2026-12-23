@@ -14,6 +14,7 @@ This repo is a C99 WebAssembly runtime developed in `src/` and distributed as th
 
 - `src/`: independently compiled runtime implementation and shared private headers; edit these sources.
 - `src/wasm.h`: public embedding API declarations.
+- `src/exec/`: translation to register code and the interpreter; read `docs/INTERPRETER.md` before changing it.
 - `src/amalgamation.h`: assembly order for the single-header distribution.
 - `wasm.h`: generated distribution; regenerate with `./cbuild -t wasm-header`.
 - `build.c`: build and test graph; `cbuild.h` is the vendored single-header build system it uses (generated upstream in the cbuild repository; do not edit it here).
@@ -36,7 +37,7 @@ This repo is a C99 WebAssembly runtime developed in `src/` and distributed as th
 ## Build And Test
 
 - Bootstrap once: `cc -o cbuild build.c` (it rebuilds itself when `build.c` or `cbuild.h` changes).
-- Main validation pass: `./cbuild --test`. Add `--release` or `--no-platform` for the other CI configurations; pass the same options on every invocation.
+- Main validation pass: `./cbuild --test`. Add `--release` or `--no-platform` for the other CI configurations; pass the same options on every invocation. After changing `src/exec/`, also run the unit suites with `--vm-dispatch=goto` and `--vm-dispatch=switch`, and with `--gc-stress --stack-stress`.
 - Generate the root header: `./cbuild -t wasm-header`.
 - Check generation without modifying files: `cc -o amalgamate tools/amalgamate.c && ./amalgamate --check`.
 - Modular library: `wasm_runtime`; `--test` exercises both modular and single-header builds.
@@ -57,5 +58,5 @@ This repo is a C99 WebAssembly runtime developed in `src/` and distributed as th
 - Platform helpers default ON for this repo build (`--no-platform` turns them off); the runtime platform bridges may be compiled with them off.
 - If a change touches validation, init expressions, memarg decoding, or spectest failures, check `test/unit/` and `test/spectest_runner.c` together.
 - `test/spectest_runner.c` intentionally normalizes only semantically equivalent diagnostics. Do not add aliases for cases that should actually change pass/fail behavior.
-- The current runtime supports reference types, bulk memory, multi-memory, tail calls, exceptions, SIMD, GC, extended const expressions, Memory64, and the not yet standardized wide arithmetic, custom page sizes, compact imports, threads, stack switching, and custom descriptors. All are enabled by default; `wasm_config_t.features` selects them (`WASM_FEATURES_ALL`, `WASM_FEATURES_STANDARD`). Atomic primitives live in `src/atomics.c`; thread blocking and shared-memory reservation live in `src/platform/threads.c`. Continuation objects, resume, suspend, and switch live in `src/exec/cont.c`; execution stacks, one per continuation plus the main stack, in `src/exec/stack.c`.
+- The current runtime supports reference types, bulk memory, multi-memory, tail calls, exceptions, SIMD, GC, extended const expressions, Memory64, and the not yet standardized wide arithmetic, custom page sizes, compact imports, threads, stack switching, and custom descriptors. All are enabled by default; `wasm_config_t.features` selects them (`WASM_FEATURES_ALL`, `WASM_FEATURES_STANDARD`). Atomic primitives live in `src/atomics.c`; thread blocking and shared-memory reservation live in `src/platform/threads.c`. Continuation objects, resume, suspend, and switch live in `src/exec/cont.c`; execution stacks, one per continuation plus the main stack, in `src/exec/stack.c`; handlers in `src/exec/run_<area>.inc`, compiled through `src/exec/run.c`.
 - `wasm2api.c` currently generates wrappers for `i32`, `i64`, `f32`, `f64`, and `externref`; unsupported signatures are skipped with diagnostics.
