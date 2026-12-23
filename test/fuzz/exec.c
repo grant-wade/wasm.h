@@ -49,7 +49,8 @@ typedef struct run_t {
     uint32_t num_stubs;
     text_t log;
     size_t starts[MAX_CALLS + 1u]; /* where each call's part of log starts */
-    uint64_t fuel[MAX_CALLS];      /* what each call used, or UINT64_MAX if it trapped */
+    uint64_t fuel[MAX_CALLS];      /* what each call used */
+    uint8_t has_trapped[MAX_CALLS];
     uint32_t num_calls;
     uint32_t num_traps;
     int is_cut_short;
@@ -648,7 +649,8 @@ static void run_call(run_t* run, wasm_module_t* mod, uint32_t index, uint64_t ex
         rt->pending_exception.is_pending || (rt->held_exns.live > 0 && rt->num_cont_stacks == 0))
         run->is_unclean = 1;
     add_text(log, "\n");
-    run->fuel[run->num_calls++] = err == WASM_OK ? used + run->nested_fuel : UINT64_MAX;
+    run->has_trapped[run->num_calls] = err != WASM_OK;
+    run->fuel[run->num_calls++] = used + run->nested_fuel;
 }
 
 static void call_exports(run_t* run, wasm_module_t* mod, uint32_t max_calls, const run_t* reference) {
@@ -705,7 +707,7 @@ static void compare(const run_t* reference, const run_t* run, text_t* report) {
             add_bytes(report, run->log.data + run->starts[i], other_end - run->starts[i]);
             return;
         }
-        if (run->is_metered && reference->fuel[i] != run->fuel[i]) {
+        if (run->is_metered && reference->fuel[i] != run->fuel[i] && !(run->is_plain && run->has_trapped[i])) {
             add_format(report, "fuel of call %u: %s %lu, %s %lu\n", (unsigned)i, reference->name,
                        (unsigned long)reference->fuel[i], run->name, (unsigned long)run->fuel[i]);
             return;
