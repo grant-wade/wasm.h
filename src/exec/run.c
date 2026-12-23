@@ -16,6 +16,7 @@
 #include "stack.h"
 #include "state.h"
 #include "../atomics.h"
+#include "../internal/gc_types.h"
 #include "../link.h"
 #include "../memory_internal.h"
 #include "../module.h"
@@ -27,6 +28,7 @@
 #include "../validate/function.h"
 #include "../values.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if WASM_REGISTER_VM
@@ -195,6 +197,29 @@ static WASM__COLD void wasm__run_null_function(wasm_runtime_t* rt) {
     WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null function reference");
 }
 
+static WASM__COLD void wasm__run_null_reference(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null reference");
+}
+
+static WASM__COLD void wasm__run_null_descriptor(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null descriptor reference");
+}
+
+static WASM__COLD void wasm__run_cast_failure(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "cast failure");
+}
+
+static WASM__COLD void wasm__run_descriptor_failure(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "descriptor cast failure");
+}
+
+#ifndef NDEBUG
+static WASM__COLD void wasm__run_bad_object(const wasm_gc_header_t* object) {
+    fprintf(stderr, "operand %p of a GC instruction is not an object of its type\n", (const void*)object);
+    abort();
+}
+#endif
+
 /* Makes mod the module whose memory 0 the running handlers use. */
 static void wasm__run_set_module(wasm_runtime_t* rt, const wasm_module_t* mod) {
     rt->memory0 = mod->num_memories > 0 ? wasm__memory_at(mod, 0) : NULL;
@@ -360,6 +385,11 @@ static WASM__NOINLINE wasm_error_t wasm__run_tail_call(wasm_runtime_t* rt, wasm_
 
 static WASM__NOINLINE void wasm__run_set_global(wasm_runtime_t* rt, wasm_global_t* global, const wasm__slot_t* s) {
     wasm__global_set_value(global, wasm__value_from_slot(rt, global->type, &global->ref_type, s));
+}
+
+static WASM__NOINLINE void wasm__run_set_elem(wasm_runtime_t* rt, const wasm_table_t* table, uint64_t index,
+                                              const wasm__slot_t* s) {
+    table->elems[index] = wasm__value_from_slot(rt, table->reftype, &table->reftype_info, s);
 }
 
 static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {

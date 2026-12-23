@@ -17,11 +17,12 @@
 #include "internal/alloc.h"
 #include <string.h>
 
-/* Objects marked but not yet scanned; explicit stacks keep deep object graphs off the C stack. */
+/* The marked objects, and the marked exceptions and continuations not yet scanned. */
 typedef struct wasm__gc_mark_stack_t {
     wasm_runtime_t* rt;
-    wasm_gc_header_t** items;
+    wasm_gc_header_t** items; /* marked objects, of which the first scanned have been scanned */
     size_t count;
+    size_t scanned;
     size_t capacity;
     wasm__exception_object_t** exceptions;
     size_t exception_count;
@@ -176,12 +177,10 @@ static void wasm__gc_field_slot(wasm__gc_mark_stack_t* stack, wasm_runtime_t* rt
 
 /* Marks the references in object's fields if stack is not NULL, else forwards them. */
 static void wasm__gc_object_fields(wasm__gc_mark_stack_t* stack, wasm_runtime_t* rt, wasm_gc_header_t* object) {
-    const wasm_module_t* mod = object->module;
-    const wasm_comptype_t* type;
+    const wasm_comptype_t* type = object->type;
     uint32_t i;
 
-    if (!mod || object->type_index >= mod->num_types) return;
-    type = &mod->types[object->type_index];
+    if (!type) return;
     if (object->kind == WASM_GC_OBJ_STRUCT && type->kind == WASM_COMP_STRUCT) {
         const wasm_structtype_t* st = &type->of.struct_;
 
@@ -275,8 +274,8 @@ static void wasm__gc_cont_args(wasm__gc_mark_stack_t* stack, wasm_runtime_t* rt,
 
 static void wasm__gc_drain_mark_stack(wasm__gc_mark_stack_t* stack) {
     while (!stack->failed) {
-        if (stack->count > 0u) {
-            wasm__gc_scan_object(stack, stack->items[--stack->count]);
+        if (stack->scanned < stack->count) {
+            wasm__gc_scan_object(stack, stack->items[stack->scanned++]);
         } else if (stack->exception_count > 0u) {
             wasm__exception_object_t* exception = stack->exceptions[--stack->exception_count];
 
@@ -492,18 +491,17 @@ static void wasm__gc_clear_handle_marks(wasm_runtime_t* rt) {
     wasm__cont_clear_marks(rt);
 }
 
-static int wasm__gc_live_bytes(const wasm_runtime_t* rt, size_t* out_live) {
-    const wasm_gc_header_t* object;
+/* Returns the bytes the marked objects take, or SIZE_MAX if more. */
+static size_t wasm__gc_live_bytes(const wasm__gc_mark_stack_t* stack) {
     size_t live = 0;
+    size_t i;
 
-    for (object = rt->gc_allocations; object; object = object->next_alloc) {
-        if (!object->marked) continue;
+    for (i = 0; i < stack->count; i++) {
         live = wasm__align_up_size(live, (size_t)WASM__ALIGNOF(wasm_value_t));
-        if (live == (size_t)-1 || object->object_size > SIZE_MAX - live) return 0;
-        live += object->object_size;
+        if (stack->items[i]->object_size > SIZE_MAX - live) return SIZE_MAX;
+        live += stack->items[i]->object_size;
     }
-    *out_live = live;
-    return 1;
+    return live;
 }
 
 static void wasm__gc_free_type_owner(wasm_runtime_t* rt, wasm_module_t* owner) {
@@ -524,7 +522,7 @@ static void wasm__gc_free_unused_types(wasm_runtime_t* rt) {
 
     for (link = &rt->type_owners; *link; link = &(*link)->gc_next) (*link)->retired_types_used = 0;
     for (object = rt->gc_allocations; object; object = object->next_alloc) {
-        if (object->module && object->module->retired_types) object->module->retired_types_used = 1;
+        if (object->type && object->type->module->retired_types) object->type->module->retired_types_used = 1;
     }
     for (i = 0; i < rt->conts.count; i++) {
         wasm__cont_object_t* k = wasm__cont_at(&rt->conts, i);
@@ -544,42 +542,18 @@ static void wasm__gc_free_unused_types(wasm_runtime_t* rt) {
     }
 }
 
-WASM_PRIVATE wasm_error_t wasm__gc_collect(wasm_runtime_t* rt, size_t request) {
+/* Sizes the heap for the objects marked in stack and request more bytes, and moves them to it. */
+static wasm_error_t wasm__gc_move_marked(wasm_runtime_t* rt, const wasm__gc_mark_stack_t* stack, size_t request) {
     wasm_gc_header_t* object;
     wasm_gc_header_t* new_allocations = NULL;
     wasm_gc_header_t* new_tail = NULL;
     uint8_t* new_heap;
     size_t new_offset = 0;
-    size_t live;
+    size_t live = wasm__gc_live_bytes(stack);
     size_t needed;
     size_t new_size;
-    wasm__gc_mark_stack_t stack;
+    size_t i;
 
-    if (!rt) return WASM_ERR_MALFORMED;
-#ifndef NDEBUG
-    wasm__check_stack_maps(rt);
-#endif
-
-    for (object = rt->gc_allocations; object; object = object->next_alloc) object->marked = 0;
-    wasm__gc_clear_handle_marks(rt);
-
-    memset(&stack, 0, sizeof(stack));
-    stack.rt = rt;
-    wasm__gc_mark_runtime_roots(&stack, rt);
-    wasm__gc_drain_mark_stack(&stack);
-    wasm__free(&rt->allocator, stack.items);
-    wasm__free(&rt->allocator, stack.exceptions);
-    wasm__free(&rt->allocator, stack.conts);
-    if (stack.failed) {
-        WASM__SET_ERR(rt, WASM_ERR_OOM, "%s", "out of memory marking live GC objects");
-        return WASM_ERR_OOM;
-    }
-
-    wasm__handle_set_filter(&rt->allocator, &rt->externref_boxes, wasm__gc_box_is_marked, wasm__gc_free_box);
-    wasm__exn_sweep(rt);
-    wasm__cont_sweep(rt);
-
-    if (!wasm__gc_live_bytes(rt, &live)) live = SIZE_MAX;
     needed = wasm__align_up_size(live, (size_t)WASM__ALIGNOF(wasm_value_t));
     needed = needed == (size_t)-1 || request > SIZE_MAX - needed ? SIZE_MAX : needed + request;
     if (needed == SIZE_MAX) {
@@ -616,28 +590,23 @@ WASM_PRIVATE wasm_error_t wasm__gc_collect(wasm_runtime_t* rt, size_t request) {
         return WASM_ERR_OOM;
     }
 
-    for (object = rt->gc_allocations; object;) {
-        wasm_gc_header_t* next = object->next_alloc;
+    for (i = 0; i < stack->count; i++) {
+        size_t aligned_offset = wasm__align_up_size(new_offset, (size_t)WASM__ALIGNOF(wasm_value_t));
+        wasm_gc_header_t* moved = (wasm_gc_header_t*)(new_heap + aligned_offset);
 
-        if (object->marked) {
-            size_t aligned_offset = wasm__align_up_size(new_offset, (size_t)WASM__ALIGNOF(wasm_value_t));
-            wasm_gc_header_t* moved = (wasm_gc_header_t*)(new_heap + aligned_offset);
+        object = stack->items[i];
+        memcpy(moved, object, object->object_size);
+        moved->marked = 0;
+        moved->next_alloc = NULL;
 
-            memcpy(moved, object, object->object_size);
-            moved->marked = 0;
-            moved->next_alloc = NULL;
+        if (!new_allocations)
+            new_allocations = moved;
+        else
+            new_tail->next_alloc = moved;
+        new_tail = moved;
 
-            if (!new_allocations)
-                new_allocations = moved;
-            else
-                new_tail->next_alloc = moved;
-            new_tail = moved;
-
-            object->next_alloc = moved;
-            new_offset = aligned_offset + object->object_size;
-        }
-
-        object = next;
+        object->next_alloc = moved;
+        new_offset = aligned_offset + object->object_size;
     }
 
     wasm__gc_forward_runtime_roots(rt);
@@ -654,12 +623,46 @@ WASM_PRIVATE wasm_error_t wasm__gc_collect(wasm_runtime_t* rt, size_t request) {
     return WASM_OK;
 }
 
+WASM_PRIVATE wasm_error_t wasm__gc_collect(wasm_runtime_t* rt, size_t request) {
+    wasm__gc_mark_stack_t stack;
+    wasm_error_t err;
+
+    if (!rt) return WASM_ERR_MALFORMED;
+#ifndef NDEBUG
+    wasm__check_stack_maps(rt);
+#endif
+    wasm__gc_clear_handle_marks(rt);
+
+    memset(&stack, 0, sizeof(stack));
+    stack.rt = rt;
+    wasm__gc_mark_runtime_roots(&stack, rt);
+    wasm__gc_drain_mark_stack(&stack);
+    if (stack.failed) {
+        WASM__SET_ERR(rt, WASM_ERR_OOM, "%s", "out of memory marking live GC objects");
+        err = WASM_ERR_OOM;
+    } else {
+        wasm__handle_set_filter(&rt->allocator, &rt->externref_boxes, wasm__gc_box_is_marked, wasm__gc_free_box);
+        wasm__exn_sweep(rt);
+        wasm__cont_sweep(rt);
+        err = wasm__gc_move_marked(rt, &stack, request);
+    }
+    if (err != WASM_OK) {
+        size_t i;
+
+        for (i = 0; i < stack.count; i++) stack.items[i]->marked = 0;
+    }
+    wasm__free(&rt->allocator, stack.items);
+    wasm__free(&rt->allocator, stack.exceptions);
+    wasm__free(&rt->allocator, stack.conts);
+    return err;
+}
+
 WASM_PRIVATE int wasm__gc_types_used(const wasm_runtime_t* rt, const wasm_module_t* mod) {
     const wasm_gc_header_t* object;
     uint32_t i;
 
     for (object = rt->gc_allocations; object; object = object->next_alloc) {
-        if (object->module == mod) return 1;
+        if (object->type && object->type->module == mod) return 1;
     }
     for (i = 0; i < rt->conts.count; i++) {
         const wasm__cont_object_t* k = wasm__cont_at(&rt->conts, i);

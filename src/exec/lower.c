@@ -20,7 +20,7 @@
 #if WASM_REGISTER_VM
 
 /* Words of the longest op, not counting the targets of a br_table. */
-#define WASM__MAX_OP_WORDS 4u
+#define WASM__MAX_OP_WORDS 6u
 /* Slots an op's 16-bit field can name. */
 #define WASM__FIELD_SLOTS 65536u
 /* Operands from the top that may name slots other than their own, which bounds the search for one. */
@@ -86,6 +86,11 @@ static uint64_t wasm__reloc_value(const wasm_module_t* mod, uint32_t kind, uint3
         case WASM__RELOC_GLOBAL:
             p = &mod->globals[index];
             break;
+        case WASM__RELOC_TYPE:
+            p = &mod->types[index];
+            break;
+        case WASM__RELOC_TYPE_ID:
+            return mod->types[index].canonical_id;
         default: {
             const wasm_global_t* global = &mod->globals[index];
             const wasm_value_t* cell = global->is_import ? global->import_value : &global->value;

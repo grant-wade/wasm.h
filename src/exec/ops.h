@@ -194,7 +194,8 @@
 #define WASM__R_CALLS(X)                                                                                  \
     X(call) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
     X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
-/* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
+/* Tail calls with WU slots of arguments from the slot in the lower half; the accumulator holds the operand of the last
+ * two. */
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 #define WASM__R_MISC(X)                                                                                   \
     WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
@@ -264,7 +265,9 @@ enum {
     WASM__RELOC_FUNC,   /* a wasm_func_t of the instance */
     WASM__RELOC_TABLE,  /* the table a table index names, through any import */
     WASM__RELOC_GLOBAL, /* a wasm_global_t of the instance */
-    WASM__RELOC_CELL    /* the value of a global, through any import */
+    WASM__RELOC_CELL,   /* the value of a global, through any import */
+    WASM__RELOC_TYPE,   /* a wasm_comptype_t of the instance */
+    WASM__RELOC_TYPE_ID /* the canonical id of a type, itself the word */
 };
 
 /* Kinds of wasm__catch_t; the first four are numbered as in try_table. */

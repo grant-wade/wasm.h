@@ -209,7 +209,8 @@ enum {
 /* What validating a function body tells its translation. */
 typedef struct wasm__body_info_t {
     const uint32_t* heights;      /* operand stack slots before the instruction at each byte offset */
-    const uint8_t* operand_types; /* type each drop and select operates on, at its byte offset */
+    const uint8_t* operand_types; /* type each drop and select operates on, and of the top operand of each 0xFB
+                                     instruction that has one, at its byte offset */
     uint32_t max_height;          /* greatest slot height the body reaches */
     const uint32_t* maps;         /* stack maps as in wasm_func_t */
     uint32_t num_maps;

@@ -11,7 +11,7 @@ typedef uint64_t wasm__code_t;
 typedef struct wasm__reloc_t {
     uint32_t word;  /* its index in ops */
     uint32_t kind;  /* one of exec/ops.h's WASM__RELOC_* */
-    uint32_t index; /* of the function, table, or global */
+    uint32_t index; /* of the function, table, global, or type */
 } wasm__reloc_t;
 
 /* A clause of a try block, or a legacy try's delegate. */

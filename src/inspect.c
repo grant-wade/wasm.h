@@ -74,7 +74,7 @@ static wasm_error_t wasm__public_resolve_gc_object(const wasm_module_t* mod,
         return WASM_ERR_TYPE_MISMATCH;
     }
 
-    if (!object->module || object->type_index >= object->module->num_types) {
+    if (!object->type) {
         if (mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED,
                           "invalid %s type metadata", wasm__gc_kind_name(expected_kind));
@@ -100,7 +100,7 @@ wasm_error_t wasm_struct_get_field(const wasm_module_t* mod, wasm_value_t struct
     err = wasm__public_resolve_gc_object(mod, &struct_ref, WASM_GC_OBJ_STRUCT, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_structtype(header->module, header->type_index);
+    type = wasm__module_const_structtype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid struct type metadata");
@@ -121,7 +121,7 @@ wasm_error_t wasm_struct_set_field(wasm_module_t* mod, wasm_value_t struct_ref,
     err = wasm__public_resolve_gc_object(mod, &struct_ref, WASM_GC_OBJ_STRUCT, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_structtype(header->module, header->type_index);
+    type = wasm__module_const_structtype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid struct type metadata");
@@ -177,7 +177,7 @@ wasm_error_t wasm_array_get_elem(const wasm_module_t* mod, wasm_value_t array_re
     err = wasm__public_resolve_gc_object(mod, &array_ref, WASM_GC_OBJ_ARRAY, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_arraytype(header->module, header->type_index);
+    type = wasm__module_const_arraytype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid array type metadata");
@@ -198,7 +198,7 @@ wasm_error_t wasm_array_set_elem(wasm_module_t* mod, wasm_value_t array_ref,
     err = wasm__public_resolve_gc_object(mod, &array_ref, WASM_GC_OBJ_ARRAY, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_arraytype(header->module, header->type_index);
+    type = wasm__module_const_arraytype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid array type metadata");
@@ -477,7 +477,7 @@ wasm_error_t wasm_struct_get_desc(const wasm_module_t* mod, wasm_value_t struct_
         WASM__SET_ERR(mod->rt, WASM_ERR_TYPE_MISMATCH, "%s", "struct has no descriptor");
         return WASM_ERR_TYPE_MISMATCH;
     }
-    *out_desc = wasm__gc_type_ref_value((*descriptor)->module, (*descriptor)->type_index, *descriptor);
+    *out_desc = wasm__gc_type_ref_value((*descriptor)->type->module, (*descriptor)->type_index, *descriptor);
     return WASM_OK;
 }
 

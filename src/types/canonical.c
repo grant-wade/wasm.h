@@ -398,10 +398,12 @@ static wasm_error_t wasm__init_displays(wasm_module_t* mod) {
         const wasm_comptype_t* parent = NULL;
         uint32_t depth = 0;
 
+        type->module = mod;
         if (type->display || type->canonical_id == 0 || type->num_supertypes > 1) continue;
         if (type->num_supertypes == 1) {
             if (type->supertypes[0] >= i) continue;
             parent = &mod->types[type->supertypes[0]];
+            memcpy(type->ids, parent->ids, sizeof(type->ids));
             if (!parent->display || parent->depth >= WASM__MAX_DISPLAY_DEPTH) continue;
             depth = parent->depth + 1u;
         }
@@ -409,6 +411,7 @@ static wasm_error_t wasm__init_displays(wasm_module_t* mod) {
         if (!type->display) return WASM_ERR_OOM;
         if (parent) memcpy(type->display, parent->display, (size_t)depth * sizeof(uint32_t));
         type->display[depth] = type->canonical_id;
+        if (depth < WASM__TYPE_IDS) type->ids[depth] = type->canonical_id;
         type->depth = depth;
     }
     return WASM_OK;

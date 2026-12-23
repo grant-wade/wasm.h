@@ -1,5 +1,6 @@
 #include "lower_control.h"
 #include "lower_exceptions.h"
+#include "lower_gc.h"
 #include "lower_scalar.h"
 #include "run.h"
 #include "../internal/slot.h"
@@ -116,19 +117,14 @@ WASM_PRIVATE void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* blo
     while (t->num_init > block->init_mark) t->init[t->init_log[--t->num_init]] = 0;
 }
 
-/* A branch condition: an operand, or the comparison that computed it, taken back out of the code. */
-typedef struct wasm__cond_t {
-    wasm__operand_t value;
-    wasm__last_op_t test; /* kind is WASM__LAST_NONE if there is only the value */
-} wasm__cond_t;
-
 static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     wasm__cond_t cond;
 
     cond.value = wasm__lower_pop(t);
     cond.test = t->last;
     if (cond.value.kind == WASM__E_TEMP && t->last.dst == cond.value.slot &&
-        (t->last.kind == WASM__LAST_INT_CMP || t->last.kind == WASM__LAST_FLT_CMP || t->last.kind == WASM__LAST_AND))
+        (t->last.kind == WASM__LAST_INT_CMP || t->last.kind == WASM__LAST_FLT_CMP || t->last.kind == WASM__LAST_AND ||
+         t->last.kind == WASM__LAST_REF_TEST))
         wasm__lower_undo(t);
     else
         cond.test.kind = WASM__LAST_NONE;
@@ -146,6 +142,11 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     int has_word = 0;
     uint32_t op;
 
+    if (test->kind == WASM__LAST_REF_TEST) {
+        wasm__lower_ref_branch(t, test, on_zero, is_loop);
+        wasm__lower_end_charge(t);
+        return t->last.at + 1u;
+    }
     if (test->kind == WASM__LAST_INT_CMP) {
         op = (test->is_64 ? WASM__R_b_i64_eq_ss : WASM__R_b_i32_eq_ss) +
              (on_zero ? wasm__lower_inverse_cmp(test->cmp) : test->cmp) * 14u;
@@ -154,7 +155,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             imm = test->is_64 ? (int64_t)test->y.imm : (int64_t)(int32_t)(uint32_t)test->y.imm;
             has_word = !wasm__lower_fits16(imm);
             op += (has_word ? (is_loop ? 12u : 10u) : (is_loop ? 8u : 3u)) + (t->acc.i == x);
-            operands = wasm__lower_pack(x, has_word ? 0u : (uint32_t)imm, 0);
+            operands = wasm__lower_pack(wasm__lower_use(t, x, 0), has_word ? 0u : (uint32_t)imm, 0);
         } else {
             op += (is_loop ? 5u : 0u) + wasm__lower_variant(t->acc.i, x, y);
         }
@@ -301,7 +302,7 @@ static void wasm__lower_prepare_jump(wasm__lower_t* t, uint32_t depth) {
     if (count > WASM__MOVE_BLOCK) wasm__lower_settle_top(t, count);
 }
 
-static void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond_t cond) {
+WASM_PRIVATE void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond_t cond) {
     wasm__block_t* block = wasm__lower_label(t, depth);
     uint32_t skip = 0;
     uint32_t word;
@@ -394,12 +395,7 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     if (is_tail) {
         uint32_t slots = wasm__valtypes_slots(type->params, type->num_params);
 
-        if (is_wide && slots > 0) {
-            wasm__lower_op(t, WASM__R_movn, (uint64_t)base << 32);
-            wasm__lower_word(t, slots);
-            base = 0;
-        }
-        wasm__lower_trap_op(t, tail_ops[kind], wasm__lower_pack(base, 0, slots));
+        wasm__lower_trap_op(t, tail_ops[kind], (uint64_t)base | ((uint64_t)slots << 32));
     } else if (is_wide) {
         wasm__lower_trap_op(t, wide_ops[kind], (uint64_t)base | ((uint64_t)type_idx << 32));
     } else {
