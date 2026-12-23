@@ -79,7 +79,8 @@ enum {
     WASM__LAST_FLT_CMP,
     WASM__LAST_AND,
     WASM__LAST_ADD,
-    WASM__LAST_GLOBAL
+    WASM__LAST_GLOBAL,
+    WASM__LAST_V128_CONST
 };
 
 /* The op just emitted, while no label follows it, for a later one to absorb. */

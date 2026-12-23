@@ -4,13 +4,8 @@
 
 #if WASM_REGISTER_VM
 
-/* Position in an op group's address modes. */
-enum { WASM__MODE_M32, WASM__MODE_M64 = 2, WASM__MODE_M32C = 4, WASM__MODE_M64C = 6, WASM__MODE_M64G = 8, WASM__MODE_K };
-
-/* Picks the address mode for a width-byte access at *e + offset. *slot receives the slot of the base, or
- * WASM__NO_SLOT, and *upper the upper half of the op's operand word. */
-static uint32_t wasm__lower_address(wasm__lower_t* t, wasm__operand_t* e, uint64_t offset, uint32_t width,
-                                    uint32_t* slot, uint32_t* upper) {
+WASM_PRIVATE uint32_t wasm__lower_address(wasm__lower_t* t, wasm__operand_t* e, uint64_t offset, uint32_t width,
+                                          uint32_t* slot, uint32_t* upper) {
     if (e->kind == WASM__E_CONST) {
         uint64_t base = t->mem_64 ? e->imm : (uint32_t)e->imm;
 
@@ -36,13 +31,27 @@ static uint32_t wasm__lower_address(wasm__lower_t* t, wasm__operand_t* e, uint64
     return WASM__MODE_M64G;
 }
 
-/* Whether an access at e + offset can take e's base and index as its operands. */
-static int wasm__lower_is_indexed(const wasm__lower_t* t, const wasm__operand_t* e, uint64_t offset, uint32_t width) {
+WASM_PRIVATE int wasm__lower_is_indexed(const wasm__lower_t* t, const wasm__operand_t* e, uint64_t offset,
+                                        uint32_t width) {
     return e->kind == WASM__E_INDEXED && e->is_64 == t->mem_64 && offset <= UINT32_MAX &&
            offset + width <= t->mem_bytes;
 }
 
-static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint64_t offset) {
+WASM_PRIVATE int wasm__lower_is_plain(const wasm__lower_t* t, uint32_t memory, uint64_t offset, uint32_t width) {
+    return memory == 0 && offset <= UINT32_MAX && (!t->mem_64 || offset + width <= t->mem_bytes);
+}
+
+WASM_PRIVATE void wasm__lower_address_op(wasm__lower_t* t, uint32_t memory, uint32_t field, uint64_t offset,
+                                         uint32_t width, int is_atomic) {
+    uint32_t op = is_atomic ? WASM__R_atomic_at32 : WASM__R_mem_at32;
+
+    wasm__lower_trap_op(t, op + (t->mod->memories[memory].is_64 != 0), wasm__lower_pack(0, field, width));
+    wasm__lower_reloc(t, WASM__RELOC_MEMORY, memory);
+    wasm__lower_word(t, offset);
+    t->acc.i = WASM__NO_SLOT;
+}
+
+static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint64_t offset) {
     /* Position in WASM__R_LOADS and width of each load from i32.load up. */
     static const uint8_t ops[14] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 5, 9, 7, 10, 0 };
     static const uint8_t widths[14] = { 4, 8, 4, 8, 1, 1, 2, 2, 1, 1, 2, 2, 4, 4 };
@@ -51,7 +60,12 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint64_t offset) {
     wasm__operand_t e = wasm__lower_pop(t);
     wasm__acc_class_t cls = op == 0x2A ? WASM__ACC_F32 : op == 0x2B ? WASM__ACC_F64 : WASM__ACC_INT;
 
-    if (wasm__lower_is_indexed(t, &e, offset, width)) {
+    if (memory != 0) {
+        uint32_t slot = wasm__lower_slot(t, &e);
+
+        wasm__lower_address_op(t, memory, wasm__lower_use(t, slot, 0), offset, width, 0);
+        wasm__lower_op(t, WASM__R_ld_u32_p + load, wasm__lower_dst(t, e.home));
+    } else if (wasm__lower_is_indexed(t, &e, offset, width)) {
         uint32_t to = WASM__R_ld_u32_x32_ss + load * 6u + (t->mem_64 ? 3u : 0u) +
                       wasm__lower_variant(t->acc.i, e.slot, e.index);
         uint32_t base = wasm__lower_use(t, e.slot, 0);
@@ -74,7 +88,7 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint64_t offset) {
     t->stack[t->sp - 1u].bits = load == 5 ? 8 : load == 7 ? 16 : 0;
 }
 
-static void wasm__lower_store(wasm__lower_t* t, uint8_t op, uint64_t offset) {
+static void wasm__lower_store(wasm__lower_t* t, uint8_t op, uint32_t memory, uint64_t offset) {
     /* Position in WASM__R_STORES and width of each store from i32.store up. */
     static const uint8_t ops[9] = { 2, 3, 2, 3, 0, 1, 0, 1, 2 };
     static const uint8_t widths[9] = { 4, 8, 4, 8, 1, 2, 1, 2, 4 };
@@ -90,7 +104,7 @@ static void wasm__lower_store(wasm__lower_t* t, uint8_t op, uint64_t offset) {
     uint32_t mode;
     uint32_t how; /* the _s, _a, or _i variant */
 
-    if (v.kind == WASM__E_CONST) {
+    if (v.kind == WASM__E_CONST && memory == 0) {
         imm = width == 4 ? (int64_t)(int32_t)(uint32_t)v.imm : (int64_t)v.imm;
         is_imm = wasm__lower_fits16(imm);
     }
@@ -98,6 +112,13 @@ static void wasm__lower_store(wasm__lower_t* t, uint8_t op, uint64_t offset) {
         if (v.kind >= WASM__E_CONST && e.kind > WASM__E_CONST && wasm__lower_reads(&e, v.home))
             wasm__lower_settle(t, &e);
         (void)wasm__lower_slot(t, &v);
+    }
+    if (memory != 0) {
+        slot = wasm__lower_slot(t, &e);
+        value = wasm__lower_use(t, v.slot, 1);
+        wasm__lower_address_op(t, memory, wasm__lower_use(t, slot, 0), offset, width, 0);
+        wasm__lower_op(t, WASM__R_st_8_p + store, wasm__lower_pack(0, value, 0));
+        return;
     }
     if (wasm__lower_is_indexed(t, &e, offset, width)) {
         uint32_t variant = wasm__lower_variant(t->acc.i, e.slot, e.index);
@@ -131,18 +152,18 @@ WASM_PRIVATE void wasm__lower_memory(wasm__lower_t* t, uint8_t op) {
         static const wasm_valtype_t type = WASM_TYPE_I64;
         uint32_t memory = wasm__read_leb128_u32(&t->r);
 
-        if (memory != 0) {
-            wasm__lower_unsupported(t, op, 0);
-        } else if (op == 0x3F) {
+        if (op == 0x3F) {
             uint32_t dst = wasm__lower_next_home(t);
 
             wasm__lower_guard(t);
-            wasm__lower_op(t, WASM__R_mem_size, wasm__lower_dst(t, dst));
+            wasm__lower_op(t, memory == 0 ? WASM__R_mem_size : WASM__R_mem_size_n, wasm__lower_dst(t, dst));
+            if (memory != 0) wasm__lower_reloc(t, WASM__RELOC_MEMORY, memory);
             wasm__lower_forget_floats(t);
             wasm__lower_def(t, dst, WASM__ACC_INT);
             wasm__lower_push_temp(t);
         } else {
-            wasm__lower_c_op(t, WASM__R_mem_grow, 1, 0);
+            wasm__lower_c_op(t, memory == 0 ? WASM__R_mem_grow : WASM__R_mem_grow_n, 1, memory);
+            if (memory != 0) wasm__lower_reloc(t, WASM__RELOC_MEMORY, memory);
             wasm__lower_c_results(t, 1, &type, 1);
         }
     } else {
@@ -150,12 +171,10 @@ WASM_PRIVATE void wasm__lower_memory(wasm__lower_t* t, uint8_t op) {
 
         if (wasm__read_memarg(&t->r, &memarg) != WASM_OK)
             t->r.malformed = 1;
-        else if (memarg.memory_index != 0)
-            wasm__lower_unsupported(t, op, 0);
         else if (op < 0x36)
-            wasm__lower_load(t, op, memarg.offset);
+            wasm__lower_load(t, op, memarg.memory_index, memarg.offset);
         else
-            wasm__lower_store(t, op, memarg.offset);
+            wasm__lower_store(t, op, memarg.memory_index, memarg.offset);
     }
 }
 
@@ -175,23 +194,20 @@ static int wasm__lower_copy_size(const wasm__lower_t* t, const wasm__operand_t* 
 
 WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     uint32_t memory = wasm__read_leb128_u32(&t->r);
+    uint32_t from = is_fill ? memory : wasm__read_leb128_u32(&t->r);
     wasm__operand_t length;
     wasm__operand_t src;
     wasm__operand_t dst;
     uint32_t slot_dst;
     uint32_t slot_src;
+    uint32_t op;
     int size;
 
-    if (!is_fill) memory |= wasm__read_leb128_u32(&t->r);
-    if (memory != 0) {
-        wasm__lower_unsupported(t, 0xFC, is_fill ? 0x0B : 0x0A);
-        return;
-    }
     wasm__lower_settle_refs(t);
     length = wasm__lower_pop(t);
     src = wasm__lower_pop(t);
     dst = wasm__lower_pop(t);
-    size = wasm__lower_copy_size(t, &length);
+    size = (memory | from) == 0 ? wasm__lower_copy_size(t, &length) : -1;
     slot_dst = wasm__lower_slot(t, &dst);
     if (size >= 0 && is_fill && src.kind == WASM__E_CONST && (src.imm & 0xFFu) == 0) {
         wasm__lower_charge_more(t, length.imm / WASM__FUEL_BYTES_PER_UNIT);
@@ -210,8 +226,13 @@ WASM_PRIVATE void wasm__lower_bulk_memory(wasm__lower_t* t, int is_fill) {
     (void)wasm__lower_slot(t, &length);
     slot_dst = wasm__lower_use(t, slot_dst, 0);
     slot_src = wasm__lower_use(t, slot_src, 1);
-    wasm__lower_trap_op(t, is_fill ? WASM__R_fill : WASM__R_copy,
-                        wasm__lower_pack4(slot_dst, slot_src, wasm__lower_use(t, length.slot, 2), 0));
+    if ((memory | from) == 0)
+        op = is_fill ? WASM__R_fill : WASM__R_copy;
+    else
+        op = is_fill ? WASM__R_fill_n : WASM__R_copy_n;
+    wasm__lower_trap_op(t, op, wasm__lower_pack4(slot_dst, slot_src, wasm__lower_use(t, length.slot, 2), 0));
+    if ((memory | from) != 0) wasm__lower_reloc(t, WASM__RELOC_MEMORY, memory);
+    if ((memory | from) != 0 && !is_fill) wasm__lower_reloc(t, WASM__RELOC_MEMORY, from);
     wasm__lower_forget(t);
 }
 #endif /* WASM_REGISTER_VM */

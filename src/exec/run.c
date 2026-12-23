@@ -21,6 +21,7 @@
 #include "../module.h"
 #include "../portable.h"
 #include "../runtime.h"
+#include "../simd/vector.h"
 #include "../support.h"
 #include "../types/canonical.h"
 #include "../types/references.h"
@@ -28,6 +29,9 @@
 #include "../values.h"
 #include <stdio.h>
 #include <string.h>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+#endif
 
 #if WASM_REGISTER_VM
 
@@ -173,6 +177,37 @@ WASM_INLINE double wasm__f64_checked(double r, double x, double y) {
     return r;
 }
 
+/* As wasm__memory_byte_size. */
+WASM_INLINE uint64_t wasm__op_memory_size(const wasm_memory_t* memory) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (memory->is_shared) return __atomic_load_n(&memory->shared_size, __ATOMIC_SEQ_CST);
+    return memory->pages * (memory->page_size ? memory->page_size : WASM_PAGE_SIZE);
+#else
+    return wasm__memory_byte_size(memory);
+#endif
+}
+
+/* Sets *lo and *hi to the product of x and y, which are signed if is_signed. */
+WASM_INLINE void wasm__op_mul_wide(uint64_t x, uint64_t y, int is_signed, uint64_t* lo, uint64_t* hi) {
+#if defined(__SIZEOF_INT128__)
+    __extension__ typedef unsigned __int128 wide;
+    wide product = (wide)x * y;
+
+    *lo = (uint64_t)product;
+    *hi = (uint64_t)(product >> 64);
+#elif defined(_MSC_VER) && defined(_M_X64)
+    *lo = _umul128(x, y, hi);
+#else
+    uint64_t low = (x & 0xFFFFFFFFu) * (y & 0xFFFFFFFFu);
+    uint64_t cross = (x >> 32) * (y & 0xFFFFFFFFu) + (low >> 32);
+    uint64_t middle = (x & 0xFFFFFFFFu) * (y >> 32) + (cross & 0xFFFFFFFFu);
+
+    *lo = (middle << 32) | (low & 0xFFFFFFFFu);
+    *hi = (x >> 32) * (y >> 32) + (cross >> 32) + (middle >> 32);
+#endif
+    if (is_signed) *hi -= ((x >> 63) ? y : 0u) + ((y >> 63) ? x : 0u);
+}
+
 WASM_INLINE int wasm__run_interrupted(const wasm_runtime_t* rt) {
 #if defined(__GNUC__) || defined(__clang__)
     return __atomic_load_n(&rt->interrupt_requested, __ATOMIC_RELAXED) != 0u;
@@ -189,6 +224,11 @@ static WASM__COLD void wasm__run_unsupported(wasm_runtime_t* rt, uint64_t what) 
                       (unsigned)(what >> 32));
     else
         WASM__SET_ERR(rt, WASM_ERR_TRAP, "the register VM does not support instruction 0x%02X", (unsigned)op);
+}
+
+static WASM__COLD wasm_error_t wasm__run_unaligned_atomic(wasm_runtime_t* rt) {
+    WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "unaligned atomic");
+    return WASM_ERR_TRAP;
 }
 
 static WASM__COLD void wasm__run_null_function(wasm_runtime_t* rt) {
@@ -375,23 +415,33 @@ static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, con
     return err;
 }
 
-static wasm_error_t wasm__run_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
-    wasm_memory_t* memory = rt->memory0;
-    uint64_t size = wasm__memory_byte_size(memory);
-    uint64_t dst = wasm__slot_index(&fp[(uint16_t)pc[1]], memory->is_64);
-    uint64_t src = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 16)], memory->is_64);
-    uint64_t len = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 32)], memory->is_64);
+/* The operand word w names the slots of the addresses and the length. */
+static wasm_error_t wasm__run_copy_between(wasm_runtime_t* rt, const wasm__slot_t* fp, uint64_t w,
+                                           const wasm_memory_t* to, const wasm_memory_t* from) {
+    uint64_t dst = wasm__slot_index(&fp[(uint16_t)w], to->is_64);
+    uint64_t src = wasm__slot_index(&fp[(uint16_t)(w >> 16)], from->is_64);
+    uint64_t len = wasm__slot_index(&fp[(uint16_t)(w >> 32)], to->is_64 && from->is_64);
     wasm_error_t err;
 
-    if (!wasm__range_in_bounds_u64(src, len, size) || !wasm__range_in_bounds_u64(dst, len, size))
+    if (!wasm__range_in_bounds_u64(src, len, wasm__memory_byte_size(from)) ||
+        !wasm__range_in_bounds_u64(dst, len, wasm__memory_byte_size(to)))
         return WASM_ERR_OUT_OF_BOUNDS;
     err = wasm__charge_fuel(rt, len / WASM__FUEL_BYTES_PER_UNIT);
-    if (err == WASM_OK && len > 0) memmove(memory->data + dst, memory->data + src, (size_t)len);
+    if (err == WASM_OK && len > 0) memmove(to->data + dst, from->data + src, (size_t)len);
     return err;
 }
 
-static wasm_error_t wasm__run_fill(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
-    wasm_memory_t* memory = rt->memory0;
+static wasm_error_t wasm__run_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    return wasm__run_copy_between(rt, fp, pc[1], rt->memory0, rt->memory0);
+}
+
+static wasm_error_t wasm__run_copy_n(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    return wasm__run_copy_between(rt, fp, pc[1], (const wasm_memory_t*)(uintptr_t)pc[2],
+                                  (const wasm_memory_t*)(uintptr_t)pc[3]);
+}
+
+static wasm_error_t wasm__run_fill_memory(wasm_runtime_t* rt, const wasm__slot_t* fp, const uint64_t* pc,
+                                          const wasm_memory_t* memory) {
     uint64_t dst = wasm__slot_index(&fp[(uint16_t)pc[1]], memory->is_64);
     uint32_t value = wasm__slot_u32(&fp[(uint16_t)(pc[1] >> 16)]);
     uint64_t len = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 32)], memory->is_64);
@@ -403,19 +453,36 @@ static wasm_error_t wasm__run_fill(wasm_runtime_t* rt, wasm__slot_t* fp, const u
     return err;
 }
 
-static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
-    wasm_memory_t* memory = rt->memory0;
-    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+static wasm_error_t wasm__run_fill(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    return wasm__run_fill_memory(rt, fp, pc, rt->memory0);
+}
+
+static wasm_error_t wasm__run_fill_n(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    return wasm__run_fill_memory(rt, fp, pc, (const wasm_memory_t*)(uintptr_t)pc[2]);
+}
+
+/* index is memory's in the running module. */
+static wasm_error_t wasm__run_grow_memory(wasm_runtime_t* rt, wasm__slot_t* s, const wasm_memory_t* memory,
+                                          uint32_t index) {
     uint64_t pages = wasm__slot_index(s, memory->is_64);
     uint64_t units = wasm__grow_units(memory, pages);
     wasm_error_t err = wasm__charge_fuel(rt, units);
     int64_t old;
 
     if (err != WASM_OK) return err;
-    old = wasm_memory_grow(rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module, 0, pages);
+    old = wasm_memory_grow(rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module, index, pages);
     if (old < 0) wasm__refund_fuel(rt, units);
     wasm__slot_set_index(s, (uint64_t)old, memory->is_64);
     return WASM_OK;
+}
+
+static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    return wasm__run_grow_memory(rt, &fp[(uint32_t)pc[1]], rt->memory0, 0);
+}
+
+static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    return wasm__run_grow_memory(rt, &fp[(uint32_t)pc[1]], (const wasm_memory_t*)(uintptr_t)pc[2],
+                                 (uint32_t)(pc[1] >> 32));
 }
 
 /* Handlers share pc, fp (slot 0 of the frame), cf (its record), mem and msize (memory 0), and the accumulators a

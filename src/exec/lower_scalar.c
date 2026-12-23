@@ -391,7 +391,29 @@ WASM_PRIVATE void wasm__lower_trunc_sat(wasm__lower_t* t, uint32_t subop) {
 }
 
 WASM_PRIVATE void wasm__lower_wide_arithmetic(wasm__lower_t* t, uint32_t subop) {
-    wasm__lower_unsupported(t, 0xFC, subop);
+    uint32_t count = subop <= 0x14 ? 4u : 2u;
+    uint32_t field[4] = { 0, 0, 0, 0 };
+    wasm__operand_t operands[4];
+    uint32_t dst;
+    uint32_t i;
+
+    for (i = count; i-- > 0;) operands[i] = wasm__lower_pop(t);
+    for (i = 0; i < count; i++) (void)wasm__lower_slot(t, &operands[i]);
+    for (i = 0; i < count; i++) {
+        field[i] = wasm__lower_position(t, operands[i].slot);
+        if (field[i] > 0xFFFFu) {
+            wasm__lower_op(t, WASM__R_get_wide, wasm__lower_pack(t->gap + i, 0, field[i]));
+            field[i] = t->gap + i;
+        }
+    }
+    dst = operands[0].home;
+    wasm__lower_op(t, WASM__R_add128 + (subop - 0x13u),
+                   wasm__lower_pack4(wasm__lower_dst(t, dst), field[0], field[1], field[2]));
+    if (count == 4) wasm__lower_word(t, field[3]);
+    wasm__lower_def(t, dst, WASM__ACC_V128);
+    t->last.kind = WASM__LAST_NONE;
+    wasm__lower_push_temp(t);
+    wasm__lower_push_temp(t);
 }
 
 /* op is a unary numeric opcode, not one that keeps the bits of its operand. */

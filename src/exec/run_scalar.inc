@@ -15,13 +15,8 @@ WASM__OP(movn) {
     WASM__NEXT(3);
 }
 /* Copies the v128 in slots src and src + 1 to dst and dst + 1, which may overlap them. */
-#define WASM__MOVE_V128(dst, src)                               \
-    do {                                                        \
-        const uint32_t dst_ = (dst), src_ = (src);              \
-        const uint64_t lo_ = WASM__U(src_), hi_ = WASM__U(src_ + 1u); \
-        WASM__U(dst_) = lo_;                                    \
-        WASM__U(dst_ + 1u) = hi_;                               \
-    } while (0)
+#define WASM__MOVE_V128(dst, src) \
+    wasm__vec_store((uint8_t*)&fp[dst], wasm__vec_load((const uint8_t*)&fp[src]))
 WASM__OP(mov_v) { const uint64_t w = pc[1]; WASM__MOVE_V128(WASM__W0, WASM__W1); WASM__NEXT(2); }
 WASM__OP(select_v) {
     const uint64_t w = pc[1];
@@ -181,6 +176,33 @@ WASM__R_F64_BINS(WASM__FLT_BIN)
 WASM__R_UNS(WASM__UN)
 #undef WASM__UN
 #undef WASM__UN_OP
+
+#define WASM__WIDE_SUM(name, lo_stmt, hi_stmt)                                                     \
+    WASM__OP(name) {                                                                                  \
+        const uint64_t w = pc[1];                                                                     \
+        const uint64_t x_lo = WASM__U(WASM__W1), x_hi = WASM__U(WASM__W2), y_lo = WASM__U(WASM__W3);  \
+        const uint64_t y_hi = WASM__U(pc[2]);                                                         \
+        const uint64_t lo = lo_stmt;                                                                  \
+        const uint64_t hi = hi_stmt;                                                                  \
+        WASM__U(WASM__W0) = lo;                                                                       \
+        WASM__U(WASM__W0 + 1u) = hi;                                                                  \
+        WASM__NEXT(3);                                                                                \
+    }
+WASM__WIDE_SUM(add128, x_lo + y_lo, x_hi + y_hi + (lo < x_lo))
+WASM__WIDE_SUM(sub128, x_lo - y_lo, x_hi - y_hi - (x_lo < y_lo))
+#undef WASM__WIDE_SUM
+#define WASM__WIDE_PRODUCT(name, is_signed)                                                       \
+    WASM__OP(name) {                                                                                  \
+        const uint64_t w = pc[1];                                                                     \
+        uint64_t lo, hi;                                                                              \
+        wasm__op_mul_wide(WASM__U(WASM__W1), WASM__U(WASM__W2), is_signed, &lo, &hi);                 \
+        WASM__U(WASM__W0) = lo;                                                                       \
+        WASM__U(WASM__W0 + 1u) = hi;                                                                  \
+        WASM__NEXT(2);                                                                                \
+    }
+WASM__WIDE_PRODUCT(mul_wide_s, 1)
+WASM__WIDE_PRODUCT(mul_wide_u, 0)
+#undef WASM__WIDE_PRODUCT
 
 #define WASM__MADD_OP(name, T, B, I, len, addend)                                             \
     WASM__OP(name) {                                                                          \

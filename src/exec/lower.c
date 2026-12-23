@@ -83,6 +83,9 @@ static uint64_t wasm__reloc_value(const wasm_module_t* mod, uint32_t kind, uint3
         case WASM__RELOC_TABLE:
             p = wasm__table_at(mod, index);
             break;
+        case WASM__RELOC_MEMORY:
+            p = wasm__memory_at(mod, index);
+            break;
         case WASM__RELOC_GLOBAL:
             p = &mod->globals[index];
             break;

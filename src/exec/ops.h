@@ -196,6 +196,12 @@
     X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
 /* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
+/* 128-bit results in W0, low, and the slot after it, from the i64s in W1 and up, the last of four in the next word. */
+#define WASM__R_WIDE_ARITHMETIC(X) X(add128) X(sub128) X(mul_wide_s) X(mul_wide_u)
+/* Ops on any memory: the word after the operands points at it. mem_at and atomic_at check an access and leave its host
+ * address in the accumulator for an op with suffix _p, the next one. */
+#define WASM__R_MEMORIES(X)                                                                               \
+    X(mem_at32) X(mem_at64) X(atomic_at32) X(atomic_at64) X(mem_size_n) X(mem_grow_n) X(copy_n) X(fill_n)
 #define WASM__R_MISC(X)                                                                                   \
     WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
     WASM__R_WIDE_MOVES(X) WASM__R_CALLS(X) WASM__R_TAIL_CALLS(X)                                          \
@@ -206,7 +212,8 @@
     X(mem_grow) X(copy) X(fill) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
     X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
     X(gget32_add) X(gget64_add) X(b_tst_nz_s) X(b_tst_nz_a) X(b_tst_nz_sl) X(b_tst_nz_al) X(b_tst_z_s)    \
-    X(b_tst_z_a) X(b_tst_z_sl) X(b_tst_z_al) X(add32_brl) X(add64_brl) X(mov_br) X(const_br)
+    X(b_tst_z_a) X(b_tst_z_sl) X(b_tst_z_al) X(add32_brl) X(add64_brl) X(mov_br) X(const_br)              \
+    WASM__R_WIDE_ARITHMETIC(X) WASM__R_MEMORIES(X)
 
 #define WASM__R_N_V6(n, e, p, T, S) WASM__R_V6(WASM__R_NAME, p##n)
 #define WASM__R_N_BR(n, e, p, T, S) WASM__R_VBR(WASM__R_NAME, p##n)
@@ -216,6 +223,8 @@
 #define WASM__R_N_UN(n, s, d, e) WASM__R_V2(WASM__R_NAME, n)
 #define WASM__R_N_LD(n, w, c, e) WASM__R_VMEM(WASM__R_NAME, n)
 #define WASM__R_N_ST(n, w, e) WASM__R_VMEM_ST(WASM__R_NAME, n)
+#define WASM__R_N_LDP(n, w, c, e) WASM__R_NAME(n##_p)
+#define WASM__R_N_STP(n, w, e) WASM__R_NAME(n##_p)
 #define WASM__R_N_LDX(n, w, c, e) WASM__R_VX(WASM__R_NAME, n)
 #define WASM__R_N_STX(n, w, e) WASM__R_VX_ST(WASM__R_NAME, n)
 #define WASM__R_N_COPY(n, p, T) WASM__R_NAME(p##n)
@@ -240,6 +249,8 @@
     WASM__R_STORES(WASM__R_N_ST)                                                  \
     WASM__R_LOADS(WASM__R_N_LDX)                                                  \
     WASM__R_STORES(WASM__R_N_STX)                                                 \
+    WASM__R_LOADS(WASM__R_N_LDP)                                                  \
+    WASM__R_STORES(WASM__R_N_STP)                                                 \
     WASM__R_VMEM(WASM__R_NAME, st_f32) WASM__R_VMEM(WASM__R_NAME, st_f64)         \
     WASM__R_COPY_SIZES(WASM__R_N_COPY, copy32_, 0)                                \
     WASM__R_COPY_SIZES(WASM__R_N_COPY, copy64_, 0)                                \
@@ -263,6 +274,7 @@ enum {
 enum {
     WASM__RELOC_FUNC,   /* a wasm_func_t of the instance */
     WASM__RELOC_TABLE,  /* the table a table index names, through any import */
+    WASM__RELOC_MEMORY, /* the memory a memory index names, through any import */
     WASM__RELOC_GLOBAL, /* a wasm_global_t of the instance */
     WASM__RELOC_CELL    /* the value of a global, through any import */
 };
