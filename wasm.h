@@ -887,6 +887,9 @@ typedef struct wasm_conttype_t {
     uint32_t func_type; /* index of the function type the continuation takes and returns */
 } wasm_conttype_t;
 
+/* Entries of wasm_comptype_t.ids. */
+#define WASM__TYPE_IDS 8u
+
 typedef struct wasm_comptype_t {
     wasm_comptype_kind_t kind;
     uint32_t num_supertypes;
@@ -895,6 +898,8 @@ typedef struct wasm_comptype_t {
     uint32_t canonical_id; /* the same for equal types of a runtime's modules, or 0 */
     uint32_t depth;        /* supertypes above the type, if display is not NULL */
     uint32_t* display;     /* canonical ids of the type's supertypes by depth, ending with its own, or NULL */
+    uint32_t ids[WASM__TYPE_IDS]; /* the first entries of display, then zeros; set even if display is NULL */
+    wasm_module_t* module; /* the module whose types it is in */
     int is_final;
     uint32_t descriptor; /* index of the type describing this one, or UINT32_MAX */
     uint32_t describes;  /* index of the type this one describes, or UINT32_MAX */
@@ -2115,7 +2120,7 @@ typedef enum wasm_gc_object_kind_t {
 struct wasm_gc_header_t {
     wasm_gc_header_t* next_alloc;
     size_t object_size;
-    wasm_module_t* module;
+    const struct wasm_comptype_t* type; /* its entry in its module's types, or NULL */
     uint32_t type_index;
     uint8_t kind;
     uint8_t marked;
@@ -2688,7 +2693,7 @@ struct wasm_runtime_t {
     uint32_t* validator_stack_slots; /* slot height below each validator stack entry */
     uint32_t* validator_stack_refs;  /* topmost stack map reference below each validator stack entry */
     uint32_t* validator_heights; /* slot height before each byte offset of the body being validated */
-    uint8_t* validator_operand_types; /* type drop and select operate on, at their byte offsets */
+    uint8_t* validator_operand_types; /* operand_types of wasm__body_info_t */
     uint32_t validator_heights_capacity;
     uint32_t* validator_maps;     /* stack maps of the body being validated, as in wasm_func_t */
     uint32_t validator_maps_capacity;
@@ -2735,6 +2740,39 @@ WASM_PRIVATE void wasm__gc_register_module(wasm_runtime_t* rt, wasm_module_t* mo
 WASM_PRIVATE void wasm__gc_unregister_module(wasm_runtime_t* rt, wasm_module_t* mod);
 
 WASM_PRIVATE int wasm__gc_ptr_in_heap(const wasm_runtime_t* rt, const void* ptr);
+
+/* Bytes past the end of a new object that filling it in the running handlers may write. */
+#define WASM__GC_SPARE 8u
+#ifdef WASM_GC_STRESS
+#define WASM__GC_STRESS 1
+#else
+#define WASM__GC_STRESS 0
+#endif
+
+/* Takes size bytes of the GC heap for an object, which wasm__gc_track must then be called on; returns NULL if there is
+ * no room for them and spare bytes more. */
+WASM_INLINE void* wasm__gc_bump(wasm_runtime_t* rt, size_t size, size_t spare) {
+    size_t align = (size_t)WASM__ALIGNOF(wasm_value_t);
+    size_t offset = (rt->gc_heap_offset + align - 1u) & ~(align - 1u);
+
+    if (offset + spare > rt->gc_heap_size || size > rt->gc_heap_size - offset - spare) return NULL;
+    rt->gc_heap_offset = offset + size;
+    return rt->gc_heap + offset;
+}
+
+/* Fills in the header of object, whose other bytes the caller sets, and adds it to the heap's objects. */
+WASM_INLINE void wasm__gc_track(wasm_runtime_t* rt, wasm_gc_header_t* object, const wasm_comptype_t* type,
+                                uint32_t type_index, wasm_gc_object_kind_t kind, size_t size) {
+    object->next_alloc = rt->gc_allocations;
+    object->object_size = size;
+    object->type = type;
+    object->type_index = type_index;
+    object->kind = (uint8_t)kind;
+    object->marked = 0;
+    object->has_descriptor = 0;
+    object->reserved = 0;
+    rt->gc_allocations = object;
+}
 
 WASM_PRIVATE wasm_error_t wasm__gc_heap_init(wasm_runtime_t* rt, size_t size);
 
@@ -5071,7 +5109,7 @@ WASM_PRIVATE wasm_error_t wasm__gc_struct_store_field(wasm_gc_struct_t* object,
                                                 wasm_value_t value) {
     if (!object) return WASM_ERR_TRAP;
     if (!type || field_index >= type->num_fields) return WASM_ERR_MALFORMED;
-    return wasm__gc_store_field_bytes(object->header.module,
+    return wasm__gc_store_field_bytes(object->header.type ? object->header.type->module : NULL,
                                       &type->fields[field_index],
                                       (uint8_t*)object + type->field_offsets[field_index],
                                       value);
@@ -5106,7 +5144,7 @@ WASM_PRIVATE wasm_error_t wasm__gc_array_store_element(wasm_gc_array_t* object,
     if (!object) return WASM_ERR_TRAP;
     if (!type) return WASM_ERR_MALFORMED;
     if (index >= object->length) return WASM_ERR_OUT_OF_BOUNDS;
-    return wasm__gc_store_field_bytes(object->header.module,
+    return wasm__gc_store_field_bytes(object->header.type ? object->header.type->module : NULL,
                                       &type->field,
                                       (uint8_t*)object + wasm__gc_array_element_offset(type, index),
                                       value);
@@ -6411,11 +6449,11 @@ WASM_PRIVATE int wasm__runtime_value_reftype(const wasm_module_t* mod,
             return 1;
     }
 
-    if (object->module && object->type_index < object->module->num_types) {
+    if (object->type) {
         out_reftype->has_type_index = 1;
         out_reftype->exact = 1;
         out_reftype->type_index = object->type_index;
-        *out_module = object->module;
+        *out_module = object->type->module;
     }
     return 1;
 }
@@ -7227,10 +7265,12 @@ static wasm_error_t wasm__init_displays(wasm_module_t* mod) {
         const wasm_comptype_t* parent = NULL;
         uint32_t depth = 0;
 
+        type->module = mod;
         if (type->display || type->canonical_id == 0 || type->num_supertypes > 1) continue;
         if (type->num_supertypes == 1) {
             if (type->supertypes[0] >= i) continue;
             parent = &mod->types[type->supertypes[0]];
+            memcpy(type->ids, parent->ids, sizeof(type->ids));
             if (!parent->display || parent->depth >= WASM__MAX_DISPLAY_DEPTH) continue;
             depth = parent->depth + 1u;
         }
@@ -7238,6 +7278,7 @@ static wasm_error_t wasm__init_displays(wasm_module_t* mod) {
         if (!type->display) return WASM_ERR_OOM;
         if (parent) memcpy(type->display, parent->display, (size_t)depth * sizeof(uint32_t));
         type->display[depth] = type->canonical_id;
+        if (depth < WASM__TYPE_IDS) type->ids[depth] = type->canonical_id;
         type->depth = depth;
     }
     return WASM_OK;
@@ -13199,17 +13240,6 @@ WASM_PRIVATE void wasm__gc_collect_handles_before_cont(wasm_runtime_t* rt) {
     wasm__gc_collect_handles_when_due(rt, 1);
 }
 
-static void* wasm__gc_bump_alloc(wasm_runtime_t* rt, size_t size, size_t alignment) {
-    size_t aligned_offset = wasm__align_up_size(rt->gc_heap_offset, alignment);
-
-    if (!rt->gc_heap) return NULL;
-    if (aligned_offset == (size_t)-1) return NULL;
-    if (aligned_offset > rt->gc_heap_size || size > rt->gc_heap_size - aligned_offset) return NULL;
-
-    rt->gc_heap_offset = aligned_offset + size;
-    return rt->gc_heap + aligned_offset;
-}
-
 static wasm_gc_header_t* wasm__gc_alloc_object(wasm_runtime_t* rt,
                                                const wasm_module_t* mod,
                                                uint32_t type_index,
@@ -13220,10 +13250,10 @@ static wasm_gc_header_t* wasm__gc_alloc_object(wasm_runtime_t* rt,
 #ifdef WASM_GC_STRESS
     if (rt->gc_heap && wasm__gc_collect(rt, object_size) != WASM_OK) return NULL;
 #endif
-    object = (wasm_gc_header_t*)wasm__gc_bump_alloc(rt, object_size, (size_t)WASM__ALIGNOF(wasm_value_t));
+    object = (wasm_gc_header_t*)wasm__gc_bump(rt, object_size, 0);
     if (!object) {
         if (wasm__gc_collect(rt, object_size) != WASM_OK) return NULL;
-        object = (wasm_gc_header_t*)wasm__gc_bump_alloc(rt, object_size, (size_t)WASM__ALIGNOF(wasm_value_t));
+        object = (wasm_gc_header_t*)wasm__gc_bump(rt, object_size, 0);
         if (!object) {
             WASM__SET_ERR(rt, WASM_ERR_OOM, "no room for a %zu-byte GC object", object_size);
             return NULL;
@@ -13231,13 +13261,7 @@ static wasm_gc_header_t* wasm__gc_alloc_object(wasm_runtime_t* rt,
     }
 
     memset(object, 0, object_size);
-    object->next_alloc = rt->gc_allocations;
-    object->object_size = object_size;
-    object->module = (wasm_module_t*)mod;
-    object->type_index = type_index;
-    object->kind = (uint8_t)kind;
-    object->marked = 0;
-    rt->gc_allocations = object;
+    wasm__gc_track(rt, object, mod ? &mod->types[type_index] : NULL, type_index, kind, object_size);
     return object;
 }
 
@@ -21500,12 +21524,10 @@ static void wasm__gc_field_slot(wasm__gc_mark_stack_t* stack, wasm_runtime_t* rt
 
 /* Marks the references in object's fields if stack is not NULL, else forwards them. */
 static void wasm__gc_object_fields(wasm__gc_mark_stack_t* stack, wasm_runtime_t* rt, wasm_gc_header_t* object) {
-    const wasm_module_t* mod = object->module;
-    const wasm_comptype_t* type;
+    const wasm_comptype_t* type = object->type;
     uint32_t i;
 
-    if (!mod || object->type_index >= mod->num_types) return;
-    type = &mod->types[object->type_index];
+    if (!type) return;
     if (object->kind == WASM_GC_OBJ_STRUCT && type->kind == WASM_COMP_STRUCT) {
         const wasm_structtype_t* st = &type->of.struct_;
 
@@ -21844,7 +21866,7 @@ static void wasm__gc_free_unused_types(wasm_runtime_t* rt) {
 
     for (link = &rt->type_owners; *link; link = &(*link)->gc_next) (*link)->retired_types_used = 0;
     for (object = rt->gc_allocations; object; object = object->next_alloc) {
-        if (object->module && object->module->retired_types) object->module->retired_types_used = 1;
+        if (object->type && object->type->module->retired_types) object->type->module->retired_types_used = 1;
     }
     for (i = 0; i < rt->conts.count; i++) {
         wasm__cont_object_t* k = wasm__cont_at(&rt->conts, i);
@@ -21979,7 +22001,7 @@ WASM_PRIVATE int wasm__gc_types_used(const wasm_runtime_t* rt, const wasm_module
     uint32_t i;
 
     for (object = rt->gc_allocations; object; object = object->next_alloc) {
-        if (object->module == mod) return 1;
+        if (object->type && object->type->module == mod) return 1;
     }
     for (i = 0; i < rt->conts.count; i++) {
         const wasm__cont_object_t* k = wasm__cont_at(&rt->conts, i);
@@ -23129,6 +23151,122 @@ WASM_PRIVATE void wasm__cont_free_all(wasm_runtime_t* rt) {
 /* BEGIN src/exec/translate.c */
 
 
+/* BEGIN src/exec/gc.h */
+#ifndef WASM_SRC_EXEC_GC_H
+#define WASM_SRC_EXEC_GC_H
+
+
+
+
+
+
+
+/* BEGIN src/exec/run.h */
+#ifndef WASM_SRC_EXEC_RUN_H
+#define WASM_SRC_EXEC_RUN_H
+
+
+
+#if WASM_REGISTER_VM
+/* Runs an instruction for a WASM__C_OP: fp is slot 0 of the top frame of rt->exec, and pc is at the op. It may collect
+ * and move the stacks. */
+typedef wasm_error_t (*wasm__c_op_t)(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+
+/* Returns the handler word of op, one of ops.h's. */
+WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
+#endif
+
+#endif /* WASM_SRC_EXEC_RUN_H */
+/* END src/exec/run.h */
+
+
+/* Returns whether the reference in slot, which is not null, matches a cast target and type index as
+ * wasm__cast_matches takes them. */
+WASM_PRIVATE int wasm__exec_cast_matches(const wasm_module_t* mod, uint32_t target, uint32_t type_idx,
+                                         const wasm__slot_t* slot);
+
+/* Returns whether the reference in slot matches cast target, a WASM__CAST_* word, with type index type_idx of mod. */
+WASM_INLINE int wasm__cast_matches(const wasm_module_t* mod, uint32_t target, uint32_t type_idx,
+                                   const wasm__slot_t* slot) {
+    uintptr_t bits = wasm__slot_ref(slot);
+    const wasm_gc_header_t* object = (const wasm_gc_header_t*)bits;
+    const wasm_comptype_t* actual;
+    const wasm_comptype_t* expected;
+    int in_heap;
+
+    if (wasm__slot_u64(slot) == 0) return (target & WASM__CAST_NULLABLE) != 0;
+    in_heap = (bits & WASM__GC_I31_TAG) == 0 &&
+              bits - (uintptr_t)mod->rt->gc_heap < (uintptr_t)mod->rt->gc_heap_size;
+    switch (WASM__CAST_KIND(target)) {
+        case WASM__CAST_SUBTYPE:
+        case WASM__CAST_EXACT_TYPE:
+            if (!in_heap) return 0;
+            actual = object->type;
+            expected = &mod->types[type_idx];
+            if (!actual || !actual->display || !expected->display) break;
+            if (WASM__CAST_KIND(target) == WASM__CAST_EXACT_TYPE) return actual->canonical_id == expected->canonical_id;
+            return actual->depth >= expected->depth && actual->display[expected->depth] == expected->canonical_id;
+        case WASM__CAST_STRUCT:
+            return in_heap && object->kind != WASM_GC_OBJ_ARRAY;
+        case WASM__CAST_ARRAY:
+            return in_heap && object->kind == WASM_GC_OBJ_ARRAY;
+        case WASM__CAST_EQ:
+            return in_heap || (bits & WASM__GC_I31_TAG) != 0;
+        case WASM__CAST_I31:
+            return (bits & WASM__GC_I31_TAG) != 0;
+        case WASM__CAST_TOP:
+            return 1;
+        case WASM__CAST_BOTTOM:
+            return 0;
+        default:
+            break;
+    }
+    return wasm__exec_cast_matches(mod, target, type_idx, slot);
+}
+
+/* Reads the heap type at r of a cast to a reference that may be null if nullable. Sets the target and type index
+ * wasm__cast_matches takes; returns 0 if the heap type is malformed. */
+WASM_PRIVATE int wasm__read_cast_target(const wasm_module_t* mod, wasm__reader_t* r, int nullable, uint32_t* out_target,
+                                        uint32_t* out_type_idx);
+
+/* Returns the descriptor of the struct slot holds, or NULL if it holds no struct with one. */
+WASM_PRIVATE wasm_gc_header_t* wasm__gc_slot_descriptor(const wasm_runtime_t* rt, const wasm__slot_t* slot);
+
+#if WASM_REGISTER_VM
+/* The instructions run.c calls out for; ops_gc.h describes the words they read. */
+WASM_PRIVATE wasm_error_t wasm__run_struct_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_struct_new_desc(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_new_fixed(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_new_data(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_new_elem(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_fill(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_init_data(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_init_elem(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_any_convert(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_extern_convert(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+
+/* The allocations the handlers of new_2, new_4, new_n, new_fixed, array_new, and array_new0 leave to a collection. */
+WASM_PRIVATE wasm_error_t wasm__run_new_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_new_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+WASM_PRIVATE wasm_error_t wasm__run_array_new0_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+#else
+WASM_PRIVATE wasm_error_t wasm__exec_gc(wasm_module_t* mod, wasm__call_frame_t* cf);
+
+/* Runs struct.new, struct.new_default, array.new, array.new_default, or array.new_fixed, by its 0xFB subop,
+ * on the operand stack of mod's runtime; count is the element count of array.new_fixed. */
+WASM_PRIVATE wasm_error_t wasm__exec_gc_new(wasm_module_t* mod, uint32_t subop, uint32_t type_idx, uint32_t count);
+
+#ifndef NDEBUG
+/* Aborts unless slot holds null or a reference to an object of type type_idx of mod or a subtype. */
+WASM_PRIVATE void wasm__gc_check_operand(wasm_module_t* mod, uint32_t type_idx, const wasm__slot_t* slot);
+#endif
+#endif
+
+#endif /* WASM_SRC_EXEC_GC_H */
+/* END src/exec/gc.h */
+
 
 
 
@@ -23643,69 +23781,12 @@ static wasm_error_t wasm__x_cont(wasm__translator_t* t, const wasm_module_t* mod
  * added to the target; returns 0 if the heap type is malformed. */
 static int wasm__x_cast_target(wasm__translator_t* t, const wasm_module_t* mod, wasm__reader_t* r, int nullable,
                                uint32_t flags) {
-    wasm_reftype_t ref;
-    uint32_t kind;
+    uint32_t target;
+    uint32_t type_idx;
 
-    memset(&ref, 0, sizeof(ref));
-    if (wasm__read_heaptype(NULL, r, &ref) != WASM_OK || r->malformed) return 0;
-    if (ref.has_type_index) {
-        if (ref.type_index >= mod->num_types) return 0;
-        switch (mod->types[ref.type_index].kind) {
-            case WASM_COMP_FUNC:
-                ref.type = WASM_TYPE_FUNCREF;
-                break;
-            case WASM_COMP_STRUCT:
-                ref.type = WASM_TYPE_STRUCTREF;
-                break;
-            case WASM_COMP_ARRAY:
-                ref.type = WASM_TYPE_ARRAYREF;
-                break;
-            case WASM_COMP_CONT:
-                ref.type = WASM_TYPE_CONTREF;
-                break;
-            default:
-                return 0;
-        }
-        if (ref.type == WASM_TYPE_STRUCTREF || ref.type == WASM_TYPE_ARRAYREF)
-            kind = ref.exact ? WASM__CAST_EXACT_TYPE : WASM__CAST_SUBTYPE;
-        else
-            kind = WASM__CAST_GENERAL;
-        flags |= WASM__CAST_INDEXED | (ref.exact ? WASM__CAST_EXACT : 0u);
-    } else {
-        switch (ref.type) {
-            case WASM_TYPE_ANYREF:
-            case WASM_TYPE_FUNCREF:
-            case WASM_TYPE_EXTERNREF:
-            case WASM_TYPE_EXNREF:
-                kind = WASM__CAST_TOP;
-                break;
-            case WASM_TYPE_NONE:
-            case WASM_TYPE_NOFUNC:
-            case WASM_TYPE_NOEXTERN:
-            case WASM_TYPE_NOEXN:
-            case WASM_TYPE_NOCONT:
-                kind = WASM__CAST_BOTTOM;
-                break;
-            case WASM_TYPE_EQREF:
-                kind = WASM__CAST_EQ;
-                break;
-            case WASM_TYPE_I31REF:
-                kind = WASM__CAST_I31;
-                break;
-            case WASM_TYPE_STRUCTREF:
-                kind = WASM__CAST_STRUCT;
-                break;
-            case WASM_TYPE_ARRAYREF:
-                kind = WASM__CAST_ARRAY;
-                break;
-            default:
-                kind = WASM__CAST_GENERAL;
-                break;
-        }
-    }
-    if (nullable) flags |= WASM__CAST_NULLABLE;
-    wasm__x_emit(t, ((uint32_t)ref.type & 0xFFu) | (kind << WASM__CAST_KIND_SHIFT) | flags);
-    wasm__x_emit(t, ref.has_type_index ? ref.type_index : 0u);
+    if (!wasm__read_cast_target(mod, r, nullable, &target, &type_idx)) return 0;
+    wasm__x_emit(t, target | flags);
+    wasm__x_emit(t, type_idx);
     return 1;
 }
 
@@ -25363,23 +25444,6 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op);
 #endif /* WASM_SRC_EXEC_LOWER_SIMD_H */
 /* END src/exec/lower_simd.h */
 
-/* BEGIN src/exec/run.h */
-#ifndef WASM_SRC_EXEC_RUN_H
-#define WASM_SRC_EXEC_RUN_H
-
-
-
-#if WASM_REGISTER_VM
-/* Runs an instruction for a WASM__C_OP: fp is slot 0 of the top frame of rt->exec, and pc is at the op. It may collect
- * and move the stacks. */
-typedef wasm_error_t (*wasm__c_op_t)(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
-
-/* Returns the handler word of op, one of ops.h's. */
-WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
-#endif
-
-#endif /* WASM_SRC_EXEC_RUN_H */
-/* END src/exec/run.h */
 
 
 
@@ -28252,34 +28316,6 @@ WASM_PRIVATE wasm_error_t wasm__handle_exception_in_frame(wasm__call_frame_t* cf
 
 /* BEGIN src/exec/gc.c */
 
-/* BEGIN src/exec/gc.h */
-#ifndef WASM_SRC_EXEC_GC_H
-#define WASM_SRC_EXEC_GC_H
-
-
-
-#if !WASM_REGISTER_VM
-WASM_PRIVATE wasm_error_t wasm__exec_gc(wasm_module_t* mod, wasm__call_frame_t* cf);
-
-/* Runs struct.new, struct.new_default, array.new, array.new_default, or array.new_fixed, by its 0xFB subop,
- * on the operand stack of mod's runtime; count is the element count of array.new_fixed. */
-WASM_PRIVATE wasm_error_t wasm__exec_gc_new(wasm_module_t* mod, uint32_t subop, uint32_t type_idx, uint32_t count);
-
-/* Returns whether the reference in slot matches a cast target and type index as WASM__OP_REF_TEST takes them. */
-WASM_PRIVATE int wasm__exec_cast_matches(const wasm_module_t* mod, uint32_t target, uint32_t type_idx,
-                                         const wasm__slot_t* slot);
-
-/* Returns the descriptor of the struct slot holds, or NULL if it holds no struct with one. */
-WASM_PRIVATE wasm_gc_header_t* wasm__gc_slot_descriptor(const wasm_runtime_t* rt, const wasm__slot_t* slot);
-
-#ifndef NDEBUG
-/* Aborts unless slot holds null or a reference to an object of type type_idx of mod or a subtype. */
-WASM_PRIVATE void wasm__gc_check_operand(wasm_module_t* mod, uint32_t type_idx, const wasm__slot_t* slot);
-#endif
-#endif
-
-#endif /* WASM_SRC_EXEC_GC_H */
-/* END src/exec/gc.h */
 
 
 #include <stdio.h>
@@ -28296,14 +28332,6 @@ WASM_PRIVATE void wasm__gc_check_operand(wasm_module_t* mod, uint32_t type_idx, 
 
 
 
-
-#if !WASM_REGISTER_VM
-
-#define WASM__PUSH_REF(rt, value)                    \
-    do {                                             \
-        wasm_value_t wasm__pushed = (value);         \
-        wasm__push_value((rt), &wasm__pushed);       \
-    } while (0)
 
 static wasm_error_t wasm__exec_gc_trap(wasm_runtime_t* rt, const char* message) {
     WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", message);
@@ -28348,6 +28376,96 @@ WASM_PRIVATE wasm_gc_header_t* wasm__gc_slot_descriptor(const wasm_runtime_t* rt
     descriptor = wasm__gc_descriptor_slot(object);
     return descriptor ? *descriptor : NULL;
 }
+
+WASM_PRIVATE int wasm__exec_cast_matches(const wasm_module_t* mod, uint32_t target, uint32_t type_idx,
+                                         const wasm__slot_t* slot) {
+    wasm_reftype_t ref;
+    wasm_value_t value;
+
+    memset(&ref, 0, sizeof(ref));
+    ref.type = WASM__CAST_HEAP(target);
+    ref.type_index = type_idx;
+    ref.has_type_index = (target & WASM__CAST_INDEXED) != 0;
+    ref.nullable = (target & WASM__CAST_NULLABLE) != 0;
+    ref.exact = (target & WASM__CAST_EXACT) != 0;
+    value = wasm__value_from_slot(mod->rt, wasm__ref_top_type(ref.type), NULL, slot);
+    return wasm__runtime_value_matches_type(mod, &value, ref.type, &ref);
+}
+WASM_PRIVATE int wasm__read_cast_target(const wasm_module_t* mod, wasm__reader_t* r, int nullable, uint32_t* out_target,
+                                        uint32_t* out_type_idx) {
+    wasm_reftype_t ref;
+    uint32_t kind;
+    uint32_t flags = nullable ? WASM__CAST_NULLABLE : 0u;
+
+    memset(&ref, 0, sizeof(ref));
+    if (wasm__read_heaptype(NULL, r, &ref) != WASM_OK || r->malformed) return 0;
+    if (ref.has_type_index) {
+        if (ref.type_index >= mod->num_types) return 0;
+        switch (mod->types[ref.type_index].kind) {
+            case WASM_COMP_FUNC:
+                ref.type = WASM_TYPE_FUNCREF;
+                break;
+            case WASM_COMP_STRUCT:
+                ref.type = WASM_TYPE_STRUCTREF;
+                break;
+            case WASM_COMP_ARRAY:
+                ref.type = WASM_TYPE_ARRAYREF;
+                break;
+            case WASM_COMP_CONT:
+                ref.type = WASM_TYPE_CONTREF;
+                break;
+            default:
+                return 0;
+        }
+        if (ref.type == WASM_TYPE_STRUCTREF || ref.type == WASM_TYPE_ARRAYREF)
+            kind = ref.exact ? WASM__CAST_EXACT_TYPE : WASM__CAST_SUBTYPE;
+        else
+            kind = WASM__CAST_GENERAL;
+        flags |= WASM__CAST_INDEXED | (ref.exact ? WASM__CAST_EXACT : 0u);
+    } else {
+        switch (ref.type) {
+            case WASM_TYPE_ANYREF:
+            case WASM_TYPE_FUNCREF:
+            case WASM_TYPE_EXTERNREF:
+            case WASM_TYPE_EXNREF:
+                kind = WASM__CAST_TOP;
+                break;
+            case WASM_TYPE_NONE:
+            case WASM_TYPE_NOFUNC:
+            case WASM_TYPE_NOEXTERN:
+            case WASM_TYPE_NOEXN:
+            case WASM_TYPE_NOCONT:
+                kind = WASM__CAST_BOTTOM;
+                break;
+            case WASM_TYPE_EQREF:
+                kind = WASM__CAST_EQ;
+                break;
+            case WASM_TYPE_I31REF:
+                kind = WASM__CAST_I31;
+                break;
+            case WASM_TYPE_STRUCTREF:
+                kind = WASM__CAST_STRUCT;
+                break;
+            case WASM_TYPE_ARRAYREF:
+                kind = WASM__CAST_ARRAY;
+                break;
+            default:
+                kind = WASM__CAST_GENERAL;
+                break;
+        }
+    }
+    *out_target = ((uint32_t)ref.type & 0xFFu) | (kind << WASM__CAST_KIND_SHIFT) | flags;
+    *out_type_idx = ref.has_type_index ? ref.type_index : 0u;
+    return 1;
+}
+
+#if !WASM_REGISTER_VM
+
+#define WASM__PUSH_REF(rt, value)                    \
+    do {                                             \
+        wasm_value_t wasm__pushed = (value);         \
+        wasm__push_value((rt), &wasm__pushed);       \
+    } while (0)
 
 /* Executes the custom descriptors instruction subop, 0x20 through 0x22, reading its immediates from cf. */
 static WASM__NOINLINE wasm_error_t wasm__exec_descriptor_op(wasm_module_t* mod, wasm__call_frame_t* cf,
@@ -28727,22 +28845,315 @@ WASM_PRIVATE void wasm__gc_check_operand(wasm_module_t* mod, uint32_t type_idx, 
     abort();
 }
 #endif
+#else
 
-WASM_PRIVATE int wasm__exec_cast_matches(const wasm_module_t* mod, uint32_t target, uint32_t type_idx,
-                                         const wasm__slot_t* slot) {
-    wasm_reftype_t ref;
-    wasm_value_t value;
-
-    memset(&ref, 0, sizeof(ref));
-    ref.type = WASM__CAST_HEAP(target);
-    ref.type_index = type_idx;
-    ref.has_type_index = (target & WASM__CAST_INDEXED) != 0;
-    ref.nullable = (target & WASM__CAST_NULLABLE) != 0;
-    ref.exact = (target & WASM__CAST_EXACT) != 0;
-    value = wasm__value_from_slot(mod->rt, wasm__ref_top_type(ref.type), NULL, slot);
-    return wasm__runtime_value_matches_type(mod, &value, ref.type, &ref);
+static wasm_module_t* wasm__run_module(const wasm_runtime_t* rt) {
+    return rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
 }
-#endif /* !WASM_REGISTER_VM */
+
+/* Stores the count elements of type at whose slots start at src in the elements at data. */
+static void wasm__store_elems(uint8_t* data, const wasm_arraytype_t* at, const wasm__slot_t* src, uint32_t count) {
+    uint32_t code = wasm__field_code(&at->field);
+    uint32_t i;
+
+    for (i = 0; i < count; i++, src += wasm__field_slots(code)) wasm__field_store(data + (size_t)i * at->elem_size, code, src);
+}
+
+static void wasm__store_fields(wasm_gc_struct_t* object, const wasm_structtype_t* st, const wasm__slot_t* src) {
+    uint32_t i;
+
+    for (i = 0; i < st->num_fields; i++) {
+        uint32_t code = wasm__field_code(&st->fields[i]);
+
+        wasm__field_store((uint8_t*)object + st->field_offsets[i], code, src);
+        src += wasm__field_slots(code);
+    }
+}
+
+/* Allocates an array of count elements of type type_idx, charging for them first, all value unless it is NULL. */
+static wasm_error_t wasm__new_array(wasm_runtime_t* rt, const wasm_module_t* mod, uint32_t type_idx,
+                                    const wasm__slot_t* value, uint32_t count, wasm__slot_t* out) {
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(mod, type_idx);
+    wasm_gc_array_t* object;
+    wasm_error_t err;
+
+    if ((int32_t)count < 0) return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, count / WASM__FUEL_ELEMS_PER_UNIT);
+    if (err != WASM_OK) return err;
+    object = wasm__gc_alloc_array_object(rt, mod, type_idx, at, count);
+    if (!object) return WASM_ERR_OOM;
+    if (value && count > 0) {
+        uint8_t* data = (uint8_t*)object + at->data_offset;
+
+        wasm__field_store(data, wasm__field_code(&at->field), value);
+        wasm__field_fill(data, at->elem_size, count);
+    }
+    wasm__slot_set_ref(out, (uintptr_t)object);
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_struct_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = wasm__run_module(rt);
+    uint32_t type_idx = (uint32_t)(pc[1] >> 32);
+    const wasm_structtype_t* st = wasm__module_const_structtype(mod, type_idx);
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    wasm_gc_struct_t* object = wasm__gc_alloc_struct_object(rt, mod, type_idx, st);
+
+    if (!object) return WASM_ERR_OOM;
+    if (pc[2] != 0) wasm__store_fields(object, st, s);
+    wasm__slot_set_ref(s, (uintptr_t)object);
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_struct_new_desc(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = wasm__run_module(rt);
+    uint32_t type_idx = (uint32_t)(pc[1] >> 32);
+    const wasm_structtype_t* st = wasm__module_const_structtype(mod, type_idx);
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    const wasm__slot_t* descriptor = &s[pc[2] >> 1];
+    wasm_gc_struct_t* object;
+
+    if (wasm__slot_u64(descriptor) == 0) return wasm__exec_gc_trap(rt, "null descriptor reference");
+    object = wasm__gc_alloc_struct_object(rt, mod, type_idx, st);
+    if (!object) return WASM_ERR_OOM;
+    *wasm__gc_descriptor_slot(&object->header) = (wasm_gc_header_t*)wasm__slot_ref(descriptor);
+    if ((pc[2] & 1u) != 0) wasm__store_fields(object, st, s);
+    wasm__slot_set_ref(s, (uintptr_t)object);
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+
+    return wasm__new_array(rt, wasm__run_module(rt), (uint32_t)(pc[1] >> 32), pc[2] != 0 ? s : NULL,
+                           wasm__slot_u32(&s[pc[2]]), s);
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_new_fixed(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = wasm__run_module(rt);
+    uint32_t type_idx = (uint32_t)(pc[1] >> 32);
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(mod, type_idx);
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    uint32_t count = (uint32_t)pc[2];
+    wasm_gc_array_t* object = wasm__gc_alloc_array_object(rt, mod, type_idx, at, count);
+
+    if (!object) return WASM_ERR_OOM;
+    wasm__store_elems((uint8_t*)object + at->data_offset, at, s, count);
+    wasm__slot_set_ref(s, (uintptr_t)object);
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_new_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    const wasm_comptype_t* type = (const wasm_comptype_t*)(uintptr_t)pc[2];
+    uint32_t type_idx = (uint32_t)pc[3];
+    wasm__slot_t* home = &fp[(uint16_t)(pc[1] >> 16)];
+    uint32_t count = (uint32_t)(pc[1] >> 48);
+    uintptr_t object;
+    uint32_t i;
+
+    for (i = 0; i < count; i++) home[i] = fp[(uint16_t)(pc[4u + i / 2u] >> ((i % 2u) * 32u))];
+    if (type->kind == WASM_COMP_ARRAY) {
+        wasm_gc_array_t* array =
+            wasm__gc_alloc_array_object(rt, type->module, type_idx, &type->of.array, (uint32_t)(pc[3] >> 32));
+
+        if (!array) return WASM_ERR_OOM;
+        wasm__store_elems((uint8_t*)array + type->of.array.data_offset, &type->of.array, home, array->length);
+        object = (uintptr_t)array;
+    } else {
+        wasm_gc_struct_t* fields = wasm__gc_alloc_struct_object(rt, type->module, type_idx, &type->of.struct_);
+
+        if (!fields) return WASM_ERR_OOM;
+        if (count > 0) wasm__store_fields(fields, &type->of.struct_, home);
+        object = (uintptr_t)fields;
+    }
+    wasm__slot_set_ref(&fp[(uint16_t)pc[1]], object);
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_new_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm__slot_t* home = &fp[pc[1] >> 48];
+    uint32_t count = wasm__slot_u32(&fp[(uint16_t)(pc[1] >> 32)]);
+
+    *home = fp[(uint16_t)(pc[1] >> 16)];
+    return wasm__new_array(rt, ((const wasm_comptype_t*)(uintptr_t)pc[2])->module, (uint32_t)pc[3], home, count,
+                           &fp[(uint16_t)pc[1]]);
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_new0_slow(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    return wasm__new_array(rt, ((const wasm_comptype_t*)(uintptr_t)pc[2])->module, (uint32_t)pc[3], NULL,
+                           wasm__slot_u32(&fp[(uint16_t)(pc[1] >> 32)]), &fp[(uint16_t)pc[1]]);
+}
+
+/* Sets *out_src to where count elements of elem_size bytes start at offset offset of data segment data_idx. */
+static wasm_error_t wasm__data_elems(const wasm_module_t* mod, uint32_t data_idx, const wasm_arraytype_t* at,
+                                     uint32_t offset, uint32_t count, size_t* elem_size, const uint8_t** out_src) {
+    const wasm_data_segment_t* segment = &mod->data_segments[data_idx];
+
+    if (!wasm__gc_array_data_element_size(at, elem_size)) return WASM_ERR_TYPE_MISMATCH;
+    if (!segment->is_passive) return WASM_ERR_TRAP;
+    if (!wasm__range_in_bounds_u64(offset, (uint64_t)*elem_size * count, segment->size)) return WASM_ERR_OUT_OF_BOUNDS;
+    *out_src = segment->bytes + offset;
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_new_data(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = wasm__run_module(rt);
+    uint32_t type_idx = (uint32_t)(pc[1] >> 32);
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(mod, type_idx);
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    uint32_t offset = wasm__slot_u32(&s[0]);
+    uint32_t count = wasm__slot_u32(&s[1]);
+    const uint8_t* src = NULL;
+    wasm_gc_array_t* object;
+    size_t elem_size = 0;
+    wasm_error_t err;
+
+    if ((int32_t)count < 0 || (int32_t)offset < 0) return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__data_elems(mod, (uint32_t)pc[2], at, offset, count, &elem_size, &src);
+    if (err == WASM_OK) err = wasm__charge_fuel(rt, count / WASM__FUEL_ELEMS_PER_UNIT);
+    if (err != WASM_OK) return err;
+    object = wasm__gc_alloc_array_object(rt, mod, type_idx, at, count);
+    if (!object) return WASM_ERR_OOM;
+    wasm__gc_copy_data_elems((uint8_t*)object + at->data_offset, src, elem_size, count);
+    wasm__slot_set_ref(s, (uintptr_t)object);
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_new_elem(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = wasm__run_module(rt);
+    uint32_t type_idx = (uint32_t)(pc[1] >> 32);
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(mod, type_idx);
+    const wasm_elem_segment_t* segment = &mod->elem_segments[(uint32_t)pc[2]];
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    uint32_t offset = wasm__slot_u32(&s[0]);
+    uint32_t count = wasm__slot_u32(&s[1]);
+    wasm_gc_array_t* object;
+    wasm_error_t err;
+
+    if ((int32_t)count < 0 || (int32_t)offset < 0) return WASM_ERR_OUT_OF_BOUNDS;
+    if (!segment->is_passive) return WASM_ERR_TRAP;
+    if (!wasm__range_in_bounds_u64(offset, count, segment->num_elems)) return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, count / WASM__FUEL_ELEMS_PER_UNIT);
+    if (err != WASM_OK) return err;
+    object = wasm__gc_alloc_array_object(rt, mod, type_idx, at, count);
+    if (!object) return WASM_ERR_OOM;
+    wasm__gc_copy_elem_values((uint8_t*)object + at->data_offset, at, segment->elems + offset, count);
+    wasm__slot_set_ref(s, (uintptr_t)object);
+    return WASM_OK;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_fill(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(wasm__run_module(rt), (uint32_t)(pc[1] >> 32));
+    uint32_t code = wasm__field_code(&at->field);
+    const wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    wasm_gc_array_t* object = (wasm_gc_array_t*)wasm__slot_ref(&s[0]);
+    uint32_t start = wasm__slot_u32(&s[1]);
+    uint32_t count = wasm__slot_u32(&s[2u + wasm__field_slots(code)]);
+    wasm_error_t err;
+
+    if ((int32_t)count < 0 || (int32_t)start < 0) return WASM_ERR_OUT_OF_BOUNDS;
+    if (!object) return WASM_ERR_TRAP;
+    if (!wasm__range_in_bounds_u64(start, count, object->length)) return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, count / WASM__FUEL_ELEMS_PER_UNIT);
+    if (err == WASM_OK && count > 0) {
+        uint8_t* dst = (uint8_t*)object + at->data_offset + (size_t)start * at->elem_size;
+
+        wasm__field_store(dst, code, &s[2]);
+        wasm__field_fill(dst, at->elem_size, count);
+    }
+    return err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(wasm__run_module(rt), (uint32_t)(pc[1] >> 32));
+    const wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    wasm_gc_array_t* dst = (wasm_gc_array_t*)wasm__slot_ref(&s[0]);
+    uint32_t dst_start = wasm__slot_u32(&s[1]);
+    const wasm_gc_array_t* src = (const wasm_gc_array_t*)wasm__slot_ref(&s[2]);
+    uint32_t src_start = wasm__slot_u32(&s[3]);
+    uint32_t count = wasm__slot_u32(&s[4]);
+    wasm_error_t err;
+
+    if ((int32_t)count < 0 || (int32_t)src_start < 0 || (int32_t)dst_start < 0) return WASM_ERR_OUT_OF_BOUNDS;
+    if (!dst || !src) return WASM_ERR_TRAP;
+    if (!wasm__range_in_bounds_u64(src_start, count, src->length) ||
+        !wasm__range_in_bounds_u64(dst_start, count, dst->length))
+        return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, count / WASM__FUEL_ELEMS_PER_UNIT);
+    if (err == WASM_OK && count > 0)
+        memmove((uint8_t*)dst + at->data_offset + (size_t)dst_start * at->elem_size,
+                (const uint8_t*)src + at->data_offset + (size_t)src_start * at->elem_size, (size_t)count * at->elem_size);
+    return err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_init_data(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    const wasm_module_t* mod = wasm__run_module(rt);
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(mod, (uint32_t)(pc[1] >> 32));
+    const wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    wasm_gc_array_t* object = (wasm_gc_array_t*)wasm__slot_ref(&s[0]);
+    uint32_t start = wasm__slot_u32(&s[1]);
+    uint32_t offset = wasm__slot_u32(&s[2]);
+    uint32_t count = wasm__slot_u32(&s[3]);
+    const uint8_t* src = NULL;
+    size_t elem_size = 0;
+    wasm_error_t err;
+
+    if ((int32_t)count < 0 || (int32_t)offset < 0 || (int32_t)start < 0) return WASM_ERR_OUT_OF_BOUNDS;
+    if (!object) return WASM_ERR_TRAP;
+    err = wasm__data_elems(mod, (uint32_t)pc[2], at, offset, count, &elem_size, &src);
+    if (err != WASM_OK) return err;
+    if (!wasm__range_in_bounds_u64(start, count, object->length)) return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, count / WASM__FUEL_ELEMS_PER_UNIT);
+    if (err == WASM_OK)
+        wasm__gc_copy_data_elems((uint8_t*)object + at->data_offset + (size_t)start * elem_size, src, elem_size, count);
+    return err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_array_init_elem(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    const wasm_module_t* mod = wasm__run_module(rt);
+    const wasm_arraytype_t* at = wasm__module_const_arraytype(mod, (uint32_t)(pc[1] >> 32));
+    const wasm_elem_segment_t* segment = &mod->elem_segments[(uint32_t)pc[2]];
+    const wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    wasm_gc_array_t* object = (wasm_gc_array_t*)wasm__slot_ref(&s[0]);
+    uint32_t start = wasm__slot_u32(&s[1]);
+    uint32_t offset = wasm__slot_u32(&s[2]);
+    uint32_t count = wasm__slot_u32(&s[3]);
+    wasm_error_t err;
+
+    if ((int32_t)count < 0 || (int32_t)offset < 0 || (int32_t)start < 0) return WASM_ERR_OUT_OF_BOUNDS;
+    if (!object || !segment->is_passive) return WASM_ERR_TRAP;
+    if (!wasm__range_in_bounds_u64(offset, count, segment->num_elems) ||
+        !wasm__range_in_bounds_u64(start, count, object->length))
+        return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, count / WASM__FUEL_ELEMS_PER_UNIT);
+    if (err == WASM_OK)
+        wasm__gc_copy_elem_values((uint8_t*)object + at->data_offset + (size_t)start * at->elem_size, at,
+                                  segment->elems + offset, count);
+    return err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_any_convert(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    wasm_value_t value;
+    wasm_error_t err;
+
+    wasm__gc_collect_handles_if_needed(rt);
+    err = wasm__anyref_from_externref_value(rt, wasm__value_from_slot(rt, WASM_TYPE_EXTERNREF, NULL, s), &value);
+    if (err == WASM_OK) wasm__slot_from_value(s, &value);
+    return err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__run_extern_convert(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    wasm_value_t value;
+    wasm_error_t err;
+
+    wasm__gc_collect_handles_if_needed(rt);
+    err = wasm__externref_from_anyref_value(rt, wasm__value_from_slot(rt, WASM_TYPE_ANYREF, NULL, s), &value);
+    if (err == WASM_OK) wasm__slot_from_value(s, &value);
+    return err;
+}
+#endif /* WASM_REGISTER_VM */
 /* END src/exec/gc.c */
 
 /* BEGIN src/exec/bulk.c */
@@ -29879,45 +30290,6 @@ WASM_INLINE int wasm__interrupt_pending(wasm_runtime_t* rt) {
     return wasm__runtime_take_interrupt(rt);
 }
 
-/* Returns whether the reference in slot matches cast target with type index type_idx of mod. */
-WASM_INLINE int wasm__cast_matches(const wasm_runtime_t* rt, const wasm_module_t* mod, uint32_t target,
-                                   uint32_t type_idx, const wasm__slot_t* slot) {
-    uintptr_t bits = wasm__slot_ref(slot);
-    const wasm_gc_header_t* object = (const wasm_gc_header_t*)bits;
-    const wasm_comptype_t* actual;
-    const wasm_comptype_t* expected;
-    int in_heap;
-
-    if (wasm__slot_u64(slot) == 0) return (target & WASM__CAST_NULLABLE) != 0;
-    in_heap = (bits & WASM__GC_I31_TAG) == 0 && bits - (uintptr_t)rt->gc_heap < (uintptr_t)rt->gc_heap_size;
-    switch (WASM__CAST_KIND(target)) {
-        case WASM__CAST_SUBTYPE:
-        case WASM__CAST_EXACT_TYPE:
-            if (!in_heap) return 0;
-            if (!object->module || object->type_index >= object->module->num_types) break;
-            actual = &object->module->types[object->type_index];
-            expected = &mod->types[type_idx];
-            if (!actual->display || !expected->display) break;
-            if (WASM__CAST_KIND(target) == WASM__CAST_EXACT_TYPE) return actual->canonical_id == expected->canonical_id;
-            return actual->depth >= expected->depth && actual->display[expected->depth] == expected->canonical_id;
-        case WASM__CAST_STRUCT:
-            return in_heap && object->kind != WASM_GC_OBJ_ARRAY;
-        case WASM__CAST_ARRAY:
-            return in_heap && object->kind == WASM_GC_OBJ_ARRAY;
-        case WASM__CAST_EQ:
-            return in_heap || (bits & WASM__GC_I31_TAG) != 0;
-        case WASM__CAST_I31:
-            return (bits & WASM__GC_I31_TAG) != 0;
-        case WASM__CAST_TOP:
-            return 1;
-        case WASM__CAST_BOTTOM:
-            return 0;
-        default:
-            break;
-    }
-    return wasm__exec_cast_matches(mod, target, type_idx, slot);
-}
-
 /* Returns the address of width bytes at base + offset, or NULL if out of bounds. */
 static uint8_t* wasm__memory_access_slow(wasm_module_t* mod,
                                          uint32_t memory_index,
@@ -31022,7 +31394,7 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
             WASM__CASE(WASM__OP_REF_TEST):
             WASM__CASE(WASM__OP_REF_CAST):
             WASM__CASE(WASM__OP_BR_ON_CAST): {
-                int matches = wasm__cast_matches(rt, mod, pc[0], pc[1], sp - 1);
+                int matches = wasm__cast_matches(mod, pc[0], pc[1], sp - 1);
 
                 if (op == WASM__OP_BR_ON_CAST) {
                     if (matches != ((pc[0] & WASM__CAST_ON_FAIL) != 0)) {
@@ -41830,7 +42202,7 @@ static wasm_error_t wasm__public_resolve_gc_object(const wasm_module_t* mod,
         return WASM_ERR_TYPE_MISMATCH;
     }
 
-    if (!object->module || object->type_index >= object->module->num_types) {
+    if (!object->type) {
         if (mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED,
                           "invalid %s type metadata", wasm__gc_kind_name(expected_kind));
@@ -41856,7 +42228,7 @@ wasm_error_t wasm_struct_get_field(const wasm_module_t* mod, wasm_value_t struct
     err = wasm__public_resolve_gc_object(mod, &struct_ref, WASM_GC_OBJ_STRUCT, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_structtype(header->module, header->type_index);
+    type = wasm__module_const_structtype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid struct type metadata");
@@ -41877,7 +42249,7 @@ wasm_error_t wasm_struct_set_field(wasm_module_t* mod, wasm_value_t struct_ref,
     err = wasm__public_resolve_gc_object(mod, &struct_ref, WASM_GC_OBJ_STRUCT, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_structtype(header->module, header->type_index);
+    type = wasm__module_const_structtype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid struct type metadata");
@@ -41933,7 +42305,7 @@ wasm_error_t wasm_array_get_elem(const wasm_module_t* mod, wasm_value_t array_re
     err = wasm__public_resolve_gc_object(mod, &array_ref, WASM_GC_OBJ_ARRAY, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_arraytype(header->module, header->type_index);
+    type = wasm__module_const_arraytype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid array type metadata");
@@ -41954,7 +42326,7 @@ wasm_error_t wasm_array_set_elem(wasm_module_t* mod, wasm_value_t array_ref,
     err = wasm__public_resolve_gc_object(mod, &array_ref, WASM_GC_OBJ_ARRAY, &header);
     if (err != WASM_OK) return err;
 
-    type = wasm__module_const_arraytype(header->module, header->type_index);
+    type = wasm__module_const_arraytype(header->type->module, header->type_index);
     if (!type) {
         if (mod && mod->rt)
             WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "invalid array type metadata");
@@ -42233,7 +42605,7 @@ wasm_error_t wasm_struct_get_desc(const wasm_module_t* mod, wasm_value_t struct_
         WASM__SET_ERR(mod->rt, WASM_ERR_TYPE_MISMATCH, "%s", "struct has no descriptor");
         return WASM_ERR_TYPE_MISMATCH;
     }
-    *out_desc = wasm__gc_type_ref_value((*descriptor)->module, (*descriptor)->type_index, *descriptor);
+    *out_desc = wasm__gc_type_ref_value((*descriptor)->type->module, (*descriptor)->type_index, *descriptor);
     return WASM_OK;
 }
 

@@ -37,6 +37,9 @@ typedef struct wasm_conttype_t {
     uint32_t func_type; /* index of the function type the continuation takes and returns */
 } wasm_conttype_t;
 
+/* Entries of wasm_comptype_t.ids. */
+#define WASM__TYPE_IDS 8u
+
 typedef struct wasm_comptype_t {
     wasm_comptype_kind_t kind;
     uint32_t num_supertypes;
@@ -45,6 +48,8 @@ typedef struct wasm_comptype_t {
     uint32_t canonical_id; /* the same for equal types of a runtime's modules, or 0 */
     uint32_t depth;        /* supertypes above the type, if display is not NULL */
     uint32_t* display;     /* canonical ids of the type's supertypes by depth, ending with its own, or NULL */
+    uint32_t ids[WASM__TYPE_IDS]; /* the first entries of display, then zeros; set even if display is NULL */
+    wasm_module_t* module; /* the module whose types it is in */
     int is_final;
     uint32_t descriptor; /* index of the type describing this one, or UINT32_MAX */
     uint32_t describes;  /* index of the type this one describes, or UINT32_MAX */

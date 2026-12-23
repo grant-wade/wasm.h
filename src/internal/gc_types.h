@@ -14,7 +14,7 @@ typedef enum wasm_gc_object_kind_t {
 struct wasm_gc_header_t {
     wasm_gc_header_t* next_alloc;
     size_t object_size;
-    wasm_module_t* module;
+    const struct wasm_comptype_t* type; /* its entry in its module's types, or NULL */
     uint32_t type_index;
     uint8_t kind;
     uint8_t marked;

@@ -1,4 +1,5 @@
 #include "translate.h"
+#include "gc.h"
 #include "../instructions.h"
 #include "../internal/alloc.h"
 #include "../internal/field.h"
@@ -514,69 +515,12 @@ static wasm_error_t wasm__x_cont(wasm__translator_t* t, const wasm_module_t* mod
  * added to the target; returns 0 if the heap type is malformed. */
 static int wasm__x_cast_target(wasm__translator_t* t, const wasm_module_t* mod, wasm__reader_t* r, int nullable,
                                uint32_t flags) {
-    wasm_reftype_t ref;
-    uint32_t kind;
+    uint32_t target;
+    uint32_t type_idx;
 
-    memset(&ref, 0, sizeof(ref));
-    if (wasm__read_heaptype(NULL, r, &ref) != WASM_OK || r->malformed) return 0;
-    if (ref.has_type_index) {
-        if (ref.type_index >= mod->num_types) return 0;
-        switch (mod->types[ref.type_index].kind) {
-            case WASM_COMP_FUNC:
-                ref.type = WASM_TYPE_FUNCREF;
-                break;
-            case WASM_COMP_STRUCT:
-                ref.type = WASM_TYPE_STRUCTREF;
-                break;
-            case WASM_COMP_ARRAY:
-                ref.type = WASM_TYPE_ARRAYREF;
-                break;
-            case WASM_COMP_CONT:
-                ref.type = WASM_TYPE_CONTREF;
-                break;
-            default:
-                return 0;
-        }
-        if (ref.type == WASM_TYPE_STRUCTREF || ref.type == WASM_TYPE_ARRAYREF)
-            kind = ref.exact ? WASM__CAST_EXACT_TYPE : WASM__CAST_SUBTYPE;
-        else
-            kind = WASM__CAST_GENERAL;
-        flags |= WASM__CAST_INDEXED | (ref.exact ? WASM__CAST_EXACT : 0u);
-    } else {
-        switch (ref.type) {
-            case WASM_TYPE_ANYREF:
-            case WASM_TYPE_FUNCREF:
-            case WASM_TYPE_EXTERNREF:
-            case WASM_TYPE_EXNREF:
-                kind = WASM__CAST_TOP;
-                break;
-            case WASM_TYPE_NONE:
-            case WASM_TYPE_NOFUNC:
-            case WASM_TYPE_NOEXTERN:
-            case WASM_TYPE_NOEXN:
-            case WASM_TYPE_NOCONT:
-                kind = WASM__CAST_BOTTOM;
-                break;
-            case WASM_TYPE_EQREF:
-                kind = WASM__CAST_EQ;
-                break;
-            case WASM_TYPE_I31REF:
-                kind = WASM__CAST_I31;
-                break;
-            case WASM_TYPE_STRUCTREF:
-                kind = WASM__CAST_STRUCT;
-                break;
-            case WASM_TYPE_ARRAYREF:
-                kind = WASM__CAST_ARRAY;
-                break;
-            default:
-                kind = WASM__CAST_GENERAL;
-                break;
-        }
-    }
-    if (nullable) flags |= WASM__CAST_NULLABLE;
-    wasm__x_emit(t, ((uint32_t)ref.type & 0xFFu) | (kind << WASM__CAST_KIND_SHIFT) | flags);
-    wasm__x_emit(t, ref.has_type_index ? ref.type_index : 0u);
+    if (!wasm__read_cast_target(mod, r, nullable, &target, &type_idx)) return 0;
+    wasm__x_emit(t, target | flags);
+    wasm__x_emit(t, type_idx);
     return 1;
 }
 

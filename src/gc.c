@@ -176,12 +176,10 @@ static void wasm__gc_field_slot(wasm__gc_mark_stack_t* stack, wasm_runtime_t* rt
 
 /* Marks the references in object's fields if stack is not NULL, else forwards them. */
 static void wasm__gc_object_fields(wasm__gc_mark_stack_t* stack, wasm_runtime_t* rt, wasm_gc_header_t* object) {
-    const wasm_module_t* mod = object->module;
-    const wasm_comptype_t* type;
+    const wasm_comptype_t* type = object->type;
     uint32_t i;
 
-    if (!mod || object->type_index >= mod->num_types) return;
-    type = &mod->types[object->type_index];
+    if (!type) return;
     if (object->kind == WASM_GC_OBJ_STRUCT && type->kind == WASM_COMP_STRUCT) {
         const wasm_structtype_t* st = &type->of.struct_;
 
@@ -520,7 +518,7 @@ static void wasm__gc_free_unused_types(wasm_runtime_t* rt) {
 
     for (link = &rt->type_owners; *link; link = &(*link)->gc_next) (*link)->retired_types_used = 0;
     for (object = rt->gc_allocations; object; object = object->next_alloc) {
-        if (object->module && object->module->retired_types) object->module->retired_types_used = 1;
+        if (object->type && object->type->module->retired_types) object->type->module->retired_types_used = 1;
     }
     for (i = 0; i < rt->conts.count; i++) {
         wasm__cont_object_t* k = wasm__cont_at(&rt->conts, i);
@@ -655,7 +653,7 @@ WASM_PRIVATE int wasm__gc_types_used(const wasm_runtime_t* rt, const wasm_module
     uint32_t i;
 
     for (object = rt->gc_allocations; object; object = object->next_alloc) {
-        if (object->module == mod) return 1;
+        if (object->type && object->type->module == mod) return 1;
     }
     for (i = 0; i < rt->conts.count; i++) {
         const wasm__cont_object_t* k = wasm__cont_at(&rt->conts, i);

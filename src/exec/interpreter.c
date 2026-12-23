@@ -47,45 +47,6 @@ WASM_INLINE int wasm__interrupt_pending(wasm_runtime_t* rt) {
     return wasm__runtime_take_interrupt(rt);
 }
 
-/* Returns whether the reference in slot matches cast target with type index type_idx of mod. */
-WASM_INLINE int wasm__cast_matches(const wasm_runtime_t* rt, const wasm_module_t* mod, uint32_t target,
-                                   uint32_t type_idx, const wasm__slot_t* slot) {
-    uintptr_t bits = wasm__slot_ref(slot);
-    const wasm_gc_header_t* object = (const wasm_gc_header_t*)bits;
-    const wasm_comptype_t* actual;
-    const wasm_comptype_t* expected;
-    int in_heap;
-
-    if (wasm__slot_u64(slot) == 0) return (target & WASM__CAST_NULLABLE) != 0;
-    in_heap = (bits & WASM__GC_I31_TAG) == 0 && bits - (uintptr_t)rt->gc_heap < (uintptr_t)rt->gc_heap_size;
-    switch (WASM__CAST_KIND(target)) {
-        case WASM__CAST_SUBTYPE:
-        case WASM__CAST_EXACT_TYPE:
-            if (!in_heap) return 0;
-            if (!object->module || object->type_index >= object->module->num_types) break;
-            actual = &object->module->types[object->type_index];
-            expected = &mod->types[type_idx];
-            if (!actual->display || !expected->display) break;
-            if (WASM__CAST_KIND(target) == WASM__CAST_EXACT_TYPE) return actual->canonical_id == expected->canonical_id;
-            return actual->depth >= expected->depth && actual->display[expected->depth] == expected->canonical_id;
-        case WASM__CAST_STRUCT:
-            return in_heap && object->kind != WASM_GC_OBJ_ARRAY;
-        case WASM__CAST_ARRAY:
-            return in_heap && object->kind == WASM_GC_OBJ_ARRAY;
-        case WASM__CAST_EQ:
-            return in_heap || (bits & WASM__GC_I31_TAG) != 0;
-        case WASM__CAST_I31:
-            return (bits & WASM__GC_I31_TAG) != 0;
-        case WASM__CAST_TOP:
-            return 1;
-        case WASM__CAST_BOTTOM:
-            return 0;
-        default:
-            break;
-    }
-    return wasm__exec_cast_matches(mod, target, type_idx, slot);
-}
-
 /* Returns the address of width bytes at base + offset, or NULL if out of bounds. */
 static uint8_t* wasm__memory_access_slow(wasm_module_t* mod,
                                          uint32_t memory_index,
@@ -1190,7 +1151,7 @@ static wasm_error_t wasm__interp_loop(wasm_runtime_t* rt, int resumable) {
             WASM__CASE(WASM__OP_REF_TEST):
             WASM__CASE(WASM__OP_REF_CAST):
             WASM__CASE(WASM__OP_BR_ON_CAST): {
-                int matches = wasm__cast_matches(rt, mod, pc[0], pc[1], sp - 1);
+                int matches = wasm__cast_matches(mod, pc[0], pc[1], sp - 1);
 
                 if (op == WASM__OP_BR_ON_CAST) {
                     if (matches != ((pc[0] & WASM__CAST_ON_FAIL) != 0)) {

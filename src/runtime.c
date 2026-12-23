@@ -223,17 +223,6 @@ WASM_PRIVATE void wasm__gc_collect_handles_before_cont(wasm_runtime_t* rt) {
     wasm__gc_collect_handles_when_due(rt, 1);
 }
 
-static void* wasm__gc_bump_alloc(wasm_runtime_t* rt, size_t size, size_t alignment) {
-    size_t aligned_offset = wasm__align_up_size(rt->gc_heap_offset, alignment);
-
-    if (!rt->gc_heap) return NULL;
-    if (aligned_offset == (size_t)-1) return NULL;
-    if (aligned_offset > rt->gc_heap_size || size > rt->gc_heap_size - aligned_offset) return NULL;
-
-    rt->gc_heap_offset = aligned_offset + size;
-    return rt->gc_heap + aligned_offset;
-}
-
 static wasm_gc_header_t* wasm__gc_alloc_object(wasm_runtime_t* rt,
                                                const wasm_module_t* mod,
                                                uint32_t type_index,
@@ -244,10 +233,10 @@ static wasm_gc_header_t* wasm__gc_alloc_object(wasm_runtime_t* rt,
 #ifdef WASM_GC_STRESS
     if (rt->gc_heap && wasm__gc_collect(rt, object_size) != WASM_OK) return NULL;
 #endif
-    object = (wasm_gc_header_t*)wasm__gc_bump_alloc(rt, object_size, (size_t)WASM__ALIGNOF(wasm_value_t));
+    object = (wasm_gc_header_t*)wasm__gc_bump(rt, object_size, 0);
     if (!object) {
         if (wasm__gc_collect(rt, object_size) != WASM_OK) return NULL;
-        object = (wasm_gc_header_t*)wasm__gc_bump_alloc(rt, object_size, (size_t)WASM__ALIGNOF(wasm_value_t));
+        object = (wasm_gc_header_t*)wasm__gc_bump(rt, object_size, 0);
         if (!object) {
             WASM__SET_ERR(rt, WASM_ERR_OOM, "no room for a %zu-byte GC object", object_size);
             return NULL;
@@ -255,13 +244,7 @@ static wasm_gc_header_t* wasm__gc_alloc_object(wasm_runtime_t* rt,
     }
 
     memset(object, 0, object_size);
-    object->next_alloc = rt->gc_allocations;
-    object->object_size = object_size;
-    object->module = (wasm_module_t*)mod;
-    object->type_index = type_index;
-    object->kind = (uint8_t)kind;
-    object->marked = 0;
-    rt->gc_allocations = object;
+    wasm__gc_track(rt, object, mod ? &mod->types[type_index] : NULL, type_index, kind, object_size);
     return object;
 }
 

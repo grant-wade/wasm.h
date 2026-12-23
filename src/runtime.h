@@ -157,7 +157,7 @@ struct wasm_runtime_t {
     uint32_t* validator_stack_slots; /* slot height below each validator stack entry */
     uint32_t* validator_stack_refs;  /* topmost stack map reference below each validator stack entry */
     uint32_t* validator_heights; /* slot height before each byte offset of the body being validated */
-    uint8_t* validator_operand_types; /* type drop and select operate on, at their byte offsets */
+    uint8_t* validator_operand_types; /* operand_types of wasm__body_info_t */
     uint32_t validator_heights_capacity;
     uint32_t* validator_maps;     /* stack maps of the body being validated, as in wasm_func_t */
     uint32_t validator_maps_capacity;
@@ -204,6 +204,39 @@ WASM_PRIVATE void wasm__gc_register_module(wasm_runtime_t* rt, wasm_module_t* mo
 WASM_PRIVATE void wasm__gc_unregister_module(wasm_runtime_t* rt, wasm_module_t* mod);
 
 WASM_PRIVATE int wasm__gc_ptr_in_heap(const wasm_runtime_t* rt, const void* ptr);
+
+/* Bytes past the end of a new object that filling it in the running handlers may write. */
+#define WASM__GC_SPARE 8u
+#ifdef WASM_GC_STRESS
+#define WASM__GC_STRESS 1
+#else
+#define WASM__GC_STRESS 0
+#endif
+
+/* Takes size bytes of the GC heap for an object, which wasm__gc_track must then be called on; returns NULL if there is
+ * no room for them and spare bytes more. */
+WASM_INLINE void* wasm__gc_bump(wasm_runtime_t* rt, size_t size, size_t spare) {
+    size_t align = (size_t)WASM__ALIGNOF(wasm_value_t);
+    size_t offset = (rt->gc_heap_offset + align - 1u) & ~(align - 1u);
+
+    if (offset + spare > rt->gc_heap_size || size > rt->gc_heap_size - offset - spare) return NULL;
+    rt->gc_heap_offset = offset + size;
+    return rt->gc_heap + offset;
+}
+
+/* Fills in the header of object, whose other bytes the caller sets, and adds it to the heap's objects. */
+WASM_INLINE void wasm__gc_track(wasm_runtime_t* rt, wasm_gc_header_t* object, const wasm_comptype_t* type,
+                                uint32_t type_index, wasm_gc_object_kind_t kind, size_t size) {
+    object->next_alloc = rt->gc_allocations;
+    object->object_size = size;
+    object->type = type;
+    object->type_index = type_index;
+    object->kind = (uint8_t)kind;
+    object->marked = 0;
+    object->has_descriptor = 0;
+    object->reserved = 0;
+    rt->gc_allocations = object;
+}
 
 WASM_PRIVATE wasm_error_t wasm__gc_heap_init(wasm_runtime_t* rt, size_t size);
 
