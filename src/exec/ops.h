@@ -76,6 +76,12 @@
     X(rotl, r = (x << (y & sh)) | (x >> ((0u - y) & sh)), p, T, S)                                         \
     X(rotr, r = (x >> (y & sh)) | (x << ((0u - y) & sh)), p, T, S)
 
+/* Branches on the comparison with immediate W1 of what a load reads at W0 + the signed lower half of the next word,
+ * wrapping, + its upper half, for each index type. */
+#define WASM__OP_LOAD_TESTS(X)                                                                          \
+    WASM__OP_INT_CMPS(X, u8, 1u, *p) WASM__OP_INT_CMPS(X, u32, 4u, wasm__load_le32(p))                  \
+    X(eq, x == y, u64, 8u, wasm__load_le64(p)) X(ne, x != y, u64, 8u, wasm__load_le64(p))
+
 /* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
  * of a loop's body, which that word's upper half is past where the loop starts. */
 #define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
@@ -216,7 +222,8 @@
     X(mem_grow) X(copy) X(fill) X(copy32) X(copy64) X(copy32_i) X(copy64_i) X(fill32) X(fill64) X(fill32_i) \
     X(fill64_i) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
     X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
-    X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64)                       \
+    X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64) X(ld_madd32)         \
+    X(ld_madd64)                                                                                          \
     X(gget32_add) X(gget64_add) X(gadd32) X(gadd64) X(gset32_sum) X(gset64_sum) X(gset32_ret0)            \
     X(gset64_ret0) X(gset32_ret) X(gset64_ret) X(enter32) X(enter64)                                      \
     X(b_tst_nz_s) X(b_tst_nz_a) X(b_tst_nz_sl) X(b_tst_nz_al) X(b_tst_z_s)    \
@@ -225,6 +232,7 @@
 
 #define WASM__OP_N_V6(n, e, p, T, S) WASM__OP_V6(WASM__OP_NAME, p##n)
 #define WASM__OP_N_BR(n, e, p, T, S) WASM__OP_VBR(WASM__OP_NAME, p##n)
+#define WASM__OP_N_LTEST(n, e, w, b, v) WASM__OP_NAME(b_ld_##w##_##n##_32) WASM__OP_NAME(b_ld_##w##_##n##_64)
 #define WASM__OP_N_COUNT(n, e, p, T, S) WASM__OP_VCOUNT(WASM__OP_NAME, p##n)
 #define WASM__OP_N_FCMP(n, e, c) WASM__OP_V6(WASM__OP_NAME, c##_##n)
 #define WASM__OP_N_FBR(n, e, c) WASM__OP_VFBR(WASM__OP_NAME, b_##c##_##n)
@@ -247,6 +255,7 @@
     WASM__OP_INT_BINS(WASM__OP_N_V6, i64_, 0, 0)                                  \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i32_, 0, 0)                                \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
+    WASM__OP_LOAD_TESTS(WASM__OP_N_LTEST)                                         \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \

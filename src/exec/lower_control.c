@@ -199,6 +199,21 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             wasm__lower_end_charge(t);
             return t->last.at + 1u;
         }
+        if (!is_loop && !has_word && count.is_known == 0 && test->x.kind == WASM__E_TEMP && !test->x.dirty &&
+            test->y.kind == WASM__E_CONST && t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len &&
+            t->last.at == t->len && t->load.op.dst == x) {
+            uint32_t tested = t->load.load == 5u && !test->is_64                ? cmp
+                              : t->load.load == 0u && !test->is_64              ? 10u + cmp
+                              : t->load.load == 1u && test->is_64 && cmp <= 1u  ? 20u + cmp
+                                                                               : 22u;
+
+            if (tested < 22u) {
+                wasm__lower_replace_load(t, WASM__OP_b_ld_u8_eq_32 + tested * 2u + (t->mem_64 != 0),
+                                         wasm__lower_pack(t->load.slot, (uint32_t)imm, 0));
+                wasm__lower_end_charge(t);
+                return t->last.at + 1u;
+            }
+        }
     } else if (test->kind == WASM__LAST_FLT_CMP) {
         op = (test->is_64 ? WASM__OP_b_f64_eq_nz_ss : WASM__OP_b_f32_eq_nz_ss) + test->cmp * 12u + (on_zero ? 6u : 0u) +
              (is_loop ? 3u : 0u) + wasm__lower_variant(test->is_64 ? t->acc.f64 : t->acc.f32, x, y);

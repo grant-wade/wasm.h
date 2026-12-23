@@ -83,10 +83,24 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint
         uint32_t upper;
         uint32_t mode = wasm__lower_address(t, &e, offset, width, &slot, &upper);
 
+        uint32_t base = slot;
+
         slot = slot == WASM__NO_SLOT ? 0u : wasm__lower_use(t, slot, 0);
         wasm__lower_trap_op(t, WASM__OP_ld_u32_m32_s + load * WASM__NUM_MODES + mode,
                             wasm__lower_pack(wasm__lower_dst(t, e.home), slot, upper));
         if (mode == WASM__MODE_M64G) wasm__lower_word(t, offset);
+        wasm__lower_def(t, e.home, cls);
+        if (mode < WASM__MODE_M64G && wasm__lower_set_last(t, WASM__LAST_OTHER)) {
+            t->load.op = t->last;
+            t->load.instruction = t->at;
+            t->load.load = load;
+            t->load.slot = base;
+            t->load.addend = e.kind == WASM__E_OFFSET ? (uint32_t)e.imm : 0u;
+            t->load.offset = (uint32_t)offset;
+        }
+        wasm__lower_push_temp(t);
+        t->stack[t->sp - 1u].bits = load == 5 ? 8 : load == 7 ? 16 : 0;
+        return;
     }
     wasm__lower_def(t, e.home, cls);
     wasm__lower_push_temp(t);

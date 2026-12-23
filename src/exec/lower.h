@@ -151,6 +151,16 @@ typedef struct wasm__last_op_t {
     wasm__ref_test_t ref;
 } wasm__last_op_t;
 
+/* A load of memory 0 just emitted, in two words, from slot + addend, wrapping, + offset. */
+typedef struct wasm__last_load_t {
+    wasm__last_op_t op;    /* kind is WASM__LAST_NONE if there is none */
+    uint32_t instruction;  /* its bytecode offset */
+    uint32_t load;         /* position in ops.h's list */
+    uint32_t slot;
+    uint32_t addend;
+    uint32_t offset;
+} wasm__last_load_t;
+
 /* State of the translation of one function body. Slot numbers in it count locals, then operands; an op's fields
  * hold them as wasm__lower_use and wasm__lower_dst return them. */
 typedef struct wasm__lower_t {
@@ -206,6 +216,7 @@ typedef struct wasm__lower_t {
     wasm__accs_t acc;
     wasm__last_op_t last;
     wasm__last_op_t add; /* the last op of kind WASM__LAST_ADD */
+    wasm__last_load_t load;
     int is_metered;     /* emit charges */
     int mem_64;         /* memory 0 has 64-bit addresses */
     uint64_t mem_bytes; /* its declared minimum size */
@@ -265,6 +276,10 @@ WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_cla
 
 /* Sets what a later op may absorb the op wasm__lower_def recorded as; returns 0 if nothing may. */
 WASM_PRIVATE int wasm__lower_set_last(wasm__lower_t* t, uint32_t kind);
+
+/* Drops t->load, which must be the last op, and emits op with operands and the address of the load in the next word, as
+ * the instruction that loaded. */
+WASM_PRIVATE void wasm__lower_replace_load(wasm__lower_t* t, uint32_t op, uint64_t operands);
 
 /* Drops the op t->last describes, which must be the last one. */
 WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t);

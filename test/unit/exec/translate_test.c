@@ -2154,6 +2154,88 @@ TEST(test_counting_loops_keep_what_they_compare) {
     wasm_destroy(&rt);
 }
 
+/* (module (memory 1)
+     (data (i32.const 8) "\07\01\00\00\00\00\00\00\09")
+     (func (export "byte") (param $p i32) (param $i i32) (result i32)
+       (if (result i32) (i32.eq (i32.load8_u offset=2 (i32.add (local.get $p) (i32.const 4))) (i32.const 7))
+         (then (i32.const 1)) (else (i32.const 2))))
+     (func (export "word") (param $p i32) (param $i i32) (result i32)
+       (if (result i32) (i32.gt_u (i32.load (local.get $p)) (i32.const 8))
+         (then (i32.const 1)) (else (i32.const 2))))
+     (func (export "element") (param $p i32) (param $i i32) (result i32)
+       (i32.add (i32.add (i32.load offset=8 (local.get $p)) (i32.mul (local.get $i) (i32.const 24))) (i32.const 5)))) */
+static const uint8_t wasm_test_loaded_operand_sections[] = {
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F, 0x03, 0x04, 0x03, 0x00, 0x00, 0x00, 0x05, 0x03,
+    0x01, 0x00, 0x01, 0x07, 0x19, 0x03, 0x04, 0x62, 0x79, 0x74, 0x65, 0x00, 0x00, 0x04, 0x77, 0x6F, 0x72,
+    0x64, 0x00, 0x01, 0x07, 0x65, 0x6C, 0x65, 0x6D, 0x65, 0x6E, 0x74, 0x00, 0x02, 0x0A, 0x3B, 0x03, 0x15,
+    0x00, 0x20, 0x00, 0x41, 0x04, 0x6A, 0x2D, 0x00, 0x02, 0x41, 0x07, 0x46, 0x04, 0x7F, 0x41, 0x01, 0x05,
+    0x41, 0x02, 0x0B, 0x0B, 0x12, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x41, 0x08, 0x4B, 0x04, 0x7F, 0x41,
+    0x01, 0x05, 0x41, 0x02, 0x0B, 0x0B, 0x10, 0x00, 0x20, 0x00, 0x28, 0x02, 0x08, 0x20, 0x01, 0x41, 0x18,
+    0x6C, 0x6A, 0x41, 0x05, 0x6A, 0x0B, 0x0B, 0x0F, 0x01, 0x00, 0x41, 0x08, 0x0B, 0x09, 0x07, 0x01, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x09
+};
+/* The same with i64 for the addresses and the values "element" and the arms of the others give. */
+static const uint8_t wasm_test_loaded_operand64_sections[] = {
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7E, 0x7E, 0x01, 0x7E, 0x03, 0x04, 0x03, 0x00, 0x00, 0x00, 0x05, 0x03,
+    0x01, 0x04, 0x01, 0x07, 0x19, 0x03, 0x04, 0x62, 0x79, 0x74, 0x65, 0x00, 0x00, 0x04, 0x77, 0x6F, 0x72,
+    0x64, 0x00, 0x01, 0x07, 0x65, 0x6C, 0x65, 0x6D, 0x65, 0x6E, 0x74, 0x00, 0x02, 0x0A, 0x3B, 0x03, 0x15,
+    0x00, 0x20, 0x00, 0x42, 0x04, 0x7C, 0x2D, 0x00, 0x02, 0x41, 0x07, 0x46, 0x04, 0x7E, 0x42, 0x01, 0x05,
+    0x42, 0x02, 0x0B, 0x0B, 0x12, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00, 0x41, 0x08, 0x4B, 0x04, 0x7E, 0x42,
+    0x01, 0x05, 0x42, 0x02, 0x0B, 0x0B, 0x10, 0x00, 0x20, 0x00, 0x29, 0x03, 0x08, 0x20, 0x01, 0x42, 0x18,
+    0x7E, 0x7C, 0x42, 0x05, 0x7C, 0x0B, 0x0B, 0x0F, 0x01, 0x00, 0x42, 0x08, 0x0B, 0x09, 0x07, 0x01, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x09
+};
+
+/* Loads only a branch or a sum uses check their bounds, and trap, as other loads do. */
+TEST(test_lowering_keeps_traps_of_loads_other_ops_do) {
+    static const struct {
+        const char* name;
+        int32_t address[2]; /* for each width of addresses */
+        int32_t result;
+        uint32_t trap_at; /* offset of the load if it traps, or 0 */
+    } cases[] = {
+        { "byte", { 2, 2 }, 1, 0 },          { "byte", { 0, 0 }, 2, 0 },          { "byte", { -4, -4 }, 2, 0 },
+        { "byte", { -5, -5 }, 0, 5 },        { "byte", { 65529, 65529 }, 2, 0 },  { "byte", { 65530, 65530 }, 0, 5 },
+        { "word", { 8, 8 }, 1, 0 },          { "word", { 65532, 65532 }, 2, 0 },  { "word", { 65533, 65533 }, 0, 2 },
+        { "word", { -4, -4 }, 0, 2 },        { "element", { 8, 8 }, 86, 0 },      { "element", { 65524, 65520 }, 77, 0 },
+        { "element", { 65525, 65521 }, 0, 2 }, { "element", { -8, -8 }, 0, 2 },
+    };
+    size_t i;
+    int k;
+
+    for (k = 0; k < 2; k++) {
+        wasm_runtime_t rt;
+        wasm_module_t* m;
+
+        wasm_init(&rt);
+        m = k ? wasm_test_load_sections(&rt, wasm_test_loaded_operand64_sections,
+                                        sizeof(wasm_test_loaded_operand64_sections))
+              : wasm_test_load_sections(&rt, wasm_test_loaded_operand_sections,
+                                        sizeof(wasm_test_loaded_operand_sections));
+        CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+        for (i = 0; m && i < COUNTOF(cases); i++) {
+            wasm_value_t args[2];
+            wasm_value_t result = wasm_i32(0);
+            uint32_t offset = 0;
+            wasm_error_t err;
+
+            args[0] = k ? wasm_i64(cases[i].address[k]) : wasm_i32(cases[i].address[k]);
+            args[1] = k ? wasm_i64(3) : wasm_i32(3);
+            err = wasm_call(m, cases[i].name, args, 2, &result, 1);
+            if (cases[i].trap_at == 0) {
+                WASM_CHECK_OK(t, err);
+                WASM_CHECK_I64(t, k ? result.of.i64 : result.of.i32, cases[i].result);
+                continue;
+            }
+            CHECK_MSG(t, err == WASM_ERR_OUT_OF_BOUNDS, "case %u: %s", (unsigned)i, wasm_error_string(err));
+            WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &offset));
+            WASM_CHECK_I32(t, offset, cases[i].trap_at);
+        }
+        wasm_module_free(m);
+        wasm_destroy(&rt);
+    }
+}
+
 static const test_case exec_translate_cases[] = {
     { "0xFC immediates are skipped while scanning dead branches", test_prefixed_opcode_in_dead_branch },
     { "loader: control-target scan accepts signed i32.const encodings", test_control_target_scan_accepts_signed_i32_const_leb },
@@ -2169,6 +2251,7 @@ static const test_case exec_translate_cases[] = {
     { "translation: a local is set to a sum though a branch to a loop follows", test_lowering_sets_locals_to_sums_before_a_loop_branch },
     { "translation: counting loops stop where they start", test_counting_loops_stop_where_they_start },
     { "translation: counting loops keep what they compare", test_counting_loops_keep_what_they_compare },
+    { "translation: loads that branches and sums do trap as others", test_lowering_keeps_traps_of_loads_other_ops_do },
     { "translation: a local set below hundreds of pending reads leaves them alone", test_lowering_keeps_pending_operands_of_deep_stacks },
     { "translation: frames of more than 65536 slots run every kind of instruction", test_lowering_runs_wide_frames },
 };

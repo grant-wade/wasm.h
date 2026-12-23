@@ -91,6 +91,50 @@ WASM__OP_LOADS(WASM__LOADX)
 #undef WASM__LOADX
 #undef WASM__LOADX_OP
 
+#define WASM__LOAD_TEST(name, T, S, mode, n, v, e)                     \
+    WASM__OP(name) {                                                      \
+        typedef S st;                                                     \
+        const uint64_t w = pc[1];                                         \
+        const uint8_t* p;                                                 \
+        T x, y;                                                           \
+        WASM__EA_##mode(WASM__U(WASM__W0), 0u, 0u, n);                    \
+        x = (T)(v);                                                       \
+        y = (T)(int16_t)WASM__W1;                                         \
+        (void)sizeof(st);                                                 \
+        if (e) WASM__JUMP(0);                                             \
+        WASM__NEXT(3);                                                    \
+    }
+#define WASM__LOAD_TEST_TYPES_u8 uint32_t, int32_t
+#define WASM__LOAD_TEST_TYPES_u32 uint32_t, int32_t
+#define WASM__LOAD_TEST_TYPES_u64 uint64_t, int64_t
+#define WASM__LOAD_TEST2(name, types, mode, n, v, e) WASM__LOAD_TEST3(name, types, mode, n, v, e)
+#define WASM__LOAD_TEST3(name, T, S, mode, n, v, e) WASM__LOAD_TEST(name, T, S, mode, n, v, e)
+#define WASM__LOAD_TESTS(n, e, w, b, v)                                                       \
+    WASM__LOAD_TEST2(b_ld_##w##_##n##_32, WASM__LOAD_TEST_TYPES_##w, x32, b, v, e)  \
+    WASM__LOAD_TEST2(b_ld_##w##_##n##_64, WASM__LOAD_TEST_TYPES_##w, x64, b, v, e)
+WASM__OP_LOAD_TESTS(WASM__LOAD_TESTS)
+#undef WASM__LOAD_TESTS
+#undef WASM__LOAD_TEST3
+#undef WASM__LOAD_TEST2
+#undef WASM__LOAD_TEST_TYPES_u8
+#undef WASM__LOAD_TEST_TYPES_u32
+#undef WASM__LOAD_TEST_TYPES_u64
+#undef WASM__LOAD_TEST
+
+/* W0 = the integer of an address's width at W1 + the signed lower half of the next word, wrapping, + its upper half,
+ * + W2 * W3 + the last word. */
+#define WASM__LOAD_MADD(name, T, mode, n, v)                              \
+    WASM__OP(name) {                                                      \
+        const uint64_t w = pc[1];                                         \
+        const uint8_t* p;                                                 \
+        WASM__EA_##mode(WASM__U(WASM__W1), 0u, 0u, n);                    \
+        WASM__U(WASM__W0) = a = (T)((T)(v) + (T)WASM__U(WASM__W2) * (T)WASM__W3 + (T)pc[3]); \
+        WASM__NEXT(4);                                                    \
+    }
+WASM__LOAD_MADD(ld_madd32, uint32_t, x32, 4u, wasm__load_le32(p))
+WASM__LOAD_MADD(ld_madd64, uint64_t, x64, 8u, wasm__load_le64(p))
+#undef WASM__LOAD_MADD
+
 #define WASM__STORE_OP(name, b, mode, len, n, V, stmt) \
     WASM__OP(name) {                                   \
         const uint64_t w = pc[1];                      \

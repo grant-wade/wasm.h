@@ -24302,6 +24302,12 @@ enum {
     X(rotl, r = (x << (y & sh)) | (x >> ((0u - y) & sh)), p, T, S)                                         \
     X(rotr, r = (x >> (y & sh)) | (x << ((0u - y) & sh)), p, T, S)
 
+/* Branches on the comparison with immediate W1 of what a load reads at W0 + the signed lower half of the next word,
+ * wrapping, + its upper half, for each index type. */
+#define WASM__OP_LOAD_TESTS(X)                                                                          \
+    WASM__OP_INT_CMPS(X, u8, 1u, *p) WASM__OP_INT_CMPS(X, u32, 4u, wasm__load_le32(p))                  \
+    X(eq, x == y, u64, 8u, wasm__load_le64(p)) X(ne, x != y, u64, 8u, wasm__load_le64(p))
+
 /* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
  * of a loop's body, which that word's upper half is past where the loop starts. */
 #define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
@@ -24442,7 +24448,8 @@ enum {
     X(mem_grow) X(copy) X(fill) X(copy32) X(copy64) X(copy32_i) X(copy64_i) X(fill32) X(fill64) X(fill32_i) \
     X(fill64_i) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
     X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
-    X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64)                       \
+    X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64) X(ld_madd32)         \
+    X(ld_madd64)                                                                                          \
     X(gget32_add) X(gget64_add) X(gadd32) X(gadd64) X(gset32_sum) X(gset64_sum) X(gset32_ret0)            \
     X(gset64_ret0) X(gset32_ret) X(gset64_ret) X(enter32) X(enter64)                                      \
     X(b_tst_nz_s) X(b_tst_nz_a) X(b_tst_nz_sl) X(b_tst_nz_al) X(b_tst_z_s)    \
@@ -24451,6 +24458,7 @@ enum {
 
 #define WASM__OP_N_V6(n, e, p, T, S) WASM__OP_V6(WASM__OP_NAME, p##n)
 #define WASM__OP_N_BR(n, e, p, T, S) WASM__OP_VBR(WASM__OP_NAME, p##n)
+#define WASM__OP_N_LTEST(n, e, w, b, v) WASM__OP_NAME(b_ld_##w##_##n##_32) WASM__OP_NAME(b_ld_##w##_##n##_64)
 #define WASM__OP_N_COUNT(n, e, p, T, S) WASM__OP_VCOUNT(WASM__OP_NAME, p##n)
 #define WASM__OP_N_FCMP(n, e, c) WASM__OP_V6(WASM__OP_NAME, c##_##n)
 #define WASM__OP_N_FBR(n, e, c) WASM__OP_VFBR(WASM__OP_NAME, b_##c##_##n)
@@ -24473,6 +24481,7 @@ enum {
     WASM__OP_INT_BINS(WASM__OP_N_V6, i64_, 0, 0)                                  \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i32_, 0, 0)                                \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
+    WASM__OP_LOAD_TESTS(WASM__OP_N_LTEST)                                         \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \
@@ -24679,6 +24688,16 @@ typedef struct wasm__last_op_t {
     wasm__ref_test_t ref;
 } wasm__last_op_t;
 
+/* A load of memory 0 just emitted, in two words, from slot + addend, wrapping, + offset. */
+typedef struct wasm__last_load_t {
+    wasm__last_op_t op;    /* kind is WASM__LAST_NONE if there is none */
+    uint32_t instruction;  /* its bytecode offset */
+    uint32_t load;         /* position in ops.h's list */
+    uint32_t slot;
+    uint32_t addend;
+    uint32_t offset;
+} wasm__last_load_t;
+
 /* State of the translation of one function body. Slot numbers in it count locals, then operands; an op's fields
  * hold them as wasm__lower_use and wasm__lower_dst return them. */
 typedef struct wasm__lower_t {
@@ -24734,6 +24753,7 @@ typedef struct wasm__lower_t {
     wasm__accs_t acc;
     wasm__last_op_t last;
     wasm__last_op_t add; /* the last op of kind WASM__LAST_ADD */
+    wasm__last_load_t load;
     int is_metered;     /* emit charges */
     int mem_64;         /* memory 0 has 64-bit addresses */
     uint64_t mem_bytes; /* its declared minimum size */
@@ -24793,6 +24813,10 @@ WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_cla
 
 /* Sets what a later op may absorb the op wasm__lower_def recorded as; returns 0 if nothing may. */
 WASM_PRIVATE int wasm__lower_set_last(wasm__lower_t* t, uint32_t kind);
+
+/* Drops t->load, which must be the last op, and emits op with operands and the address of the load in the next word, as
+ * the instruction that loaded. */
+WASM_PRIVATE void wasm__lower_replace_load(wasm__lower_t* t, uint32_t op, uint64_t operands);
 
 /* Drops the op t->last describes, which must be the last one. */
 WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t);
@@ -25698,10 +25722,23 @@ WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t) {
     while (t->num_relocs > 0 && t->relocs[t->num_relocs - 1u].word >= t->len) t->num_relocs--;
 }
 
+WASM_PRIVATE void wasm__lower_replace_load(wasm__lower_t* t, uint32_t op, uint64_t operands) {
+    uint32_t at = t->at;
+
+    t->last = t->load.op;
+    wasm__lower_undo(t);
+    t->at = t->load.instruction;
+    wasm__lower_trap_op(t, op, operands);
+    wasm__lower_word(t, t->load.addend | ((uint64_t)t->load.offset << 32));
+    t->at = at;
+    t->load.op.kind = WASM__LAST_NONE;
+}
+
 WASM_PRIVATE void wasm__lower_forget(wasm__lower_t* t) {
     t->acc.i = t->acc.f64 = t->acc.f32 = t->acc.v128 = WASM__NO_SLOT;
     t->last.kind = WASM__LAST_NONE;
     t->add.kind = WASM__LAST_NONE;
+    t->load.op.kind = WASM__LAST_NONE;
 }
 
 WASM_PRIVATE void wasm__lower_forget_floats(wasm__lower_t* t) {
@@ -25865,6 +25902,14 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
         case WASM__E_INDEXED: {
             uint32_t v = (e->is_64 ? 3u : 0u) + wasm__lower_variant(t->acc.i, e->slot, e->index);
 
+            if (t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len && t->load.op.dst == e->slot &&
+                e->slot >= t->num_local_slots && e->index != e->slot && t->load.load == (e->is_64 ? 1u : 0u) &&
+                e->is_64 == t->mem_64) {
+                wasm__lower_replace_load(t, e->is_64 ? WASM__OP_ld_madd64 : WASM__OP_ld_madd32,
+                                         wasm__lower_pack4(dst, t->load.slot, e->index, e->scale));
+                wasm__lower_word(t, e->imm);
+                break;
+            }
             x = wasm__lower_use(t, e->slot, 0);
             y = wasm__lower_use(t, e->index, 1);
             if (e->scale == 1 && e->imm == 0)
@@ -27018,6 +27063,21 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             wasm__lower_end_charge(t);
             return t->last.at + 1u;
         }
+        if (!is_loop && !has_word && count.is_known == 0 && test->x.kind == WASM__E_TEMP && !test->x.dirty &&
+            test->y.kind == WASM__E_CONST && t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len &&
+            t->last.at == t->len && t->load.op.dst == x) {
+            uint32_t tested = t->load.load == 5u && !test->is_64                ? cmp
+                              : t->load.load == 0u && !test->is_64              ? 10u + cmp
+                              : t->load.load == 1u && test->is_64 && cmp <= 1u  ? 20u + cmp
+                                                                               : 22u;
+
+            if (tested < 22u) {
+                wasm__lower_replace_load(t, WASM__OP_b_ld_u8_eq_32 + tested * 2u + (t->mem_64 != 0),
+                                         wasm__lower_pack(t->load.slot, (uint32_t)imm, 0));
+                wasm__lower_end_charge(t);
+                return t->last.at + 1u;
+            }
+        }
     } else if (test->kind == WASM__LAST_FLT_CMP) {
         op = (test->is_64 ? WASM__OP_b_f64_eq_nz_ss : WASM__OP_b_f32_eq_nz_ss) + test->cmp * 12u + (on_zero ? 6u : 0u) +
              (is_loop ? 3u : 0u) + wasm__lower_variant(test->is_64 ? t->acc.f64 : t->acc.f32, x, y);
@@ -27640,10 +27700,24 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint
         uint32_t upper;
         uint32_t mode = wasm__lower_address(t, &e, offset, width, &slot, &upper);
 
+        uint32_t base = slot;
+
         slot = slot == WASM__NO_SLOT ? 0u : wasm__lower_use(t, slot, 0);
         wasm__lower_trap_op(t, WASM__OP_ld_u32_m32_s + load * WASM__NUM_MODES + mode,
                             wasm__lower_pack(wasm__lower_dst(t, e.home), slot, upper));
         if (mode == WASM__MODE_M64G) wasm__lower_word(t, offset);
+        wasm__lower_def(t, e.home, cls);
+        if (mode < WASM__MODE_M64G && wasm__lower_set_last(t, WASM__LAST_OTHER)) {
+            t->load.op = t->last;
+            t->load.instruction = t->at;
+            t->load.load = load;
+            t->load.slot = base;
+            t->load.addend = e.kind == WASM__E_OFFSET ? (uint32_t)e.imm : 0u;
+            t->load.offset = (uint32_t)offset;
+        }
+        wasm__lower_push_temp(t);
+        t->stack[t->sp - 1u].bits = load == 5 ? 8 : load == 7 ? 16 : 0;
+        return;
     }
     wasm__lower_def(t, e.home, cls);
     wasm__lower_push_temp(t);
@@ -32937,6 +33011,50 @@ WASM__OP_LOADS(WASM__LOAD)
 WASM__OP_LOADS(WASM__LOADX)
 #undef WASM__LOADX
 #undef WASM__LOADX_OP
+
+#define WASM__LOAD_TEST(name, T, S, mode, n, v, e)                     \
+    WASM__OP(name) {                                                      \
+        typedef S st;                                                     \
+        const uint64_t w = pc[1];                                         \
+        const uint8_t* p;                                                 \
+        T x, y;                                                           \
+        WASM__EA_##mode(WASM__U(WASM__W0), 0u, 0u, n);                    \
+        x = (T)(v);                                                       \
+        y = (T)(int16_t)WASM__W1;                                         \
+        (void)sizeof(st);                                                 \
+        if (e) WASM__JUMP(0);                                             \
+        WASM__NEXT(3);                                                    \
+    }
+#define WASM__LOAD_TEST_TYPES_u8 uint32_t, int32_t
+#define WASM__LOAD_TEST_TYPES_u32 uint32_t, int32_t
+#define WASM__LOAD_TEST_TYPES_u64 uint64_t, int64_t
+#define WASM__LOAD_TEST2(name, types, mode, n, v, e) WASM__LOAD_TEST3(name, types, mode, n, v, e)
+#define WASM__LOAD_TEST3(name, T, S, mode, n, v, e) WASM__LOAD_TEST(name, T, S, mode, n, v, e)
+#define WASM__LOAD_TESTS(n, e, w, b, v)                                                       \
+    WASM__LOAD_TEST2(b_ld_##w##_##n##_32, WASM__LOAD_TEST_TYPES_##w, x32, b, v, e)  \
+    WASM__LOAD_TEST2(b_ld_##w##_##n##_64, WASM__LOAD_TEST_TYPES_##w, x64, b, v, e)
+WASM__OP_LOAD_TESTS(WASM__LOAD_TESTS)
+#undef WASM__LOAD_TESTS
+#undef WASM__LOAD_TEST3
+#undef WASM__LOAD_TEST2
+#undef WASM__LOAD_TEST_TYPES_u8
+#undef WASM__LOAD_TEST_TYPES_u32
+#undef WASM__LOAD_TEST_TYPES_u64
+#undef WASM__LOAD_TEST
+
+/* W0 = the integer of an address's width at W1 + the signed lower half of the next word, wrapping, + its upper half,
+ * + W2 * W3 + the last word. */
+#define WASM__LOAD_MADD(name, T, mode, n, v)                              \
+    WASM__OP(name) {                                                      \
+        const uint64_t w = pc[1];                                         \
+        const uint8_t* p;                                                 \
+        WASM__EA_##mode(WASM__U(WASM__W1), 0u, 0u, n);                    \
+        WASM__U(WASM__W0) = a = (T)((T)(v) + (T)WASM__U(WASM__W2) * (T)WASM__W3 + (T)pc[3]); \
+        WASM__NEXT(4);                                                    \
+    }
+WASM__LOAD_MADD(ld_madd32, uint32_t, x32, 4u, wasm__load_le32(p))
+WASM__LOAD_MADD(ld_madd64, uint64_t, x64, 8u, wasm__load_le64(p))
+#undef WASM__LOAD_MADD
 
 #define WASM__STORE_OP(name, b, mode, len, n, V, stmt) \
     WASM__OP(name) {                                   \

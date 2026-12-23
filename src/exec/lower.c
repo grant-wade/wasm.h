@@ -185,10 +185,23 @@ WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t) {
     while (t->num_relocs > 0 && t->relocs[t->num_relocs - 1u].word >= t->len) t->num_relocs--;
 }
 
+WASM_PRIVATE void wasm__lower_replace_load(wasm__lower_t* t, uint32_t op, uint64_t operands) {
+    uint32_t at = t->at;
+
+    t->last = t->load.op;
+    wasm__lower_undo(t);
+    t->at = t->load.instruction;
+    wasm__lower_trap_op(t, op, operands);
+    wasm__lower_word(t, t->load.addend | ((uint64_t)t->load.offset << 32));
+    t->at = at;
+    t->load.op.kind = WASM__LAST_NONE;
+}
+
 WASM_PRIVATE void wasm__lower_forget(wasm__lower_t* t) {
     t->acc.i = t->acc.f64 = t->acc.f32 = t->acc.v128 = WASM__NO_SLOT;
     t->last.kind = WASM__LAST_NONE;
     t->add.kind = WASM__LAST_NONE;
+    t->load.op.kind = WASM__LAST_NONE;
 }
 
 WASM_PRIVATE void wasm__lower_forget_floats(wasm__lower_t* t) {
@@ -352,6 +365,14 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
         case WASM__E_INDEXED: {
             uint32_t v = (e->is_64 ? 3u : 0u) + wasm__lower_variant(t->acc.i, e->slot, e->index);
 
+            if (t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len && t->load.op.dst == e->slot &&
+                e->slot >= t->num_local_slots && e->index != e->slot && t->load.load == (e->is_64 ? 1u : 0u) &&
+                e->is_64 == t->mem_64) {
+                wasm__lower_replace_load(t, e->is_64 ? WASM__OP_ld_madd64 : WASM__OP_ld_madd32,
+                                         wasm__lower_pack4(dst, t->load.slot, e->index, e->scale));
+                wasm__lower_word(t, e->imm);
+                break;
+            }
             x = wasm__lower_use(t, e->slot, 0);
             y = wasm__lower_use(t, e->index, 1);
             if (e->scale == 1 && e->imm == 0)
