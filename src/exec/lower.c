@@ -192,7 +192,11 @@ WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_cla
     if (t->acc.i == slot) t->acc.i = WASM__NO_SLOT;
     if (t->acc.f64 == slot) t->acc.f64 = WASM__NO_SLOT;
     if (t->acc.f32 == slot) t->acc.f32 = WASM__NO_SLOT;
+    if (t->acc.v128 == slot || t->acc.v128 + 1u == slot) t->acc.v128 = WASM__NO_SLOT;
     if (cls == WASM__ACC_V128) {
+#if WASM__VEC_ACC
+        t->acc.v128 = slot;
+#endif
         if (t->acc.i == slot + 1u) t->acc.i = WASM__NO_SLOT;
         if (t->acc.f64 == slot + 1u) t->acc.f64 = WASM__NO_SLOT;
         if (t->acc.f32 == slot + 1u) t->acc.f32 = WASM__NO_SLOT;
@@ -216,12 +220,12 @@ WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t) {
 }
 
 WASM_PRIVATE void wasm__lower_forget(wasm__lower_t* t) {
-    t->acc.i = t->acc.f64 = t->acc.f32 = WASM__NO_SLOT;
+    t->acc.i = t->acc.f64 = t->acc.f32 = t->acc.v128 = WASM__NO_SLOT;
     t->last.kind = WASM__LAST_NONE;
 }
 
 WASM_PRIVATE void wasm__lower_forget_floats(wasm__lower_t* t) {
-    t->acc.f64 = t->acc.f32 = WASM__NO_SLOT;
+    t->acc.f64 = t->acc.f32 = t->acc.v128 = WASM__NO_SLOT;
 }
 
 WASM_PRIVATE void wasm__lower_end_charge(wasm__lower_t* t) {

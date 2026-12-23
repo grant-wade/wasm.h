@@ -1,11 +1,13 @@
 #ifndef WASM_SRC_EXEC_OPS_SIMD_H
 #define WASM_SRC_EXEC_OPS_SIMD_H
 
+#include "run.h"
+
 /* Ops of the SIMD instructions, in the format of ops.h: name and 0xFD subopcode of each instruction of a shape. A
  * v128 field names the first of its two slots. Comparisons lt and le run as gt and ge with the operands swapped, and
  * relaxed instructions as the ones they relax. */
 
-/* W0 = W1 op W2, or for _sc W1 op the 16 bytes in the next two words. */
+/* W0 = W1 op W2, or W1 op a constant. */
 #define WASM__R_SIMD_BINS(X)                                                                                \
     X(i8x16_swizzle, 0x0Eu) X(i8x16_eq, 0x23u) X(i8x16_ne, 0x24u) X(i8x16_gt_s, 0x27u) X(i8x16_gt_u, 0x28u) \
     X(i8x16_ge_s, 0x2Bu) X(i8x16_ge_u, 0x2Cu) X(i16x8_eq, 0x2Du) X(i16x8_ne, 0x2Eu) X(i16x8_gt_s, 0x31u)    \
@@ -54,7 +56,8 @@
     X(v128_bitselect, 0x52u) X(f32x4_relaxed_madd, 0x105u) X(f32x4_relaxed_nmadd, 0x106u)         \
     X(f64x2_relaxed_madd, 0x107u) X(f64x2_relaxed_nmadd, 0x108u) X(i32x4_relaxed_dot_add, 0x113u)
 
-/* W0 = W1 shifted by the i32 in W2, or for _i by WU, which is less than the width of a lane. */
+/* W0 = W1 shifted by the i32 in W2 or by WU, which is less than the width of a lane. */
+#define WASM__VEC_SHIFT_BITS(subop) (8u << (((subop) >> 5) - 3u)) /* width of its lanes */
 #define WASM__R_SIMD_SHIFTS(X)                                                            \
     X(i8x16_shl, 0x6Bu) X(i8x16_shr_s, 0x6Cu) X(i8x16_shr_u, 0x6Du) X(i16x8_shl, 0x8Bu)   \
     X(i16x8_shr_s, 0x8Cu) X(i16x8_shr_u, 0x8Du) X(i32x4_shl, 0xABu) X(i32x4_shr_s, 0xACu) \
@@ -78,7 +81,7 @@
  * load_lane: W0 = the lanes the next word's W0 names, with the one at byte W1 of it loaded from W1 + WU; store_lane:
  * stores the lane at byte W0 of the next word of W1 at W0 + WU. */
 #define WASM__R_SIMD_LANES(X)                                                                                    \
-    X(const_v) X(shuffle) X(splat8_s) X(splat8_a) X(splat16_s) X(splat16_a) X(splat32_s) X(splat32_a)            \
+    X(const_v) X(splat8_s) X(splat8_a) X(splat16_s) X(splat16_a) X(splat32_s) X(splat32_a)            \
     X(splat64_s) X(splat64_a) X(splat_f32_a) X(splat_f64_a) X(lane_s8) X(lane_u8) X(lane_s16) X(lane_u16)        \
     X(lane_u32) X(lane_u64) X(lane_f32) X(lane_f64) X(set_lane8) X(set_lane16) X(set_lane32) X(set_lane64)       \
     X(set_lane_f32_a) X(set_lane_f64_a)                                                                          \
@@ -88,19 +91,33 @@
     X(store_lane16_m64) X(store_lane16_p) X(store_lane32_m32) X(store_lane32_m64) X(store_lane32_p)              \
     X(store_lane64_m32) X(store_lane64_m64) X(store_lane64_p)
 
+/* Operand suffixes: s frame slot, a accumulator, i immediate, c the 16 bytes in the next two words. */
+#if WASM__VEC_ACC
+#define WASM__R_N_VEC_BIN(n, subop)                                                                      \
+    WASM__R_NAME(n##_ss) WASM__R_NAME(n##_sc) WASM__R_NAME(n##_as) WASM__R_NAME(n##_sa) WASM__R_NAME(n##_ac)
+#define WASM__R_N_VEC_UN(n, subop) WASM__R_NAME(n##_s) WASM__R_NAME(n##_a)
+#define WASM__R_N_VEC_SHIFT(n, subop)                                                                    \
+    WASM__R_NAME(n##_ss) WASM__R_NAME(n##_si) WASM__R_NAME(n##_as) WASM__R_NAME(n##_ai)
+#define WASM__R_SIMD_ACC_OPS(X)                                                                          \
+    X(shuffle_as) X(shuffle_sa) WASM__R_VMEM(X, v128_store_a) X(v128_store_a_p) WASM__R_VX(X, v128_store_a)
+#else
 #define WASM__R_N_VEC_BIN(n, subop) WASM__R_NAME(n##_ss) WASM__R_NAME(n##_sc)
+#define WASM__R_N_VEC_UN(n, subop) WASM__R_NAME(n##_s)
+#define WASM__R_N_VEC_SHIFT(n, subop) WASM__R_NAME(n##_ss) WASM__R_NAME(n##_si)
+#define WASM__R_SIMD_ACC_OPS(X)
+#endif
 #define WASM__R_N_VEC(n, subop) WASM__R_NAME(n)
-#define WASM__R_N_VEC_SHIFT(n, subop) WASM__R_NAME(n##_s) WASM__R_NAME(n##_i)
 #define WASM__R_N_VEC_LOAD(n, subop, bytes) WASM__R_VMEM_FEW(WASM__R_NAME, n)
 #define WASM__R_SIMD_OPS(X)                                                              \
     WASM__R_SIMD_BINS(WASM__R_N_VEC_BIN)                                                 \
-    WASM__R_SIMD_UNS(WASM__R_N_VEC)                                                      \
+    WASM__R_SIMD_UNS(WASM__R_N_VEC_UN)                                                   \
     WASM__R_SIMD_TERNS(WASM__R_N_VEC)                                                    \
     WASM__R_SIMD_SHIFTS(WASM__R_N_VEC_SHIFT)                                             \
-    WASM__R_SIMD_TESTS(WASM__R_N_VEC)                                                    \
+    WASM__R_SIMD_TESTS(WASM__R_N_VEC_UN)                                                 \
     WASM__R_SIMD_LOADS(WASM__R_N_VEC_LOAD)                                               \
     WASM__R_SIMD_LANES(X)                                                                \
     WASM__R_VMEM(X, v128_load) X(v128_load_p) WASM__R_VX(X, v128_load)                   \
-    WASM__R_VMEM(X, v128_store) X(v128_store_p) WASM__R_VX(X, v128_store)
+    WASM__R_VMEM(X, v128_store) X(v128_store_p) WASM__R_VX(X, v128_store)                \
+    X(shuffle_ss) WASM__R_SIMD_ACC_OPS(X)
 
 #endif /* WASM_SRC_EXEC_OPS_SIMD_H */

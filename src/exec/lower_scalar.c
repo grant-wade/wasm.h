@@ -411,6 +411,7 @@ WASM_PRIVATE void wasm__lower_wide_arithmetic(wasm__lower_t* t, uint32_t subop) 
                    wasm__lower_pack4(wasm__lower_dst(t, dst), field[0], field[1], field[2]));
     if (count == 4) wasm__lower_word(t, field[3]);
     wasm__lower_def(t, dst, WASM__ACC_V128);
+    t->acc.v128 = WASM__NO_SLOT;
     t->last.kind = WASM__LAST_NONE;
     wasm__lower_push_temp(t);
     wasm__lower_push_temp(t);

@@ -12,11 +12,11 @@ WASM__OP(movn) {
     memmove(fp + (uint32_t)w, fp + WASM__WU, (size_t)pc[2] * sizeof(*fp));
     fa = 0;
     sa = 0;
+    WASM__CLEAR_VEC();
     WASM__NEXT(3);
 }
 /* Copies the v128 in slots src and src + 1 to dst and dst + 1, which may overlap them. */
-#define WASM__MOVE_V128(dst, src) \
-    wasm__vec_store((uint8_t*)&fp[dst], wasm__vec_load((const uint8_t*)&fp[src]))
+#define WASM__MOVE_V128(dst, src) WASM__VS(dst, WASM__VL(src))
 WASM__OP(mov_v) { const uint64_t w = pc[1]; WASM__MOVE_V128(WASM__W0, WASM__W1); WASM__NEXT(2); }
 WASM__OP(select_v) {
     const uint64_t w = pc[1];
@@ -53,12 +53,12 @@ WASM__OP(gset32_a) { WASM__CELL32 = (uint32_t)a; WASM__NEXT(3); }
 WASM__OP(gset64_a) { WASM__CELL64 = a; WASM__NEXT(3); }
 WASM__OP(gget_v) {
     const uint64_t w = pc[1];
-    wasm__slot_set_v128(&fp[WASM__W0], (const uint8_t*)(uintptr_t)pc[2]);
+    WASM__VS(WASM__W0, wasm__vec_load((const uint8_t*)(uintptr_t)pc[2]));
     WASM__NEXT(3);
 }
 WASM__OP(gset_v) {
     const uint64_t w = pc[1];
-    wasm__slot_v128(&fp[WASM__W0], (uint8_t*)(uintptr_t)pc[2]);
+    wasm__vec_store((uint8_t*)(uintptr_t)pc[2], WASM__VL(WASM__W0));
     WASM__NEXT(3);
 }
 #undef WASM__CELL32
@@ -68,6 +68,7 @@ WASM__OP(gset_ref) {
     wasm__run_set_global(rt, (wasm_global_t*)(uintptr_t)pc[2], &fp[WASM__W0]);
     fa = 0;
     sa = 0;
+    WASM__CLEAR_VEC();
     WASM__NEXT(3);
 }
 WASM__C_OP(ref_func, wasm__run_ref_func, 2)

@@ -6,6 +6,12 @@
 
 #if WASM_REGISTER_VM
 
+#if WASM__VEC_ACC
+#define WASM__VEC_STORE_A (WASM__R_v128_store_a_m32_s - WASM__R_v128_store_m32_s)
+#else
+#define WASM__VEC_STORE_A 0u
+#endif
+
 /* What wasm__lower_vec_bin may do with its operands. */
 enum {
     WASM__BIN_ORDERED, /* nothing */
@@ -59,10 +65,13 @@ static void wasm__lower_vec_bin(wasm__lower_t* t, uint32_t op, uint32_t how) {
         uint64_t hi = t->code[t->last.at + 3u];
 
         wasm__lower_undo(t);
-        wasm__lower_op(t, op + 1u, wasm__lower_pack(dst, x.slot, 0));
+        wasm__lower_op(t, op + (t->acc.v128 == x.slot ? 4u : 1u), wasm__lower_pack(dst, x.slot, 0));
         wasm__lower_word(t, lo);
         wasm__lower_word(t, hi);
     } else {
+        uint32_t variant = wasm__lower_variant(t->acc.v128, x.slot, y.slot);
+
+        if (variant != 0) op += variant + 1u;
         field_x = wasm__lower_use_v128(t, x.slot, 0);
         field_y = wasm__lower_use_v128(t, y.slot, 1);
         wasm__lower_op(t, op, wasm__lower_pack(wasm__lower_dst(t, dst), field_x, field_y));
@@ -74,6 +83,7 @@ static void wasm__lower_vec_un(wasm__lower_t* t, uint32_t op) {
     wasm__operand_t x = wasm__lower_pop(t);
     uint32_t field = wasm__lower_use_v128(t, x.slot, 0);
 
+    op += t->acc.v128 == x.slot;
     wasm__lower_op(t, op, wasm__lower_pack(wasm__lower_dst(t, x.home), field, 0));
     wasm__lower_vec_result(t, x.home);
 }
@@ -90,7 +100,7 @@ static void wasm__lower_vec_tern(wasm__lower_t* t, uint32_t op) {
     wasm__lower_vec_result(t, x.home);
 }
 
-/* op is the _s variant; mask is the width of a lane less one. */
+/* op is the _ss variant; mask is the width of a lane less one. */
 static void wasm__lower_vec_shift(wasm__lower_t* t, uint32_t op, uint32_t mask) {
     wasm__operand_t count = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
@@ -99,6 +109,7 @@ static void wasm__lower_vec_shift(wasm__lower_t* t, uint32_t op, uint32_t mask) 
     uint32_t field = wasm__lower_use_v128(t, x.slot, 0);
 
     if (!is_imm) upper = wasm__lower_use(t, upper, 1);
+    if (t->acc.v128 == x.slot) op += 2u;
     wasm__lower_op(t, op + (uint32_t)is_imm, wasm__lower_pack(wasm__lower_dst(t, x.home), field, upper));
     wasm__lower_vec_result(t, x.home);
 }
@@ -113,6 +124,7 @@ static void wasm__lower_vec_test(wasm__lower_t* t, uint32_t op, uint8_t bits) {
     wasm__operand_t x = wasm__lower_pop(t);
     uint32_t field = wasm__lower_use_v128(t, x.slot, 0);
 
+    op += t->acc.v128 == x.slot;
     wasm__lower_op(t, op, wasm__lower_pack(wasm__lower_dst(t, x.home), field, 0));
     wasm__lower_def(t, x.home, WASM__ACC_INT);
     wasm__lower_push_temp(t);
@@ -181,7 +193,8 @@ static void wasm__lower_vec_shuffle(wasm__lower_t* t) {
     uint32_t field_x = wasm__lower_use_v128(t, x.slot, 0);
     uint32_t field_y = wasm__lower_use_v128(t, y.slot, 1);
 
-    wasm__lower_op(t, WASM__R_shuffle, wasm__lower_pack(wasm__lower_dst(t, x.home), field_x, field_y));
+    wasm__lower_op(t, WASM__R_shuffle_ss + wasm__lower_variant(t->acc.v128, x.slot, y.slot),
+                   wasm__lower_pack(wasm__lower_dst(t, x.home), field_x, field_y));
     wasm__lower_vec_words(t, t->r.ptr);
     t->r.ptr += 16;
     wasm__lower_vec_result(t, x.home);
@@ -217,6 +230,7 @@ static void wasm__lower_v128_load(wasm__lower_t* t, uint32_t memory, uint64_t of
 static void wasm__lower_v128_store(wasm__lower_t* t, uint32_t memory, uint64_t offset) {
     wasm__operand_t v = wasm__lower_pop(t);
     wasm__operand_t e = wasm__lower_pop(t);
+    uint32_t from_acc = t->acc.v128 == v.slot ? WASM__VEC_STORE_A : 0u;
     uint32_t value;
     uint32_t slot;
     uint32_t upper;
@@ -226,9 +240,10 @@ static void wasm__lower_v128_store(wasm__lower_t* t, uint32_t memory, uint64_t o
         slot = wasm__lower_slot(t, &e);
         value = wasm__lower_use_v128(t, v.slot, 1);
         wasm__lower_address_op(t, memory, wasm__lower_use(t, slot, 0), offset, 16, 0);
-        wasm__lower_op(t, WASM__R_v128_store_p, wasm__lower_pack(0, value, 0));
+        wasm__lower_op(t, WASM__R_v128_store_p + from_acc, wasm__lower_pack(0, value, 0));
     } else if (wasm__lower_is_indexed(t, &e, offset, 16)) {
-        uint32_t op = WASM__R_v128_store_x32_ss + (t->mem_64 ? 3u : 0u) + wasm__lower_variant(t->acc.i, e.slot, e.index);
+        uint32_t op = WASM__R_v128_store_x32_ss + from_acc + (t->mem_64 ? 3u : 0u) +
+                      wasm__lower_variant(t->acc.i, e.slot, e.index);
 
         value = wasm__lower_use_v128(t, v.slot, 0);
         slot = wasm__lower_use(t, e.slot, 1);
@@ -238,7 +253,7 @@ static void wasm__lower_v128_store(wasm__lower_t* t, uint32_t memory, uint64_t o
         mode = wasm__lower_address(t, &e, offset, 16, &slot, &upper);
         slot = slot == WASM__NO_SLOT ? 0u : wasm__lower_use(t, slot, 0);
         value = wasm__lower_use_v128(t, v.slot, 1);
-        wasm__lower_trap_op(t, WASM__R_v128_store_m32_s + mode, wasm__lower_pack(slot, value, upper));
+        wasm__lower_trap_op(t, WASM__R_v128_store_m32_s + from_acc + mode, wasm__lower_pack(slot, value, upper));
         if (mode == WASM__MODE_M64G) wasm__lower_word(t, offset);
     }
 }
@@ -499,15 +514,15 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op) {
         case 0x14:
             wasm__lower_vec_splat(t, subop);
             break;
-#define WASM__VEC_CASE(n, code)                           \
-        case code:                                        \
+#define WASM__VEC_CASE(n, code)                            \
+        case code:                                         \
             wasm__lower_vec_bin(t, WASM__R_##n##_ss, how); \
             break;
         WASM__R_SIMD_BINS(WASM__VEC_CASE)
 #undef WASM__VEC_CASE
-#define WASM__VEC_CASE(n, code)                   \
-        case code:                                \
-            wasm__lower_vec_un(t, WASM__R_##n);   \
+#define WASM__VEC_CASE(n, code)                     \
+        case code:                                  \
+            wasm__lower_vec_un(t, WASM__R_##n##_s); \
             break;
         WASM__R_SIMD_UNS(WASM__VEC_CASE)
 #undef WASM__VEC_CASE
@@ -517,15 +532,15 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op) {
             break;
         WASM__R_SIMD_TERNS(WASM__VEC_CASE)
 #undef WASM__VEC_CASE
-#define WASM__VEC_CASE(n, code)                                                         \
-        case code:                                                                      \
-            wasm__lower_vec_shift(t, WASM__R_##n##_s, (8u << (((code) >> 5) - 3u)) - 1u); \
+#define WASM__VEC_CASE(n, code)                                                          \
+        case code:                                                                       \
+            wasm__lower_vec_shift(t, WASM__R_##n##_ss, WASM__VEC_SHIFT_BITS(code) - 1u); \
             break;
         WASM__R_SIMD_SHIFTS(WASM__VEC_CASE)
 #undef WASM__VEC_CASE
-#define WASM__VEC_CASE(n, code)                                          \
-        case code:                                                       \
-            wasm__lower_vec_test(t, WASM__R_##n, wasm__simd_test_bits(code)); \
+#define WASM__VEC_CASE(n, code)                                                   \
+        case code:                                                                \
+            wasm__lower_vec_test(t, WASM__R_##n##_s, wasm__simd_test_bits(code)); \
             break;
         WASM__R_SIMD_TESTS(WASM__VEC_CASE)
 #undef WASM__VEC_CASE
@@ -534,4 +549,5 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op) {
             break;
     }
 }
+#undef WASM__VEC_STORE_A
 #endif /* WASM_REGISTER_VM */

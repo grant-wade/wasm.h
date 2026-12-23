@@ -35,24 +35,6 @@
 
 #if WASM_REGISTER_VM
 
-/* How handlers reach the next one; WASM_VM_DISPATCH forces a choice. */
-#define WASM__DISPATCH_TAIL 1   /* functions that tail call each other */
-#define WASM__DISPATCH_GOTO 2   /* labels of one function, reached by computed goto */
-#define WASM__DISPATCH_SWITCH 3 /* cases of one switch, in standard C */
-#ifdef WASM_VM_DISPATCH
-#define WASM__DISPATCH_MODE WASM_VM_DISPATCH
-#elif defined(__has_attribute) && !defined(_WIN32) && (defined(__aarch64__) || defined(__x86_64__))
-#if __has_attribute(musttail) && __has_attribute(preserve_none)
-#define WASM__DISPATCH_MODE WASM__DISPATCH_TAIL
-#else
-#define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
-#endif
-#elif defined(__GNUC__) || defined(__clang__)
-#define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
-#else
-#define WASM__DISPATCH_MODE WASM__DISPATCH_SWITCH
-#endif
-
 #if defined(__GNUC__) || defined(__clang__)
 #define WASM__UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define WASM__KEEP_LOOP(p) __asm__ volatile("" : "+r"(p))
@@ -486,7 +468,12 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
 }
 
 /* Handlers share pc, fp (slot 0 of the frame), cf (its record), mem and msize (memory 0), and the accumulators a
- * (i32, i64, and references), fa (f64), and sa (f32). */
+ * (i32, i64, and references), fa (f64), sa (f32), and with WASM__VEC_ACC va (v128). */
+#if WASM__VEC_ACC
+#define WASM__CLEAR_VEC() va = WASM__VEC_SPLAT8(0)
+#else
+#define WASM__CLEAR_VEC() ((void)0)
+#endif
 #define WASM__W0 ((uint16_t)w)
 #define WASM__W1 ((uint16_t)(w >> 16))
 #define WASM__W2 ((uint16_t)(w >> 32))
@@ -494,6 +481,14 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
 #define WASM__WU ((uint32_t)(w >> 32))
 #define WASM__WI ((int64_t)w >> 32)
 #define WASM__U(i) (fp[i].u64)
+
+/* Read and write the v128 in slot i and the next one. */
+#define WASM__VL(i) wasm__vec_load((const uint8_t*)&fp[i])
+#if WASM__VEC_ACC
+#define WASM__VS(i, v) wasm__vec_store((uint8_t*)&fp[i], va = (v))
+#else
+#define WASM__VS(i, v) wasm__vec_store((uint8_t*)&fp[i], v)
+#endif
 
 #define WASM__SET_i(i, v) WASM__U(i) = a = (v)
 #define WASM__SET_f32(i, v) (sa = (v), wasm__slot_set_f32(&fp[i], sa))
@@ -557,6 +552,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         low_ = (uint32_t)a;                      \
         memcpy(&fa, &a, 8);                      \
         memcpy(&sa, &low_, 4);                   \
+        WASM__CLEAR_VEC();                       \
     } while (0)
 /* Starts callee, whose frame cf and fp are at. */
 #define WASM__START()                                               \
@@ -579,6 +575,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         WASM__LOAD_FRAME();    \
         fa = 0;                \
         sa = 0;                \
+        WASM__CLEAR_VEC();     \
         WASM__POLL();          \
         WASM__DISPATCH();      \
     } while (0)
@@ -606,6 +603,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         a = 0;                                                                   \
         fa = 0;                                                                  \
         sa = 0;                                                                  \
+        WASM__CLEAR_VEC();                                                       \
         WASM__NEXT(len);                                                         \
     }
 
@@ -642,9 +640,9 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
 #define WASM__RUN_CC __attribute__((preserve_none))
 #define WASM__RUN_PARAMS                                                                                      \
     const uint64_t *pc, wasm__slot_t *fp, wasm__call_frame_t *cf, uint8_t *mem, uint64_t msize,               \
-        wasm_runtime_t *rt, uint64_t a, double fa, float sa
-#define WASM__RUN_ARGS pc, fp, cf, mem, msize, rt, a, fa, sa
-#define WASM__UNUSED_ARGS() ((void)pc, (void)fp, (void)cf, (void)mem, (void)msize, (void)rt, (void)a, (void)fa, (void)sa)
+        wasm_runtime_t *rt, uint64_t a, double fa, float sa, wasm__vec_t va
+#define WASM__RUN_ARGS pc, fp, cf, mem, msize, rt, a, fa, sa, va
+#define WASM__UNUSED_ARGS() ((void)pc, (void)fp, (void)cf, (void)mem, (void)msize, (void)rt, (void)a, (void)fa, (void)sa, (void)va)
 typedef WASM__RUN_CC void (*wasm__handler_t)(WASM__RUN_PARAMS);
 #define WASM__DISPATCH() __attribute__((musttail)) return ((wasm__handler_t)(uintptr_t)pc[0])(WASM__RUN_ARGS)
 #define WASM__STOP() __attribute__((musttail)) return wasm__run_stop(WASM__RUN_ARGS)
@@ -730,6 +728,9 @@ static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm
     uint64_t a;
     double fa;
     float sa;
+#if WASM__VEC_ACC
+    wasm__vec_t va;
+#endif
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
 
     if (!rt) return labels;
@@ -777,10 +778,11 @@ static WASM__NOINLINE void wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t
     uint64_t a;
     double fa;
     float sa;
+    wasm__vec_t va;
 
     WASM__LOAD_MEMORY();
     WASM__LOAD_RESULT();
-    ((wasm__handler_t)(uintptr_t)pc[0])(pc, rt->exec->stack + cf->base, cf, mem, msize, rt, a, fa, sa);
+    ((wasm__handler_t)(uintptr_t)pc[0])(pc, rt->exec->stack + cf->base, cf, mem, msize, rt, a, fa, sa, va);
 }
 #undef WASM__RUN_CC
 #undef WASM__RUN_PARAMS
@@ -846,6 +848,9 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__SET_b32
 #undef WASM__SET_b64
 #undef WASM__MOVE_V128
+#undef WASM__VS
+#undef WASM__VL
+#undef WASM__CLEAR_VEC
 #undef WASM__U
 #undef WASM__WI
 #undef WASM__WU

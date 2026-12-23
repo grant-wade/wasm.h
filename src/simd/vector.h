@@ -512,9 +512,9 @@ WASM_INLINE __m128i wasm__sse_cvtepu32_ps(__m128i x) {
 }
 
 WASM_INLINE __m128i wasm__sse_cvtepu32_pd(__m128i x) {
-    __m128i exponent = _mm_set1_epi32(0x43300000);
+    __m128d biased = _mm_castsi128_pd(_mm_unpacklo_epi32(x, _mm_set1_epi32(0x43300000)));
 
-    return _mm_castpd_si128(_mm_sub_pd(_mm_castsi128_pd(_mm_unpacklo_epi32(x, exponent)), _mm_set1_pd(4503599627370496.0)));
+    return _mm_castpd_si128(_mm_sub_pd(biased, _mm_set1_pd(4503599627370496.0)));
 }
 
 #define WASM__VEC_v128_bitselect(x, y, z) wasm__sse_select_si128(z, x, y)
@@ -582,10 +582,10 @@ WASM_INLINE __m128i wasm__sse_extend_epi32(__m128i v) {
 #define WASM__VEC_f32x4_ne(x, y) _mm_castps_si128(_mm_cmpneq_ps(_mm_castsi128_ps(x), _mm_castsi128_ps(y)))
 #define WASM__VEC_f32x4_gt(x, y) _mm_castps_si128(_mm_cmplt_ps(_mm_castsi128_ps(y), _mm_castsi128_ps(x)))
 #define WASM__VEC_f32x4_ge(x, y) _mm_castps_si128(_mm_cmple_ps(_mm_castsi128_ps(y), _mm_castsi128_ps(x)))
-#define WASM__VEC_f64x2_eq(x, y) FPD(_mm_cmpeq_pd(PD(x), PD(y)))
-#define WASM__VEC_f64x2_ne(x, y) FPD(_mm_cmpneq_pd(PD(x), PD(y)))
-#define WASM__VEC_f64x2_gt(x, y) FPD(_mm_cmplt_pd(PD(y), PD(x)))
-#define WASM__VEC_f64x2_ge(x, y) FPD(_mm_cmple_pd(PD(y), PD(x)))
+#define WASM__VEC_f64x2_eq(x, y) _mm_castpd_si128(_mm_cmpeq_pd(_mm_castsi128_pd(x), _mm_castsi128_pd(y)))
+#define WASM__VEC_f64x2_ne(x, y) _mm_castpd_si128(_mm_cmpneq_pd(_mm_castsi128_pd(x), _mm_castsi128_pd(y)))
+#define WASM__VEC_f64x2_gt(x, y) _mm_castpd_si128(_mm_cmplt_pd(_mm_castsi128_pd(y), _mm_castsi128_pd(x)))
+#define WASM__VEC_f64x2_ge(x, y) _mm_castpd_si128(_mm_cmple_pd(_mm_castsi128_pd(y), _mm_castsi128_pd(x)))
 #define WASM__VEC_v128_and(x, y) _mm_and_si128(x, y)
 #define WASM__VEC_v128_andnot(x, y) _mm_andnot_si128(y, x)
 #define WASM__VEC_v128_or(x, y) _mm_or_si128(x, y)
@@ -653,20 +653,24 @@ WASM_INLINE __m128i wasm__sse_extend_epi32(__m128i v) {
 #define WASM__VEC_f32x4_max(x, y) wasm__sse_max_f32x4(x, y)
 #define WASM__VEC_f32x4_pmin(x, y) _mm_castps_si128(_mm_min_ps(_mm_castsi128_ps(y), _mm_castsi128_ps(x)))
 #define WASM__VEC_f32x4_pmax(x, y) _mm_castps_si128(_mm_max_ps(_mm_castsi128_ps(y), _mm_castsi128_ps(x)))
-#define WASM__VEC_f64x2_add(x, y) wasm__vec_f64_or2(0xF0u, FPD(_mm_add_pd(PD(x), PD(y))), x, y)
-#define WASM__VEC_f64x2_sub(x, y) wasm__vec_f64_or2(0xF1u, FPD(_mm_sub_pd(PD(x), PD(y))), x, y)
-#define WASM__VEC_f64x2_mul(x, y) wasm__vec_f64_or2(0xF2u, FPD(_mm_mul_pd(PD(x), PD(y))), x, y)
-#define WASM__VEC_f64x2_div(x, y) wasm__vec_f64_or2(0xF3u, FPD(_mm_div_pd(PD(x), PD(y))), x, y)
+#define WASM__VEC_f64x2_add(x, y) \
+    wasm__vec_f64_or2(0xF0u, _mm_castpd_si128(_mm_add_pd(_mm_castsi128_pd(x), _mm_castsi128_pd(y))), x, y)
+#define WASM__VEC_f64x2_sub(x, y) \
+    wasm__vec_f64_or2(0xF1u, _mm_castpd_si128(_mm_sub_pd(_mm_castsi128_pd(x), _mm_castsi128_pd(y))), x, y)
+#define WASM__VEC_f64x2_mul(x, y) \
+    wasm__vec_f64_or2(0xF2u, _mm_castpd_si128(_mm_mul_pd(_mm_castsi128_pd(x), _mm_castsi128_pd(y))), x, y)
+#define WASM__VEC_f64x2_div(x, y) \
+    wasm__vec_f64_or2(0xF3u, _mm_castpd_si128(_mm_div_pd(_mm_castsi128_pd(x), _mm_castsi128_pd(y))), x, y)
 #define WASM__VEC_f64x2_min(x, y) wasm__sse_min_f64x2(x, y)
 #define WASM__VEC_f64x2_max(x, y) wasm__sse_max_f64x2(x, y)
-#define WASM__VEC_f64x2_pmin(x, y) FPD(_mm_min_pd(PD(y), PD(x)))
-#define WASM__VEC_f64x2_pmax(x, y) FPD(_mm_max_pd(PD(y), PD(x)))
+#define WASM__VEC_f64x2_pmin(x, y) _mm_castpd_si128(_mm_min_pd(_mm_castsi128_pd(y), _mm_castsi128_pd(x)))
+#define WASM__VEC_f64x2_pmax(x, y) _mm_castpd_si128(_mm_max_pd(_mm_castsi128_pd(y), _mm_castsi128_pd(x)))
 #define WASM__VEC_i16x8_relaxed_dot(x, y) \
     _mm_add_epi16(_mm_mullo_epi16(WASM__SSE_EVEN_S8(x), WASM__SSE_EVEN_S8(y)), _mm_mullo_epi16(_mm_srai_epi16(x, 8), \
     _mm_srai_epi16(y, 8)))
 #define WASM__VEC_v128_not(x) WASM__VEC_NOT(x)
-#define WASM__VEC_f32x4_demote(x) wasm__vec_f32_or(0x5Eu, _mm_castps_si128(_mm_cvtpd_ps(PD(x))), x)
-#define WASM__VEC_f64x2_promote(x) wasm__vec_f64_or(0x5Fu, FPD(_mm_cvtps_pd(_mm_castsi128_ps(x))), x)
+#define WASM__VEC_f32x4_demote(x) wasm__vec_f32_or(0x5Eu, _mm_castps_si128(_mm_cvtpd_ps(_mm_castsi128_pd(x))), x)
+#define WASM__VEC_f64x2_promote(x) wasm__vec_f64_or(0x5Fu, _mm_castpd_si128(_mm_cvtps_pd(_mm_castsi128_ps(x))), x)
 #define WASM__VEC_i8x16_abs(x) _mm_min_epu8(x, _mm_sub_epi8(_mm_setzero_si128(), x))
 #define WASM__VEC_i8x16_neg(x) _mm_sub_epi8(_mm_setzero_si128(), x)
 #define WASM__VEC_i8x16_popcnt(x) wasm__sse_popcnt_epi8(x)
@@ -703,29 +707,31 @@ WASM_INLINE __m128i wasm__sse_extend_epi32(__m128i v) {
 #define WASM__VEC_f32x4_abs(x) _mm_castps_si128(wasm__sse_abs_ps(_mm_castsi128_ps(x)))
 #define WASM__VEC_f32x4_neg(x) _mm_castps_si128(wasm__sse_neg_ps(_mm_castsi128_ps(x)))
 #define WASM__VEC_f32x4_sqrt(x) wasm__vec_f32_or(0xE3u, _mm_castps_si128(_mm_sqrt_ps(_mm_castsi128_ps(x))), x)
-#define WASM__VEC_f64x2_abs(x) FPD(wasm__sse_abs_pd(PD(x)))
-#define WASM__VEC_f64x2_neg(x) FPD(wasm__sse_neg_pd(PD(x)))
-#define WASM__VEC_f64x2_sqrt(x) wasm__vec_f64_or(0xEFu, FPD(_mm_sqrt_pd(PD(x))), x)
+#define WASM__VEC_f64x2_abs(x) _mm_castpd_si128(wasm__sse_abs_pd(_mm_castsi128_pd(x)))
+#define WASM__VEC_f64x2_neg(x) _mm_castpd_si128(wasm__sse_neg_pd(_mm_castsi128_pd(x)))
+#define WASM__VEC_f64x2_sqrt(x) wasm__vec_f64_or(0xEFu, _mm_castpd_si128(_mm_sqrt_pd(_mm_castsi128_pd(x))), x)
 #define WASM__VEC_i32x4_trunc_sat_f32x4_s(x) wasm__sse_trunc_sat_s(_mm_castsi128_ps(x))
 #define WASM__VEC_i32x4_trunc_sat_f32x4_u(x) wasm__sse_trunc_sat_u(_mm_castsi128_ps(x))
 #define WASM__VEC_f32x4_convert_i32x4_s(x) _mm_castps_si128(_mm_cvtepi32_ps(x))
 #define WASM__VEC_f32x4_convert_i32x4_u(x) wasm__sse_cvtepu32_ps(x)
 #define WASM__VEC_i32x4_trunc_sat_f64x2_s(x) wasm__vec_call1(0xFCu, x)
 #define WASM__VEC_i32x4_trunc_sat_f64x2_u(x) wasm__vec_call1(0xFDu, x)
-#define WASM__VEC_f64x2_convert_low_i32x4_s(x) FPD(_mm_cvtepi32_pd(x))
+#define WASM__VEC_f64x2_convert_low_i32x4_s(x) _mm_castpd_si128(_mm_cvtepi32_pd(x))
 #define WASM__VEC_f64x2_convert_low_i32x4_u(x) wasm__sse_cvtepu32_pd(x)
-#define WASM__VEC_i8x16_shl(x, n) _mm_and_si128(_mm_sll_epi16(x, CNT(n)), _mm_set1_epi8((char)(0xFFu << (n))))
+#define WASM__VEC_i8x16_shl(x, n) \
+    _mm_and_si128(_mm_sll_epi16(x, WASM__SSE_COUNT(n)), _mm_set1_epi8((char)(0xFFu << (n))))
 #define WASM__VEC_i8x16_shr_s(x, n) wasm__sse_sra_epi8(x, n)
-#define WASM__VEC_i8x16_shr_u(x, n) _mm_and_si128(_mm_srl_epi16(x, CNT(n)), _mm_set1_epi8((char)(0xFFu >> (n))))
-#define WASM__VEC_i16x8_shl(x, n) _mm_sll_epi16(x, CNT(n))
-#define WASM__VEC_i16x8_shr_s(x, n) _mm_sra_epi16(x, CNT(n))
-#define WASM__VEC_i16x8_shr_u(x, n) _mm_srl_epi16(x, CNT(n))
-#define WASM__VEC_i32x4_shl(x, n) _mm_sll_epi32(x, CNT(n))
-#define WASM__VEC_i32x4_shr_s(x, n) _mm_sra_epi32(x, CNT(n))
-#define WASM__VEC_i32x4_shr_u(x, n) _mm_srl_epi32(x, CNT(n))
-#define WASM__VEC_i64x2_shl(x, n) _mm_sll_epi64(x, CNT(n))
+#define WASM__VEC_i8x16_shr_u(x, n) \
+    _mm_and_si128(_mm_srl_epi16(x, WASM__SSE_COUNT(n)), _mm_set1_epi8((char)(0xFFu >> (n))))
+#define WASM__VEC_i16x8_shl(x, n) _mm_sll_epi16(x, WASM__SSE_COUNT(n))
+#define WASM__VEC_i16x8_shr_s(x, n) _mm_sra_epi16(x, WASM__SSE_COUNT(n))
+#define WASM__VEC_i16x8_shr_u(x, n) _mm_srl_epi16(x, WASM__SSE_COUNT(n))
+#define WASM__VEC_i32x4_shl(x, n) _mm_sll_epi32(x, WASM__SSE_COUNT(n))
+#define WASM__VEC_i32x4_shr_s(x, n) _mm_sra_epi32(x, WASM__SSE_COUNT(n))
+#define WASM__VEC_i32x4_shr_u(x, n) _mm_srl_epi32(x, WASM__SSE_COUNT(n))
+#define WASM__VEC_i64x2_shl(x, n) _mm_sll_epi64(x, WASM__SSE_COUNT(n))
 #define WASM__VEC_i64x2_shr_s(x, n) wasm__sse_sra_epi64(x, n)
-#define WASM__VEC_i64x2_shr_u(x, n) _mm_srl_epi64(x, CNT(n))
+#define WASM__VEC_i64x2_shr_u(x, n) _mm_srl_epi64(x, WASM__SSE_COUNT(n))
 #define WASM__VEC_v128_any_true(x) (_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_setzero_si128())) != 0xFFFF)
 #define WASM__VEC_i8x16_all_true(x) (_mm_movemask_epi8(_mm_cmpeq_epi8(x, _mm_setzero_si128())) == 0)
 #define WASM__VEC_i8x16_bitmask(x) ((uint32_t)_mm_movemask_epi8(x))
@@ -734,7 +740,7 @@ WASM_INLINE __m128i wasm__sse_extend_epi32(__m128i v) {
 #define WASM__VEC_i32x4_all_true(x) (_mm_movemask_epi8(_mm_cmpeq_epi32(x, _mm_setzero_si128())) == 0)
 #define WASM__VEC_i32x4_bitmask(x) ((uint32_t)_mm_movemask_ps(_mm_castsi128_ps(x)))
 #define WASM__VEC_i64x2_all_true(x) (_mm_movemask_epi8(wasm__sse_cmpeq_epi64(x, _mm_setzero_si128())) == 0)
-#define WASM__VEC_i64x2_bitmask(x) ((uint32_t)_mm_movemask_pd(PD(x)))
+#define WASM__VEC_i64x2_bitmask(x) ((uint32_t)_mm_movemask_pd(_mm_castsi128_pd(x)))
 #endif
 
 #if defined(WASM__SIMD_USE_NEON) || defined(WASM__SIMD_USE_SSE2)

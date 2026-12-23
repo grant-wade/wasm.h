@@ -68,6 +68,7 @@ typedef struct wasm__accs_t {
     uint32_t i;
     uint32_t f64;
     uint32_t f32;
+    uint32_t v128; /* the first of two */
 } wasm__accs_t;
 
 enum {

@@ -5,6 +5,27 @@
 #include "../internal/slot.h"
 
 #if WASM_REGISTER_VM
+/* How handlers reach the next one; WASM_VM_DISPATCH forces a choice. */
+#define WASM__DISPATCH_TAIL 1   /* functions that tail call each other */
+#define WASM__DISPATCH_GOTO 2   /* labels of one function, reached by computed goto */
+#define WASM__DISPATCH_SWITCH 3 /* cases of one switch, in standard C */
+#ifdef WASM_VM_DISPATCH
+#define WASM__DISPATCH_MODE WASM_VM_DISPATCH
+#elif defined(__has_attribute) && !defined(_WIN32) && (defined(__aarch64__) || defined(__x86_64__))
+#if __has_attribute(musttail) && __has_attribute(preserve_none)
+#define WASM__DISPATCH_MODE WASM__DISPATCH_TAIL
+#else
+#define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+#define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
+#else
+#define WASM__DISPATCH_MODE WASM__DISPATCH_SWITCH
+#endif
+
+/* Whether handlers keep the last v128 result in a vector register. */
+#define WASM__VEC_ACC (WASM__DISPATCH_MODE == WASM__DISPATCH_TAIL)
+
 /* Runs an instruction for a WASM__C_OP: fp is slot 0 of the top frame of rt->exec, and pc is at the op. It may collect
  * and move the stacks. */
 typedef wasm_error_t (*wasm__c_op_t)(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);

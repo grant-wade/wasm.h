@@ -213,6 +213,7 @@ WASM__OP(mem_size) {
     WASM__U(WASM__W0) = a = wasm__memory_pages(rt->memory0);
     fa = 0;
     sa = 0;
+    WASM__CLEAR_VEC();
     WASM__NEXT(2);
 }
 WASM__OP(mem_size_n) {
@@ -220,6 +221,7 @@ WASM__OP(mem_size_n) {
     WASM__U(WASM__W0) = a = wasm__memory_pages((const wasm_memory_t*)(uintptr_t)pc[2]);
     fa = 0;
     sa = 0;
+    WASM__CLEAR_VEC();
     WASM__NEXT(3);
 }
 WASM__C_OP(mem_grow, wasm__run_grow, 2)
