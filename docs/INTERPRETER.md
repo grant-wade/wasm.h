@@ -44,10 +44,10 @@ Handler bodies are written once and build three ways, which `WASM_VM_DISPATCH` o
 | Mode | Handlers | Default for |
 | --- | --- | --- |
 | 1, `tail` | Functions that tail call each other | GCC and Clang with `musttail` and `preserve_none` on arm64 and x86-64, except GCC on Windows |
-| 2, `goto` | Labels reached by computed goto | Other versions and targets of GCC |
+| 2, `goto` | Labels reached by computed goto | Other versions of GCC on arm64, and of Clang on arm64 and x86-64 |
 | 3, `switch` | Cases of a switch | Other compilers, versions, and targets |
 
-With optimization, `run.c` compiles in seconds with `tail` and `switch`, except for half a minute with MSVC, and in one to three minutes with `goto`.
+With optimization, a translation unit with the implementation compiles in under half a minute with `tail` and `switch`, in about half a minute with MSVC, and in up to several minutes with `goto`, depending on the target.
 
 With `switch`, handlers of the same kind share the code they end with (`WASM__SHARES_CODE`), and the vector and atomic ones are in a second function, `wasm__run_vector_loop`. MSVC's compile time grows faster than the size of a function, and warning C4883, which `cbuild` turns on, reports one too large to optimize.
 

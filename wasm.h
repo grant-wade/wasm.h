@@ -13591,7 +13591,7 @@ WASM_PRIVATE wasm__exec_stack_t* wasm__next_live_stack(const wasm_runtime_t* rt,
 #endif
 #endif
 #ifndef WASM__DISPATCH_MODE
-#if defined(__GNUC__) && !defined(__clang__)
+#if (defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))) || (defined(__x86_64__) && defined(__clang__))
 #define WASM__DISPATCH_MODE WASM__DISPATCH_GOTO
 #else
 #define WASM__DISPATCH_MODE WASM__DISPATCH_SWITCH
@@ -30517,13 +30517,14 @@ WASM_PRIVATE wasm_error_t wasm__run_atomic_wait(wasm_runtime_t* rt, wasm__slot_t
 #endif
 
 
+/* WASM__OPAQUE(p) makes the compiler treat the variable p as one it knows nothing about. */
 #if defined(__GNUC__) || defined(__clang__)
 #define WASM__UNLIKELY(x) __builtin_expect(!!(x), 0)
-#define WASM__KEEP_LOOP(p) __asm__ volatile("" : "+r"(p))
+#define WASM__OPAQUE(p) __asm__ volatile("" : "+r"(p))
 #define WASM__UNREACHABLE() __builtin_unreachable()
 #else
 #define WASM__UNLIKELY(x) (x)
-#define WASM__KEEP_LOOP(p) ((void)0)
+#define WASM__OPAQUE(p) ((void)0)
 #if defined(_MSC_VER)
 #define WASM__UNREACHABLE() __assume(0)
 #else
@@ -31096,7 +31097,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
             zero_[0].u64 = 0;                                       \
             zero_[1].u64 = 0;                                       \
             zero_ += 2;                                             \
-            WASM__KEEP_LOOP(zero_);                                 \
+            WASM__OPAQUE(zero_);                                 \
         }                                                           \
         pc = callee->ops;                                           \
         WASM__POLL();                                               \
@@ -32489,7 +32490,7 @@ WASM__OP(new_fixed) {
         const uint64_t pattern_ = (pattern);              \
         for (; fill_ < end_; fill_ += sizeof(pattern_)) { \
             memcpy(fill_, &pattern_, sizeof(pattern_));   \
-            WASM__KEEP_LOOP(fill_);                       \
+            WASM__OPAQUE(fill_);                       \
         }                                                 \
     } while (0)
 WASM__OP(new_0) {
@@ -33072,11 +33073,14 @@ WASM__LANE_ACCESSES(64, 3, wasm__v128_bits64(p))
 #define WASM__ATOMIC_RMW(T, name, kind, v) wasm__run_atomic_rmw(p, (uint32_t)sizeof(T), kind, v)
 #endif
 
+/* Without WASM__OPAQUE, GCC 16.2 loads the old value into the register that holds the address, and goes on to use it. */
 #define WASM__ATOMIC_RMW_OP(op, bits, T, name, kind)                              \
     WASM__OP(op##bits) {                                                          \
         const uint64_t w = pc[1];                                                 \
-        uint8_t* const p = (uint8_t*)(uintptr_t)a;                                \
-        const uint64_t old = WASM__ATOMIC_RMW(T, name, kind, WASM__U(WASM__W1));  \
+        uint8_t* p = (uint8_t*)(uintptr_t)a;                                      \
+        uint64_t old;                                                             \
+        WASM__OPAQUE(p);                                                          \
+        old = WASM__ATOMIC_RMW(T, name, kind, WASM__U(WASM__W1));                 \
         WASM__SET_i(WASM__W0, old);                                               \
         WASM__NEXT(2);                                                            \
     }
@@ -33249,7 +33253,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__W1
 #undef WASM__W0
 #undef WASM__UNREACHABLE
-#undef WASM__KEEP_LOOP
+#undef WASM__OPAQUE
 #undef WASM__UNLIKELY
 
 /* Stores args in the parameters of the frame on top of rt->exec. */

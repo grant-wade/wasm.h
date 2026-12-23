@@ -10,11 +10,14 @@
 #define WASM__ATOMIC_RMW(T, name, kind, v) wasm__run_atomic_rmw(p, (uint32_t)sizeof(T), kind, v)
 #endif
 
+/* Without WASM__OPAQUE, GCC 16.2 loads the old value into the register that holds the address, and goes on to use it. */
 #define WASM__ATOMIC_RMW_OP(op, bits, T, name, kind)                              \
     WASM__OP(op##bits) {                                                          \
         const uint64_t w = pc[1];                                                 \
-        uint8_t* const p = (uint8_t*)(uintptr_t)a;                                \
-        const uint64_t old = WASM__ATOMIC_RMW(T, name, kind, WASM__U(WASM__W1));  \
+        uint8_t* p = (uint8_t*)(uintptr_t)a;                                      \
+        uint64_t old;                                                             \
+        WASM__OPAQUE(p);                                                          \
+        old = WASM__ATOMIC_RMW(T, name, kind, WASM__U(WASM__W1));                 \
         WASM__SET_i(WASM__W0, old);                                               \
         WASM__NEXT(2);                                                            \
     }

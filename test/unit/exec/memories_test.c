@@ -5,7 +5,7 @@
 #include "../../../src/simd/vector.h"
 #endif
 
-/* Locals that make a frame larger than what an op of the register VM can name. */
+/* Locals that make a frame larger than what an op's fields can name. */
 #define WIDE_LOCALS 70000u
 
 /* A module with one function, "f", whose locals after its parameters are filler i64s and num_locals of types. */

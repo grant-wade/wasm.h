@@ -33,13 +33,14 @@
 #endif
 
 
+/* WASM__OPAQUE(p) makes the compiler treat the variable p as one it knows nothing about. */
 #if defined(__GNUC__) || defined(__clang__)
 #define WASM__UNLIKELY(x) __builtin_expect(!!(x), 0)
-#define WASM__KEEP_LOOP(p) __asm__ volatile("" : "+r"(p))
+#define WASM__OPAQUE(p) __asm__ volatile("" : "+r"(p))
 #define WASM__UNREACHABLE() __builtin_unreachable()
 #else
 #define WASM__UNLIKELY(x) (x)
-#define WASM__KEEP_LOOP(p) ((void)0)
+#define WASM__OPAQUE(p) ((void)0)
 #if defined(_MSC_VER)
 #define WASM__UNREACHABLE() __assume(0)
 #else
@@ -612,7 +613,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
             zero_[0].u64 = 0;                                       \
             zero_[1].u64 = 0;                                       \
             zero_ += 2;                                             \
-            WASM__KEEP_LOOP(zero_);                                 \
+            WASM__OPAQUE(zero_);                                 \
         }                                                           \
         pc = callee->ops;                                           \
         WASM__POLL();                                               \
@@ -1088,7 +1089,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__W1
 #undef WASM__W0
 #undef WASM__UNREACHABLE
-#undef WASM__KEEP_LOOP
+#undef WASM__OPAQUE
 #undef WASM__UNLIKELY
 
 /* Stores args in the parameters of the frame on top of rt->exec. */
