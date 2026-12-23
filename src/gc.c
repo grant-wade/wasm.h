@@ -17,8 +17,7 @@
 #include "internal/alloc.h"
 #include <string.h>
 
-/* The marked objects, and exceptions and continuations not yet scanned; explicit stacks keep deep object graphs off
- * the C stack. */
+/* The marked objects, and the marked exceptions and continuations not yet scanned. */
 typedef struct wasm__gc_mark_stack_t {
     wasm_runtime_t* rt;
     wasm_gc_header_t** items; /* marked objects, of which the first scanned have been scanned */

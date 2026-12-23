@@ -341,8 +341,8 @@ WASM__NEW_SLOW(array_new0_slow, wasm__run_array_new0_slow, 4)
     if (WASM__UNLIKELY(!object)) WASM__HAND_TO(slow);                                                            \
     wasm__gc_track(rt, (wasm_gc_header_t*)(void*)object, (const wasm_comptype_t*)(uintptr_t)pc[2], (uint32_t)pc[3], \
                    (obj_kind), (size))
-/* Copies the slot that the 32 bits at field name to the offset they name. An 8-byte copy serves fields of every size
- * because the ones after it are copied later. */
+/* Copies the slot field names to the offset it names, and 8 bytes for a field of any size: fields must be put in the
+ * order of their offsets. */
 #define WASM__PUT_FIELD(field)                                                          \
     do {                                                                                \
         const uint32_t field_ = (uint32_t)(field);                                      \
