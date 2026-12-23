@@ -7,12 +7,13 @@
 /* Ops that each run a straight-line sequence of instructions left in place after their first
  * opcode word: name, first instruction's opcode, instructions run, and word offset of the last.
  * L is local.get, C i32.const, J i64.const, D f64.const, V v128.const, S local.set, T local.tee,
- * BIN and I64BIN an i32 or i64 binary or comparison that cannot trap, CMP an i32 comparison,
+ * BIN and I64BIN an i32 or i64 binary or comparison that cannot trap, CMP and I64CMP a comparison,
  * F64BIN an f64 add, sub, mul, or div, SIMD_BIN a WASM__OP_SIMD_BINARY instruction, BRIF br_if,
  * LOAD32 a 4-byte zero-extending load, LOAD64 an 8-byte load, STORE32 a 4-byte store, and STORE64
  * an 8-byte store; LC_LOADn runs an i32.add between the constant and the load. ADD, AND, XOR,
- * SHL, SHR_U, ROTL, and MUL are those instructions on i64 after J and on i32 otherwise, and
- * STRUCT_GET is struct.get, struct.get_s, or struct.get_u. */
+ * SHL, SHR_U, ROTL, and MUL are those instructions on i64 after J and on i32 otherwise, I64ADD is
+ * i64.add, EXT is i64.extend_i32_u, M64 marks an access to a 64-bit memory, MEMORY_COPY is
+ * WASM__OP_MEMORY_COPY0, and STRUCT_GET is struct.get, struct.get_s, or struct.get_u. */
 #define WASM__FUSED_OPS(X)          \
     X(LC_ADD, 0x20, 3, 4)           \
     X(LC_AND, 0x20, 3, 4)           \
@@ -43,6 +44,7 @@
     X(S_L, 0x21, 2, 2)              \
     X(T_L, 0x22, 2, 2)              \
     X(T_BRIF_LOOP, 0x22, 2, 2)      \
+    X(C_CMP_IF, 0x41, 3, 3)         \
     X(C_CMP_BRIF, 0x41, 3, 3)       \
     X(C_CMP_BRIF_LOOP, 0x41, 3, 3)  \
     X(L_CMP_BRIF, 0x20, 3, 3)       \
@@ -64,7 +66,21 @@
     X(LL_F64BIN, 0x20, 3, 4)        \
     X(D_F64BIN, 0x44, 2, 3)         \
     X(J_ADD, 0x42, 2, 3)            \
+    X(J_MUL, 0x42, 2, 3)            \
     X(J_I64BIN, 0x42, 2, 3)         \
+    X(J_MEMORY_COPY, 0x42, 2, 3)    \
+    X(L_I64ADD, 0x20, 2, 2)         \
+    X(LL_I64ADD, 0x20, 3, 4)        \
+    X(LL_I64CMP_IF, 0x20, 4, 5)     \
+    X(LJ_ADD, 0x20, 3, 5)           \
+    X(LJ_ADD_S, 0x20, 4, 6)         \
+    X(LJ_MUL_I64ADD, 0x20, 4, 6)    \
+    X(LJ_I64CMP_IF, 0x20, 4, 6)     \
+    X(EXT_J_MUL_I64ADD, 0xAD, 4, 5) \
+    X(L_M64_LOAD32, 0x20, 2, 2)     \
+    X(L_M64_LOAD64, 0x20, 2, 2)     \
+    X(L_M64_LOAD8U, 0x20, 2, 2)     \
+    X(L_M64_STORE64, 0x20, 2, 2)    \
     X(LJ_AND, 0x20, 3, 5)           \
     X(LJ_MUL, 0x20, 3, 5)           \
     X(LJ_SHR_U, 0x20, 3, 5)         \
@@ -76,6 +92,11 @@
     X(L_T, 0x20, 2, 2)              \
     X(L_STRUCT_GET, 0x20, 2, 2)     \
     X(V_SIMD_BIN, WASM__OP_V128_CONST, 2, 5)
+
+/* The scalar load and store opcodes, in order. */
+#define WASM__MEMORY_OPS(X)                                                                         \
+    X(0x28) X(0x29) X(0x2A) X(0x2B) X(0x2C) X(0x2D) X(0x2E) X(0x2F) X(0x30) X(0x31) X(0x32) X(0x33) \
+    X(0x34) X(0x35) X(0x36) X(0x37) X(0x38) X(0x39) X(0x3A) X(0x3B) X(0x3C) X(0x3D) X(0x3E)
 
 /* Translated opcodes beyond the core set. A branch descriptor is four words: target, arity,
  * stack height, and WASM__BRANCH_* flags with the handler labels to pop in the upper bits. */
@@ -125,6 +146,13 @@ enum {
     WASM__OP_V128_STORE,          /* offset; memory 0, 32-bit */
     WASM__OP_SIMD_MEMORY,         /* 0xFD subopcode, WASM__SIMD_ACCESS word, offset; memory 0, 32-bit */
     WASM__OP_SIMD_MEMORY_X,       /* 0xFD subopcode, WASM__SIMD_ACCESS word, memory index, offset low and high words */
+#define WASM__M64_ENUM(code) WASM__OP_M64_##code,
+    WASM__MEMORY_OPS(WASM__M64_ENUM) /* offset; memory 0, 64-bit */
+#undef WASM__M64_ENUM
+    WASM__OP_M64_V128_LOAD,       /* offset; memory 0, 64-bit */
+    WASM__OP_M64_V128_STORE,      /* offset; memory 0, 64-bit */
+    WASM__OP_MEMORY_COPY0,        /* bytecode offset of the immediates; memory 0 to memory 0 */
+    WASM__OP_MEMORY_FILL0,        /* bytecode offset of the immediates; memory 0 */
     WASM__OP_TRY_END,             /* ends a try or try_table */
     WASM__OP_END,                 /* ends the function body */
 #define WASM__FUSED_ENUM(name, first, units, last) WASM__OP_##name,

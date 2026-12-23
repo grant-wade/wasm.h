@@ -251,12 +251,24 @@ static int wasm__x_is_i64_bin(uint32_t op) {
     return (op >= 0x51 && op <= 0x5A) || (op >= 0x7C && op <= 0x7E) || (op >= 0x83 && op <= 0x8A);
 }
 
+static int wasm__x_is_i64_cmp(uint32_t op) {
+    return op >= 0x51 && op <= 0x5A;
+}
+
 static int wasm__x_is_load32(uint32_t op) {
     return op == 0x28 || op == 0x2A || op == 0x35;
 }
 
 static int wasm__x_is_load64(uint32_t op) {
     return op == 0x29 || op == 0x2B;
+}
+
+static int wasm__x_is_m64_load32(uint32_t op) {
+    return op == WASM__OP_M64_0x28 || op == WASM__OP_M64_0x2A || op == WASM__OP_M64_0x35;
+}
+
+static int wasm__x_is_m64_load64(uint32_t op) {
+    return op == WASM__OP_M64_0x29 || op == WASM__OP_M64_0x2B;
 }
 
 static int wasm__x_is_f64_bin(uint32_t op) {
@@ -297,6 +309,9 @@ static uint32_t wasm__x_fusion(const uint32_t* o, uint32_t len) {
         if (o[0] == 0x20 && wasm__x_is_f64_bin(o[1])) return WASM__OP_L_F64BIN;
         if (o[0] == 0x44 && wasm__x_is_f64_bin(o[1])) return WASM__OP_D_F64BIN;
         if (o[0] == 0x42 && o[1] == 0x7C) return WASM__OP_J_ADD;
+        if (o[0] == 0x42 && o[1] == 0x7E) return WASM__OP_J_MUL;
+        if (o[0] == 0x42 && o[1] == WASM__OP_MEMORY_COPY0) return WASM__OP_J_MEMORY_COPY;
+        if (o[0] == 0x20 && o[1] == 0x7C) return WASM__OP_L_I64ADD;
         if (o[0] == 0x42 && wasm__x_is_i64_bin(o[1])) return WASM__OP_J_I64BIN;
         if (o[0] == 0x20 && o[1] == 0x21) return WASM__OP_L_S;
         if (o[0] == 0x41 && o[1] == 0x21) return WASM__OP_C_S;
@@ -307,6 +322,10 @@ static uint32_t wasm__x_fusion(const uint32_t* o, uint32_t len) {
         if (o[0] == 0x20 && o[1] == 0x2D) return WASM__OP_L_LOAD8U;
         if (o[0] == 0x20 && (o[1] == 0x36 || o[1] == 0x38 || o[1] == 0x3E)) return WASM__OP_L_STORE32;
         if (o[0] == 0x20 && (o[1] == 0x37 || o[1] == 0x39)) return WASM__OP_L_STORE64;
+        if (o[0] == 0x20 && wasm__x_is_m64_load32(o[1])) return WASM__OP_L_M64_LOAD32;
+        if (o[0] == 0x20 && wasm__x_is_m64_load64(o[1])) return WASM__OP_L_M64_LOAD64;
+        if (o[0] == 0x20 && o[1] == WASM__OP_M64_0x2D) return WASM__OP_L_M64_LOAD8U;
+        if (o[0] == 0x20 && (o[1] == WASM__OP_M64_0x37 || o[1] == WASM__OP_M64_0x39)) return WASM__OP_L_M64_STORE64;
         if (o[0] == 0x6A && o[1] == 0x21) return WASM__OP_ADD_S;
         if (o[0] == 0x6A && o[1] == 0x22) return WASM__OP_ADD_T;
         if (o[0] == 0x21 && o[1] == 0x20) return WASM__OP_S_L;
@@ -321,10 +340,13 @@ static uint32_t wasm__x_fusion(const uint32_t* o, uint32_t len) {
         if (o[0] == 0x20 && o[1] == 0x20 && o[2] == 0x6A) return WASM__OP_LL_ADD;
         if (o[0] == 0x20 && o[1] == 0x20 && wasm__x_is_i32_bin(o[2])) return WASM__OP_LL_BIN;
         if (o[0] == 0x20 && o[1] == 0x20 && wasm__x_is_f64_bin(o[2])) return WASM__OP_LL_F64BIN;
+        if (o[0] == 0x20 && o[1] == 0x20 && o[2] == 0x7C) return WASM__OP_LL_I64ADD;
+        if (o[0] == 0x20 && o[1] == 0x42 && o[2] == 0x7C) return WASM__OP_LJ_ADD;
         if (o[0] == 0x20 && o[1] == 0x42 && o[2] == 0x83) return WASM__OP_LJ_AND;
         if (o[0] == 0x20 && o[1] == 0x42 && o[2] == 0x7E) return WASM__OP_LJ_MUL;
         if (o[0] == 0x20 && o[1] == 0x42 && o[2] == 0x88) return WASM__OP_LJ_SHR_U;
         if (o[0] == 0x20 && o[1] == 0x42 && wasm__x_is_i64_bin(o[2])) return WASM__OP_LJ_I64BIN;
+        if (o[0] == 0x41 && wasm__x_is_i32_cmp(o[1]) && o[2] == 0x04) return WASM__OP_C_CMP_IF;
         if (o[0] == 0x41 && wasm__x_is_i32_cmp(o[1]) && brif)
             return loop ? WASM__OP_C_CMP_BRIF_LOOP : WASM__OP_C_CMP_BRIF;
         if (o[0] == 0x20 && wasm__x_is_i32_cmp(o[1]) && brif)
@@ -337,6 +359,11 @@ static uint32_t wasm__x_fusion(const uint32_t* o, uint32_t len) {
         return 0;
     }
     if (o[0] == 0x20 && o[1] == 0x21 && o[2] == 0x20 && o[3] == 0x21) return WASM__OP_L_S_L_S;
+    if (o[0] == 0xAD && o[1] == 0x42 && o[2] == 0x7E && o[3] == 0x7C) return WASM__OP_EXT_J_MUL_I64ADD;
+    if (o[0] == 0x20 && o[1] == 0x42 && o[2] == 0x7C && o[3] == 0x21) return WASM__OP_LJ_ADD_S;
+    if (o[0] == 0x20 && o[1] == 0x42 && o[2] == 0x7E && o[3] == 0x7C) return WASM__OP_LJ_MUL_I64ADD;
+    if (o[0] == 0x20 && o[1] == 0x42 && wasm__x_is_i64_cmp(o[2]) && o[3] == 0x04) return WASM__OP_LJ_I64CMP_IF;
+    if (o[0] == 0x20 && o[1] == 0x20 && wasm__x_is_i64_cmp(o[2]) && o[3] == 0x04) return WASM__OP_LL_I64CMP_IF;
     if (o[0] != 0x20 || (o[1] != 0x20 && o[1] != 0x41)) return 0;
     if (o[1] == 0x41 && o[2] == 0x6A && wasm__x_is_load32(o[3])) return WASM__OP_LC_LOAD32;
     if (o[1] == 0x41 && o[2] == 0x6A && wasm__x_is_load64(o[3])) return WASM__OP_LC_LOAD64;
@@ -868,6 +895,13 @@ static uint32_t wasm__x_simd_op(uint32_t subop) {
     }
 }
 
+/* Returns the translated op of 0xFC instruction subop, whose immediates are at r. */
+static uint32_t wasm__x_bulk_op(uint32_t subop, wasm__reader_t r) {
+    if (subop == 0x0A && wasm__read_leb128_u32(&r) == 0 && wasm__read_leb128_u32(&r) == 0) return WASM__OP_MEMORY_COPY0;
+    if (subop == 0x0B && wasm__read_leb128_u32(&r) == 0) return WASM__OP_MEMORY_FILL0;
+    return 0xFC;
+}
+
 /* Emits the translated op of SIMD instruction subop, whose immediates follow at r; returns 1, or -1 if
  * subop is unknown or its immediates are malformed. */
 static int wasm__x_simd(wasm__translator_t* t, uint32_t subop, wasm__reader_t* r, int mem0_is_32) {
@@ -906,6 +940,11 @@ static int wasm__x_simd(wasm__translator_t* t, uint32_t subop, wasm__reader_t* r
             access = WASM__SIMD_ACCESS(lanes ? wasm__read_u8(r) : 0u, depth,
                                        1u << wasm__simd_memory_align_log2(subop));
             if (r->malformed) return -1;
+            if (memarg.memory_index == 0 && memarg.offset <= UINT32_MAX && !mem0_is_32 && op != WASM__OP_SIMD_MEMORY) {
+                wasm__x_emit(t, op == WASM__OP_V128_LOAD ? WASM__OP_M64_V128_LOAD : WASM__OP_M64_V128_STORE);
+                wasm__x_emit(t, (uint32_t)memarg.offset);
+                return 1;
+            }
             if (memarg.memory_index != 0 || memarg.offset > UINT32_MAX || !mem0_is_32) {
                 wasm__x_emit(t, WASM__OP_SIMD_MEMORY_X);
                 wasm__x_emit(t, subop);
@@ -1239,7 +1278,7 @@ static wasm_error_t wasm__x_body(wasm__translator_t* t, wasm_module_t* mod, wasm
                     wasm__x_emit(t, WASM__OP_TRUNC_SAT);
                     wasm__x_emit(t, subop);
                 } else if (!handled) {
-                    wasm__x_emit(t, op);
+                    wasm__x_emit(t, op == 0xFC ? wasm__x_bulk_op(subop, r) : op);
                     wasm__x_emit(t, (uint32_t)(immediates - func->code));
                 }
                 r.ptr = immediates;
@@ -1251,8 +1290,8 @@ static wasm_error_t wasm__x_body(wasm__translator_t* t, wasm_module_t* mod, wasm
                     wasm__memarg_t memarg;
 
                     if (wasm__read_memarg(&r, &memarg) != WASM_OK) return WASM_ERR_MALFORMED;
-                    if (memarg.memory_index == 0 && memarg.offset <= UINT32_MAX && mem0_is_32) {
-                        wasm__x_emit(t, op);
+                    if (memarg.memory_index == 0 && memarg.offset <= UINT32_MAX) {
+                        wasm__x_emit(t, mem0_is_32 ? op : WASM__OP_M64_0x28 + (op - 0x28u));
                         wasm__x_emit(t, (uint32_t)memarg.offset);
                     } else {
                         wasm__x_emit(t, WASM__OP_MEMORY_X);

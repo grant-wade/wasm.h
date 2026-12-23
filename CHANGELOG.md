@@ -2,6 +2,15 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
+## [Unreleased]
+
+### Changed
+
+- Scalar loads and stores, `v128.load`, and `v128.store` on 64-bit memories run inside the interpreter loop.
+- `memory.copy` and `memory.fill` within memory 0 run inside the interpreter loop when fuel is disabled.
+- `global.get` and `global.set` of i32 and i64 globals run inside the interpreter loop.
+- Common sequences of i64 arithmetic, comparisons, and 64-bit memory accesses run as single interpreter ops.
+
 ## [2.1.0] - 2026-12-21
 
 ### Security
