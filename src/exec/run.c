@@ -756,6 +756,7 @@ run_op:
 #include "run_bulk.inc"
 #include "run_exceptions.inc"
 #include "run_cont.inc"
+#include "run_memories.inc"
 #include "run_simd.inc"
 #include "run_atomic.inc"
 

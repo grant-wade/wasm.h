@@ -198,10 +198,9 @@
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 /* 128-bit results in W0, low, and the slot after it, from the i64s in W1 and up, the last of four in the next word. */
 #define WASM__R_WIDE_ARITHMETIC(X) X(add128) X(sub128) X(mul_wide_s) X(mul_wide_u)
-/* Ops on any memory: the word after the operands points at it. mem_at and atomic_at check an access and leave its host
- * address in the accumulator for an op with suffix _p, the next one. */
-#define WASM__R_MEMORIES(X)                                                                               \
-    X(mem_at32) X(mem_at64) X(atomic_at32) X(atomic_at64) X(mem_size_n) X(mem_grow_n) X(copy_n) X(fill_n)
+/* Ops on any memory: the word after the operands points at it. mem_at checks an access and leaves its host address in
+ * the accumulator for the next op, an atomic one or one with suffix _p. */
+#define WASM__R_MEMORIES(X) X(mem_at32) X(mem_at64) X(mem_size_n) X(mem_grow_n) X(copy_n) X(fill_n)
 #define WASM__R_MISC(X)                                                                                   \
     WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
     WASM__R_WIDE_MOVES(X) WASM__R_CALLS(X) WASM__R_TAIL_CALLS(X)                                          \

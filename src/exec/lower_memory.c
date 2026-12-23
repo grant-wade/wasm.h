@@ -43,9 +43,9 @@ WASM_PRIVATE int wasm__lower_is_plain(const wasm__lower_t* t, uint32_t memory, u
 
 WASM_PRIVATE void wasm__lower_address_op(wasm__lower_t* t, uint32_t memory, uint32_t field, uint64_t offset,
                                          uint32_t width, int is_atomic) {
-    uint32_t op = is_atomic ? WASM__R_atomic_at32 : WASM__R_mem_at32;
+    uint32_t op = t->mod->memories[memory].is_64 ? WASM__R_mem_at64 : WASM__R_mem_at32;
 
-    wasm__lower_trap_op(t, op + (t->mod->memories[memory].is_64 != 0), wasm__lower_pack(0, field, width));
+    wasm__lower_trap_op(t, op, wasm__lower_pack(is_atomic ? width - 1u : 0u, field, width));
     wasm__lower_reloc(t, WASM__RELOC_MEMORY, memory);
     wasm__lower_word(t, offset);
     t->acc.i = WASM__NO_SLOT;

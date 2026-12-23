@@ -1,7 +1,7 @@
 #ifndef WASM_SRC_EXEC_OPS_ATOMIC_H
 #define WASM_SRC_EXEC_OPS_ATOMIC_H
 
-/* Ops of the atomic instructions, in the format of ops.h. All but the last two follow an atomic_at, which leaves the
+/* Ops of the atomic instructions, in the format of ops.h. All but the last two follow a mem_at, which leaves the
  * host address: loads put it in W0, stores take W1, the read-modify-writes put the old value in W0 and take W1, and
  * cmpxchg also takes W2, the replacement. notify and wait are WASM__C_OPs followed by the memory and the offset; the
  * immediate of wait is the size of the value. */

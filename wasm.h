@@ -25867,7 +25867,7 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uin
 #ifndef WASM_SRC_EXEC_OPS_ATOMIC_H
 #define WASM_SRC_EXEC_OPS_ATOMIC_H
 
-/* Ops of the atomic instructions, in the format of ops.h. All but the last two follow an atomic_at, which leaves the
+/* Ops of the atomic instructions, in the format of ops.h. All but the last two follow a mem_at, which leaves the
  * host address: loads put it in W0, stores take W1, the read-modify-writes put the old value in W0 and take W1, and
  * cmpxchg also takes W2, the replacement. notify and wait are WASM__C_OPs followed by the memory and the offset; the
  * immediate of wait is the size of the value. */
@@ -26274,10 +26274,9 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 /* 128-bit results in W0, low, and the slot after it, from the i64s in W1 and up, the last of four in the next word. */
 #define WASM__R_WIDE_ARITHMETIC(X) X(add128) X(sub128) X(mul_wide_s) X(mul_wide_u)
-/* Ops on any memory: the word after the operands points at it. mem_at and atomic_at check an access and leave its host
- * address in the accumulator for an op with suffix _p, the next one. */
-#define WASM__R_MEMORIES(X)                                                                               \
-    X(mem_at32) X(mem_at64) X(atomic_at32) X(atomic_at64) X(mem_size_n) X(mem_grow_n) X(copy_n) X(fill_n)
+/* Ops on any memory: the word after the operands points at it. mem_at checks an access and leaves its host address in
+ * the accumulator for the next op, an atomic one or one with suffix _p. */
+#define WASM__R_MEMORIES(X) X(mem_at32) X(mem_at64) X(mem_size_n) X(mem_grow_n) X(copy_n) X(fill_n)
 #define WASM__R_MISC(X)                                                                                   \
     WASM__R_STUBS(X) WASM__R_RETURN_STUBS(X) WASM__R_CHARGES(X) WASM__R_V128_MOVES(X)                     \
     WASM__R_WIDE_MOVES(X) WASM__R_CALLS(X) WASM__R_TAIL_CALLS(X)                                          \
@@ -26761,8 +26760,9 @@ WASM_PRIVATE int wasm__lower_is_indexed(const wasm__lower_t* t, const wasm__oper
 /* Whether the modes WASM__MODE_M32 and WASM__MODE_M64 can make a width-byte access of memory at any base + offset. */
 WASM_PRIVATE int wasm__lower_is_plain(const wasm__lower_t* t, uint32_t memory, uint64_t offset, uint32_t width);
 
-/* Emits the check of a width-byte access of memory at the address in field + offset, which leaves the host address in
- * the accumulator. The op that makes the access must follow at once, its fields already taken. */
+/* Emits the check of a width-byte access of memory at the address in field + offset, and of its alignment if is_atomic,
+ * which leaves the host address in the accumulator. The op that makes the access must follow at once, its fields
+ * already taken. */
 WASM_PRIVATE void wasm__lower_address_op(wasm__lower_t* t, uint32_t memory, uint32_t field, uint64_t offset,
                                          uint32_t width, int is_atomic);
 #endif
@@ -28914,9 +28914,9 @@ WASM_PRIVATE int wasm__lower_is_plain(const wasm__lower_t* t, uint32_t memory, u
 
 WASM_PRIVATE void wasm__lower_address_op(wasm__lower_t* t, uint32_t memory, uint32_t field, uint64_t offset,
                                          uint32_t width, int is_atomic) {
-    uint32_t op = is_atomic ? WASM__R_atomic_at32 : WASM__R_mem_at32;
+    uint32_t op = t->mod->memories[memory].is_64 ? WASM__R_mem_at64 : WASM__R_mem_at32;
 
-    wasm__lower_trap_op(t, op + (t->mod->memories[memory].is_64 != 0), wasm__lower_pack(0, field, width));
+    wasm__lower_trap_op(t, op, wasm__lower_pack(is_atomic ? width - 1u : 0u, field, width));
     wasm__lower_reloc(t, WASM__RELOC_MEMORY, memory);
     wasm__lower_word(t, offset);
     t->acc.i = WASM__NO_SLOT;
@@ -35890,7 +35890,7 @@ WASM__OP(tail_ref) {
 /* END src/exec/run_control.inc */
 
 /* BEGIN src/exec/run_memory.inc */
-/* Handlers of memory accesses. */
+/* Handlers of accesses to memory 0. */
 
 /* Set p to the address of the n bytes an access touches, whose base operand is b. A computed address that is
  * out of bounds goes to WASM__OUT_OF_BOUNDS with the op's operands intact. */
@@ -36054,52 +36054,6 @@ WASM__R_STORES(WASM__STOREX)
 #undef WASM__STOREX_OP
 #undef WASM__IMM16
 
-/* Leaves the host address of the W2 bytes at W1 + the word after the memory's in the accumulator, for the next op. */
-#define WASM__MEM_AT(name, T, is_atomic)                                                  \
-    WASM__OP(name) {                                                                      \
-        const uint64_t w = pc[1];                                                         \
-        const wasm_memory_t* const memory = (const wasm_memory_t*)(uintptr_t)pc[2];       \
-        const uint64_t offset = pc[3], size = wasm__op_memory_size(memory);               \
-        const uint64_t end = offset + WASM__W2;                                           \
-        uint64_t ea = (T)WASM__U(WASM__W1);                                               \
-        if (WASM__UNLIKELY(end < offset || end > size || ea > size - end))                \
-            WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);                                        \
-        ea += offset;                                                                     \
-        if ((is_atomic) && WASM__UNLIKELY((ea & (WASM__W2 - 1u)) != 0))                   \
-            WASM__TRAP_OP(wasm__run_unaligned_atomic(rt));                                \
-        a = (uint64_t)(uintptr_t)(memory->data + ea);                                     \
-        WASM__NEXT(4);                                                                    \
-    }
-WASM__MEM_AT(mem_at32, uint32_t, 0)
-WASM__MEM_AT(mem_at64, uint64_t, 0)
-WASM__MEM_AT(atomic_at32, uint32_t, 1)
-WASM__MEM_AT(atomic_at64, uint64_t, 1)
-#undef WASM__MEM_AT
-
-/* Accesses at the host address in the accumulator. */
-#define WASM__EA_p(b, n) p = (uint8_t*)(uintptr_t)a
-#define WASM__LOAD_AT(name, n, c, v)          \
-    WASM__OP(name##_p) {                      \
-        const uint64_t w = pc[1];             \
-        const uint8_t* p;                     \
-        WASM__EA_p(0, n);                     \
-        WASM__SET_##c(WASM__W0, v);           \
-        WASM__NEXT(2);                        \
-    }
-#define WASM__STORE_AT(name, n, stmt)         \
-    WASM__OP(name##_p) {                      \
-        const uint64_t w = pc[1];             \
-        const uint64_t v = WASM__U(WASM__W1); \
-        uint8_t* p;                           \
-        WASM__EA_p(0, n);                     \
-        stmt;                                 \
-        WASM__NEXT(2);                        \
-    }
-WASM__R_LOADS(WASM__LOAD_AT)
-WASM__R_STORES(WASM__STORE_AT)
-#undef WASM__LOAD_AT
-#undef WASM__STORE_AT
-
 WASM__OP(mem_size) {
     const uint64_t w = pc[1];
     WASM__U(WASM__W0) = a = wasm__memory_pages(rt->memory0);
@@ -36108,20 +36062,9 @@ WASM__OP(mem_size) {
     WASM__CLEAR_VEC();
     WASM__NEXT(2);
 }
-WASM__OP(mem_size_n) {
-    const uint64_t w = pc[1];
-    WASM__U(WASM__W0) = a = wasm__memory_pages((const wasm_memory_t*)(uintptr_t)pc[2]);
-    fa = 0;
-    sa = 0;
-    WASM__CLEAR_VEC();
-    WASM__NEXT(3);
-}
 WASM__C_OP(mem_grow, wasm__run_grow, 2)
-WASM__C_OP(mem_grow_n, wasm__run_grow_n, 3)
 WASM__C_OP(copy, wasm__run_copy, 2)
-WASM__C_OP(copy_n, wasm__run_copy_n, 4)
 WASM__C_OP(fill, wasm__run_fill, 2)
-WASM__C_OP(fill_n, wasm__run_fill_n, 3)
 
 /* Copies and zero fills of n bytes, at most the memory's minimum size. */
 #define WASM__COPY_N(n, name, T)                                                       \
@@ -36165,6 +36108,67 @@ WASM__R_COPY_SIZES(WASM__ZERO_N, zero64_, uint64_t)
 /* BEGIN src/exec/run_cont.inc */
 /* Handlers of the stack switching instructions. */
 /* END src/exec/run_cont.inc */
+
+/* BEGIN src/exec/run_memories.inc */
+/* Handlers of ops on any memory, which their second word points at. */
+
+/* Leaves the host address of the W2 bytes at W1 + the word after the memory's in the accumulator, for the next op. The
+ * address must have none of the bits in W0. */
+#define WASM__MEM_AT(name, T)                                                             \
+    WASM__OP(name) {                                                                      \
+        const uint64_t w = pc[1];                                                         \
+        const wasm_memory_t* const memory = (const wasm_memory_t*)(uintptr_t)pc[2];       \
+        const uint64_t offset = pc[3], size = wasm__op_memory_size(memory);               \
+        const uint64_t end = offset + WASM__W2;                                           \
+        uint64_t ea = (T)WASM__U(WASM__W1);                                               \
+        if (WASM__UNLIKELY(end < offset || end > size || ea > size - end))                \
+            WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);                                        \
+        ea += offset;                                                                     \
+        if (WASM__UNLIKELY((ea & WASM__W0) != 0))                                         \
+            WASM__TRAP_OP(wasm__run_unaligned_atomic(rt));                                \
+        a = (uint64_t)(uintptr_t)(memory->data + ea);                                     \
+        WASM__NEXT(4);                                                                    \
+    }
+WASM__MEM_AT(mem_at32, uint32_t)
+WASM__MEM_AT(mem_at64, uint64_t)
+#undef WASM__MEM_AT
+
+/* Accesses at the host address in the accumulator. */
+#define WASM__EA_p(b, n) p = (uint8_t*)(uintptr_t)a
+#define WASM__LOAD_AT(name, n, c, v)          \
+    WASM__OP(name##_p) {                      \
+        const uint64_t w = pc[1];             \
+        const uint8_t* p;                     \
+        WASM__EA_p(0, n);                     \
+        WASM__SET_##c(WASM__W0, v);           \
+        WASM__NEXT(2);                        \
+    }
+#define WASM__STORE_AT(name, n, stmt)         \
+    WASM__OP(name##_p) {                      \
+        const uint64_t w = pc[1];             \
+        const uint64_t v = WASM__U(WASM__W1); \
+        uint8_t* p;                           \
+        WASM__EA_p(0, n);                     \
+        stmt;                                 \
+        WASM__NEXT(2);                        \
+    }
+WASM__R_LOADS(WASM__LOAD_AT)
+WASM__R_STORES(WASM__STORE_AT)
+#undef WASM__LOAD_AT
+#undef WASM__STORE_AT
+
+WASM__OP(mem_size_n) {
+    const uint64_t w = pc[1];
+    WASM__U(WASM__W0) = a = wasm__memory_pages((const wasm_memory_t*)(uintptr_t)pc[2]);
+    fa = 0;
+    sa = 0;
+    WASM__CLEAR_VEC();
+    WASM__NEXT(3);
+}
+WASM__C_OP(mem_grow_n, wasm__run_grow_n, 3)
+WASM__C_OP(copy_n, wasm__run_copy_n, 4)
+WASM__C_OP(fill_n, wasm__run_fill_n, 3)
+/* END src/exec/run_memories.inc */
 
 /* BEGIN src/exec/run_simd.inc */
 /* Handlers of the SIMD instructions. */

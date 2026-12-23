@@ -25,8 +25,9 @@ WASM_PRIVATE int wasm__lower_is_indexed(const wasm__lower_t* t, const wasm__oper
 /* Whether the modes WASM__MODE_M32 and WASM__MODE_M64 can make a width-byte access of memory at any base + offset. */
 WASM_PRIVATE int wasm__lower_is_plain(const wasm__lower_t* t, uint32_t memory, uint64_t offset, uint32_t width);
 
-/* Emits the check of a width-byte access of memory at the address in field + offset, which leaves the host address in
- * the accumulator. The op that makes the access must follow at once, its fields already taken. */
+/* Emits the check of a width-byte access of memory at the address in field + offset, and of its alignment if is_atomic,
+ * which leaves the host address in the accumulator. The op that makes the access must follow at once, its fields
+ * already taken. */
 WASM_PRIVATE void wasm__lower_address_op(wasm__lower_t* t, uint32_t memory, uint32_t field, uint64_t offset,
                                          uint32_t width, int is_atomic);
 #endif
