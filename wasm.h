@@ -26690,6 +26690,7 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     }
     if (wasm__lower_has_traced_operands(t)) wasm__lower_settle_all(t);
     wasm__lower_settle_top(t, type->num_params);
+    wasm__lower_guard(t);
     base = type->num_params > 0 ? t->stack[t->sp - type->num_params].home : wasm__lower_next_home(t);
     if (is_dynamic) {
         in_acc = t->acc.i == callee;
