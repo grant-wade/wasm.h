@@ -540,7 +540,11 @@ typedef struct wasm_tag_import_t {
 #define WASM_INITIAL_CALL_DEPTH 32
 #endif
 #ifndef WASM_CONT_STACK_VALUES
+#if WASM_REGISTER_VM
+#define WASM_CONT_STACK_VALUES (256 * 1024)
+#else
 #define WASM_CONT_STACK_VALUES 1024
+#endif
 #endif
 #ifndef WASM_CONT_CALL_DEPTH
 #define WASM_CONT_CALL_DEPTH 128
@@ -25278,6 +25282,24 @@ WASM_PRIVATE void wasm__lower_control(wasm__lower_t* t, uint8_t op);
 /* Opens the block of the function body, whose results are type's. */
 WASM_PRIVATE void wasm__lower_open_body(wasm__lower_t* t, const wasm_functype_t* type);
 
+/* Opens a block of type, whose parameters are the top operands. */
+WASM_PRIVATE void wasm__lower_open(wasm__lower_t* t, uint8_t opcode, const wasm__blocktype_t* type);
+
+/* Returns the operand stack and the locals known to be set to what they were when block opened. */
+WASM_PRIVATE void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* block);
+
+/* Ends the innermost block, which is not the body. */
+WASM_PRIVATE void wasm__lower_end_block(wasm__lower_t* t);
+
+/* Returns the slot of the first value a branch to block's label passes. */
+WASM_PRIVATE uint32_t wasm__lower_label_home(const wasm__lower_t* t, const wasm__block_t* block);
+
+/* Makes the op at base, whose distance word word holds, branch to block's label. */
+WASM_PRIVATE void wasm__lower_aim(wasm__lower_t* t, wasm__block_t* block, uint32_t word, uint32_t base);
+
+/* Emits a jump to block's label, absorbing the op before it where an op for both exists. */
+WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block);
+
 /* Shortens branches to branches, once the body is translated. */
 WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t);
 #endif
@@ -25373,6 +25395,15 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op);
 /* Runs an instruction for a WASM__C_OP: fp is slot 0 of the top frame of rt->exec, and pc is at the op. It may collect
  * and move the stacks. */
 typedef wasm_error_t (*wasm__c_op_t)(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc);
+
+/* Pushes a frame for func whose slots start at rt->exec->sp, delta slots above its caller's, where its arguments
+ * are; it returns to ret. */
+WASM_PRIVATE wasm_error_t wasm__run_push_frame(wasm_runtime_t* rt, wasm_func_t* func, uint32_t delta,
+                                               const uint64_t* ret);
+
+/* Calls import on the arguments at rt->exec->sp, leaving its results there. If it yields and the call can be
+ * resumed, returns WASM_YIELD, and rt->resume_pc must be set. */
+WASM_PRIVATE wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import);
 
 /* Returns the handler word of op, one of ops.h's. */
 WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
@@ -25851,14 +25882,14 @@ WASM_PRIVATE uint32_t wasm__lower_clean_slot(wasm__lower_t* t, wasm__operand_t* 
     return wasm__lower_slot(t, e);
 }
 
-/* Moves t's reader over code that cannot run, up to the else or end that closes the innermost block. */
+/* Moves t's reader over code that cannot run, up to the instruction that ends or closes the innermost block's arm. */
 static void wasm__lower_skip_dead(wasm__lower_t* t) {
     uint32_t depth = 0;
 
     while (t->r.ptr < t->r.end) {
         uint8_t op = *t->r.ptr;
 
-        if (depth == 0 && (op == 0x05 || op == 0x0B)) return;
+        if (depth == 0 && (op == 0x05 || op == 0x07 || op == 0x0B || op == 0x18 || op == 0x19)) return;
         t->r.ptr++;
         if (op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1F) depth++;
         if (op == 0x0B || op == 0x18) depth--;
@@ -26866,8 +26897,7 @@ static void wasm__lower_bind(wasm__lower_t* t, uint32_t* chain) {
     wasm__lower_end_charge(t);
 }
 
-/* Makes the op at base, whose distance word word holds, branch to block's label. */
-static void wasm__lower_aim(wasm__lower_t* t, wasm__block_t* block, uint32_t word, uint32_t base) {
+WASM_PRIVATE void wasm__lower_aim(wasm__lower_t* t, wasm__block_t* block, uint32_t word, uint32_t base) {
     if (block->opcode == 0x03)
         wasm__lower_set_distance(t, word, base, block->start);
     else
@@ -26882,8 +26912,7 @@ static uint32_t wasm__lower_arity(const wasm__block_t* block) {
     return block->opcode == 0x03 ? block->num_params : block->num_results;
 }
 
-/* Returns the slot of the first value a branch to block's label passes. */
-static uint32_t wasm__lower_label_home(const wasm__lower_t* t, const wasm__block_t* block) {
+WASM_PRIVATE uint32_t wasm__lower_label_home(const wasm__lower_t* t, const wasm__block_t* block) {
     return block->height > 0 ? t->stack[block->height - 1u].home + t->stack[block->height - 1u].slots
                              : t->num_local_slots;
 }
@@ -26893,8 +26922,7 @@ static wasm__block_t* wasm__lower_label(wasm__lower_t* t, uint32_t depth) {
     return &t->blocks[t->num_blocks - 1u - depth];
 }
 
-/* type is NULL for a block without a function type. */
-static void wasm__lower_open(wasm__lower_t* t, uint8_t opcode, const wasm__blocktype_t* type) {
+WASM_PRIVATE void wasm__lower_open(wasm__lower_t* t, uint8_t opcode, const wasm__blocktype_t* type) {
     wasm__block_t* block = &t->blocks[t->num_blocks++];
 
     memset(block, 0, sizeof(*block));
@@ -26918,8 +26946,7 @@ WASM_PRIVATE void wasm__lower_open_body(wasm__lower_t* t, const wasm_functype_t*
     wasm__lower_open(t, 0, &block);
 }
 
-/* Returns the operand stack and the locals known to be set to what they were when block opened. */
-static void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* block) {
+WASM_PRIVATE void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* block) {
     t->sp = block->height;
     if (t->settled > t->sp) t->settled = t->sp;
     while (t->num_init > block->init_mark) t->init[t->init_log[--t->num_init]] = 0;
@@ -27040,8 +27067,7 @@ static int wasm__lower_in_place(const wasm__lower_t* t, const wasm__block_t* blo
     return 1;
 }
 
-/* Emits a jump to block's label, absorbing the op before it where an op for both exists. */
-static void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
+WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
     int is_loop = block->opcode == 0x03;
     uint32_t kind = t->last.kind;
 
@@ -27294,14 +27320,17 @@ static void wasm__lower_else(wasm__lower_t* t) {
     t->settled = t->sp;
 }
 
-static void wasm__lower_end(wasm__lower_t* t) {
+/* Makes everything that goes to the end of block arrive here, with its results as the operands above its height. */
+static void wasm__lower_arrive(wasm__lower_t* t, wasm__block_t* block) {
+    wasm__lower_bind(t, &block->if_fixup);
+    wasm__lower_bind(t, &block->fixups);
+    wasm__lower_restart(t, block);
+    wasm__lower_push_types(t, wasm__lower_results(block), block->num_results);
+}
+
+WASM_PRIVATE void wasm__lower_end_block(wasm__lower_t* t) {
     wasm__block_t* block = &t->blocks[t->num_blocks - 1u];
 
-    if (block->opcode == 0) {
-        if (!t->is_dead) wasm__lower_return(t);
-        t->is_done = 1;
-        return;
-    }
     if (t->is_dead) {
         wasm__lower_forget(t);
         wasm__lower_end_charge(t);
@@ -27309,11 +27338,23 @@ static void wasm__lower_end(wasm__lower_t* t) {
         wasm__lower_settle_top(t, block->num_results);
     }
     t->is_dead = 0;
-    wasm__lower_bind(t, &block->if_fixup);
-    wasm__lower_bind(t, &block->fixups);
-    wasm__lower_restart(t, block);
-    wasm__lower_push_types(t, wasm__lower_results(block), block->num_results);
+    wasm__lower_arrive(t, block);
     t->num_blocks--;
+}
+
+static void wasm__lower_end(wasm__lower_t* t) {
+    wasm__block_t* block = &t->blocks[t->num_blocks - 1u];
+
+    if (block->opcode != 0) {
+        wasm__lower_end_block(t);
+        return;
+    }
+    if (!t->is_dead) wasm__lower_return(t);
+    if (block->fixups != 0) {
+        wasm__lower_arrive(t, block);
+        wasm__lower_return(t);
+    }
+    t->is_done = 1;
 }
 
 WASM_PRIVATE void wasm__lower_control(wasm__lower_t* t, uint8_t op) {
@@ -32981,9 +33022,8 @@ static void wasm__run_sync(wasm_runtime_t* rt) {
     wasm__run_set_module(rt, exec->call_frames[exec->call_frame_sp - 1u].func->module);
 }
 
-/* Pushes a frame for func whose slots start at rt->exec->sp, delta slots above its caller's, where its arguments
- * are; it returns to ret. */
-static wasm_error_t wasm__run_push_frame(wasm_runtime_t* rt, wasm_func_t* func, uint32_t delta, const uint64_t* ret) {
+WASM_PRIVATE wasm_error_t wasm__run_push_frame(wasm_runtime_t* rt, wasm_func_t* func, uint32_t delta,
+                                               const uint64_t* ret) {
     wasm__exec_stack_t* exec = rt->exec;
     wasm__call_frame_t* cf;
     wasm_error_t err;
@@ -33033,9 +33073,7 @@ static void wasm__run_keep_result(wasm_runtime_t* rt, const wasm__slot_t* result
     rt->call_result.u64 = count > 0 ? result->u64 : 0u;
 }
 
-/* Calls import on the arguments at rt->exec->sp, leaving its results there. If it yields and the call can be
- * resumed, returns WASM_YIELD, and rt->resume_pc must be set. */
-static wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import) {
+WASM_PRIVATE wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import) {
     wasm__exec_stack_t* exec = rt->exec;
     const wasm_functype_t* type = wasm__module_functype(import->module, import->type_idx);
     uint32_t base = exec->sp;
@@ -33295,7 +33333,8 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
     } while (0)
 
 /* Handles name, an op of len words, by calling fn, a wasm__c_op_t. On WASM_ERR_OUT_OF_FUEL and WASM_ERR_INTERRUPTED,
- * which fn must return before it has an effect, the call stops, and resuming it runs the op again. */
+ * which fn must return before it has an effect unless it sets rt->resume_pc, the call stops, and resuming it runs the
+ * op again or goes on at rt->resume_pc. */
 #define WASM__C_OP(name, fn, len)                                                \
     WASM__OP(name) {                                                             \
         const wasm__c_op_t run_ = (fn);                                          \
@@ -33333,8 +33372,9 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
         WASM__LOAD_RESULT();                                                     \
         WASM__DISPATCH();                                                        \
     }                                                                            \
-    if (rt->run_error == WASM_ERR_OUT_OF_FUEL || rt->run_error == WASM_ERR_INTERRUPTED) rt->resume_pc = pc; \
-    WASM__STOP();
+    if (!rt->resume_pc && (rt->run_error == WASM_ERR_OUT_OF_FUEL || rt->run_error == WASM_ERR_INTERRUPTED))  \
+        rt->resume_pc = pc;                                                      \
+    WASM__LEAVE();
 #define WASM__OUT_OF_BOUNDS_BODY                                                 \
     if (mem != rt->memory0->data || msize != wasm__memory_byte_size(rt->memory0)) { \
         WASM__LOAD_MEMORY();                                                     \

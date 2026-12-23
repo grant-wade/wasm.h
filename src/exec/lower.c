@@ -480,14 +480,14 @@ WASM_PRIVATE uint32_t wasm__lower_clean_slot(wasm__lower_t* t, wasm__operand_t* 
     return wasm__lower_slot(t, e);
 }
 
-/* Moves t's reader over code that cannot run, up to the else or end that closes the innermost block. */
+/* Moves t's reader over code that cannot run, up to the instruction that ends or closes the innermost block's arm. */
 static void wasm__lower_skip_dead(wasm__lower_t* t) {
     uint32_t depth = 0;
 
     while (t->r.ptr < t->r.end) {
         uint8_t op = *t->r.ptr;
 
-        if (depth == 0 && (op == 0x05 || op == 0x0B)) return;
+        if (depth == 0 && (op == 0x05 || op == 0x07 || op == 0x0B || op == 0x18 || op == 0x19)) return;
         t->r.ptr++;
         if (op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1F) depth++;
         if (op == 0x0B || op == 0x18) depth--;

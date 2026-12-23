@@ -50,8 +50,7 @@ static void wasm__lower_bind(wasm__lower_t* t, uint32_t* chain) {
     wasm__lower_end_charge(t);
 }
 
-/* Makes the op at base, whose distance word word holds, branch to block's label. */
-static void wasm__lower_aim(wasm__lower_t* t, wasm__block_t* block, uint32_t word, uint32_t base) {
+WASM_PRIVATE void wasm__lower_aim(wasm__lower_t* t, wasm__block_t* block, uint32_t word, uint32_t base) {
     if (block->opcode == 0x03)
         wasm__lower_set_distance(t, word, base, block->start);
     else
@@ -66,8 +65,7 @@ static uint32_t wasm__lower_arity(const wasm__block_t* block) {
     return block->opcode == 0x03 ? block->num_params : block->num_results;
 }
 
-/* Returns the slot of the first value a branch to block's label passes. */
-static uint32_t wasm__lower_label_home(const wasm__lower_t* t, const wasm__block_t* block) {
+WASM_PRIVATE uint32_t wasm__lower_label_home(const wasm__lower_t* t, const wasm__block_t* block) {
     return block->height > 0 ? t->stack[block->height - 1u].home + t->stack[block->height - 1u].slots
                              : t->num_local_slots;
 }
@@ -77,8 +75,7 @@ static wasm__block_t* wasm__lower_label(wasm__lower_t* t, uint32_t depth) {
     return &t->blocks[t->num_blocks - 1u - depth];
 }
 
-/* type is NULL for a block without a function type. */
-static void wasm__lower_open(wasm__lower_t* t, uint8_t opcode, const wasm__blocktype_t* type) {
+WASM_PRIVATE void wasm__lower_open(wasm__lower_t* t, uint8_t opcode, const wasm__blocktype_t* type) {
     wasm__block_t* block = &t->blocks[t->num_blocks++];
 
     memset(block, 0, sizeof(*block));
@@ -102,8 +99,7 @@ WASM_PRIVATE void wasm__lower_open_body(wasm__lower_t* t, const wasm_functype_t*
     wasm__lower_open(t, 0, &block);
 }
 
-/* Returns the operand stack and the locals known to be set to what they were when block opened. */
-static void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* block) {
+WASM_PRIVATE void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* block) {
     t->sp = block->height;
     if (t->settled > t->sp) t->settled = t->sp;
     while (t->num_init > block->init_mark) t->init[t->init_log[--t->num_init]] = 0;
@@ -224,8 +220,7 @@ static int wasm__lower_in_place(const wasm__lower_t* t, const wasm__block_t* blo
     return 1;
 }
 
-/* Emits a jump to block's label, absorbing the op before it where an op for both exists. */
-static void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
+WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
     int is_loop = block->opcode == 0x03;
     uint32_t kind = t->last.kind;
 
@@ -478,14 +473,17 @@ static void wasm__lower_else(wasm__lower_t* t) {
     t->settled = t->sp;
 }
 
-static void wasm__lower_end(wasm__lower_t* t) {
+/* Makes everything that goes to the end of block arrive here, with its results as the operands above its height. */
+static void wasm__lower_arrive(wasm__lower_t* t, wasm__block_t* block) {
+    wasm__lower_bind(t, &block->if_fixup);
+    wasm__lower_bind(t, &block->fixups);
+    wasm__lower_restart(t, block);
+    wasm__lower_push_types(t, wasm__lower_results(block), block->num_results);
+}
+
+WASM_PRIVATE void wasm__lower_end_block(wasm__lower_t* t) {
     wasm__block_t* block = &t->blocks[t->num_blocks - 1u];
 
-    if (block->opcode == 0) {
-        if (!t->is_dead) wasm__lower_return(t);
-        t->is_done = 1;
-        return;
-    }
     if (t->is_dead) {
         wasm__lower_forget(t);
         wasm__lower_end_charge(t);
@@ -493,11 +491,23 @@ static void wasm__lower_end(wasm__lower_t* t) {
         wasm__lower_settle_top(t, block->num_results);
     }
     t->is_dead = 0;
-    wasm__lower_bind(t, &block->if_fixup);
-    wasm__lower_bind(t, &block->fixups);
-    wasm__lower_restart(t, block);
-    wasm__lower_push_types(t, wasm__lower_results(block), block->num_results);
+    wasm__lower_arrive(t, block);
     t->num_blocks--;
+}
+
+static void wasm__lower_end(wasm__lower_t* t) {
+    wasm__block_t* block = &t->blocks[t->num_blocks - 1u];
+
+    if (block->opcode != 0) {
+        wasm__lower_end_block(t);
+        return;
+    }
+    if (!t->is_dead) wasm__lower_return(t);
+    if (block->fixups != 0) {
+        wasm__lower_arrive(t, block);
+        wasm__lower_return(t);
+    }
+    t->is_done = 1;
 }
 
 WASM_PRIVATE void wasm__lower_control(wasm__lower_t* t, uint8_t op) {

@@ -901,9 +901,9 @@ TEST(test_stack_growth_stops_at_limits) {
     m = wasm_test_grow_load(t, &rt, &cfg);
     if (m) {
         wasm_test_grow_expect_trap(t, m, "cont-rec", 100, WASM_ERR_STACK_OVERFLOW, "operand stack limit 40 exceeded",
-                                   39, WASM_TEST_GROW_REC, WASM_TEST_GROW_CONT_REC);
-        wasm_test_grow_expect_trap(t, m, "rec", 100, WASM_ERR_STACK_OVERFLOW, "operand stack limit 30 exceeded", 28,
-                                   WASM_TEST_GROW_REC, WASM_TEST_GROW_REC);
+                                   WASM_REGISTER_VM ? 20 : 39, WASM_TEST_GROW_REC, WASM_TEST_GROW_CONT_REC);
+        wasm_test_grow_expect_trap(t, m, "rec", 100, WASM_ERR_STACK_OVERFLOW, "operand stack limit 30 exceeded",
+                                   WASM_REGISTER_VM ? 14 : 28, WASM_TEST_GROW_REC, WASM_TEST_GROW_REC);
         wasm_module_free(m);
     }
     wasm_destroy(&rt);

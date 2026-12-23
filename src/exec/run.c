@@ -210,9 +210,8 @@ static void wasm__run_sync(wasm_runtime_t* rt) {
     wasm__run_set_module(rt, exec->call_frames[exec->call_frame_sp - 1u].func->module);
 }
 
-/* Pushes a frame for func whose slots start at rt->exec->sp, delta slots above its caller's, where its arguments
- * are; it returns to ret. */
-static wasm_error_t wasm__run_push_frame(wasm_runtime_t* rt, wasm_func_t* func, uint32_t delta, const uint64_t* ret) {
+WASM_PRIVATE wasm_error_t wasm__run_push_frame(wasm_runtime_t* rt, wasm_func_t* func, uint32_t delta,
+                                               const uint64_t* ret) {
     wasm__exec_stack_t* exec = rt->exec;
     wasm__call_frame_t* cf;
     wasm_error_t err;
@@ -262,9 +261,7 @@ static void wasm__run_keep_result(wasm_runtime_t* rt, const wasm__slot_t* result
     rt->call_result.u64 = count > 0 ? result->u64 : 0u;
 }
 
-/* Calls import on the arguments at rt->exec->sp, leaving its results there. If it yields and the call can be
- * resumed, returns WASM_YIELD, and rt->resume_pc must be set. */
-static wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import) {
+WASM_PRIVATE wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import) {
     wasm__exec_stack_t* exec = rt->exec;
     const wasm_functype_t* type = wasm__module_functype(import->module, import->type_idx);
     uint32_t base = exec->sp;
@@ -524,7 +521,8 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
     } while (0)
 
 /* Handles name, an op of len words, by calling fn, a wasm__c_op_t. On WASM_ERR_OUT_OF_FUEL and WASM_ERR_INTERRUPTED,
- * which fn must return before it has an effect, the call stops, and resuming it runs the op again. */
+ * which fn must return before it has an effect unless it sets rt->resume_pc, the call stops, and resuming it runs the
+ * op again or goes on at rt->resume_pc. */
 #define WASM__C_OP(name, fn, len)                                                \
     WASM__OP(name) {                                                             \
         const wasm__c_op_t run_ = (fn);                                          \
@@ -562,8 +560,9 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
         WASM__LOAD_RESULT();                                                     \
         WASM__DISPATCH();                                                        \
     }                                                                            \
-    if (rt->run_error == WASM_ERR_OUT_OF_FUEL || rt->run_error == WASM_ERR_INTERRUPTED) rt->resume_pc = pc; \
-    WASM__STOP();
+    if (!rt->resume_pc && (rt->run_error == WASM_ERR_OUT_OF_FUEL || rt->run_error == WASM_ERR_INTERRUPTED))  \
+        rt->resume_pc = pc;                                                      \
+    WASM__LEAVE();
 #define WASM__OUT_OF_BOUNDS_BODY                                                 \
     if (mem != rt->memory0->data || msize != wasm__memory_byte_size(rt->memory0)) { \
         WASM__LOAD_MEMORY();                                                     \
