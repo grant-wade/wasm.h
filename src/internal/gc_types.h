@@ -17,7 +17,7 @@ struct wasm_gc_header_t {
     const struct wasm_comptype_t* type; /* its entry in its module's types, or NULL */
     uint32_t type_index;
     uint8_t kind;
-    uint8_t marked;
+    uint8_t marked;         /* 0 except while a collection runs */
     uint8_t has_descriptor; /* a struct whose last pointer-sized bytes hold its descriptor */
     uint8_t reserved;
 };
