@@ -37,6 +37,7 @@
 #include "simd/integer_small.c"
 #include "simd/integer_wide.c"
 #include "simd/float.c"
+#include "simd/vector.c"
 #include "init_expr.c"
 #include "exec/stack.c"
 #include "runtime.c"
