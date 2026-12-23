@@ -24302,10 +24302,11 @@ enum {
     X(rotl, r = (x << (y & sh)) | (x >> ((0u - y) & sh)), p, T, S)                                         \
     X(rotr, r = (x >> (y & sh)) | (x << ((0u - y) & sh)), p, T, S)
 
-/* Branches on the comparison with immediate W1 of what a load reads at W0 + the signed lower half of the next word,
+/* Branches on the equality with immediate W1 of what a load reads at W0 + the signed lower half of the next word,
  * wrapping, + its upper half, for each index type. */
 #define WASM__OP_LOAD_TESTS(X)                                                                          \
-    WASM__OP_INT_CMPS(X, u8, 1u, *p) WASM__OP_INT_CMPS(X, u32, 4u, wasm__load_le32(p))                  \
+    X(eq, x == y, u8, 1u, *p) X(ne, x != y, u8, 1u, *p)                                                 \
+    X(eq, x == y, u32, 4u, wasm__load_le32(p)) X(ne, x != y, u32, 4u, wasm__load_le32(p))               \
     X(eq, x == y, u64, 8u, wasm__load_le64(p)) X(ne, x != y, u64, 8u, wasm__load_le64(p))
 
 /* Loads at a pointer that a load of an address's width gives from W1 + the next word as above, + W2 * W3 + the signed lower
@@ -24316,6 +24317,13 @@ enum {
 /* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
  * of a loop's body, which that word's upper half is past where the loop starts. */
 #define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
+/* The comparisons count has ops for, those from 1 to 5 of WASM__OP_INT_CMPS. */
+#define WASM__OP_COUNT_CMPS(X, p, T, S)   \
+    X(ne, x != y, p, T, S)                \
+    X(lt_s, (st)x < (st)y, p, T, S)       \
+    X(lt_u, x < y, p, T, S)               \
+    X(gt_s, (st)x > (st)y, p, T, S)       \
+    X(gt_u, x > y, p, T, S)
 
 #define WASM__OP_FLT_CMPS(X, c) \
     X(eq, x == y, c)            \
@@ -24491,8 +24499,8 @@ enum {
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
     WASM__OP_LOAD_TESTS(WASM__OP_N_LTEST)                                         \
     WASM__OP_POINTER_LOADS(WASM__OP_N_LDPTR)                                      \
-    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
-    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
+    WASM__OP_COUNT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                         \
+    WASM__OP_COUNT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                         \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f64)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FBR, f32)                                        \
@@ -27141,10 +27149,15 @@ static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     return cond;
 }
 
+/* Returns whether a count op makes the comparison cmp. */
+static int wasm__lower_can_count(uint32_t cmp) {
+    return cmp >= 1u && cmp <= 5u;
+}
+
 /* Emits the op that adds step to the local test compares and goes to target, back words past the start of a loop, if test
  * then holds. */
 static void wasm__lower_count(wasm__lower_t* t, const wasm__loop_test_t* test, int64_t step, uint32_t back) {
-    uint32_t op = (test->is_64 ? WASM__OP_count64_eq_s : WASM__OP_count32_eq_s) + test->cmp * 2u + test->is_imm;
+    uint32_t op = (test->is_64 ? WASM__OP_count64_ne_s : WASM__OP_count32_ne_s) + (test->cmp - 1u) * 2u + test->is_imm;
 
     wasm__lower_trap_op(t, op, wasm__lower_pack(test->x, test->y, 0));
     wasm__lower_word(t, (uint32_t)step | ((uint64_t)back << 32));
@@ -27199,7 +27212,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             count.x = x;
             count.y = count.is_imm ? (uint32_t)imm : y;
         }
-        if (is_loop && count.is_known && t->add.kind == WASM__LAST_ADD && t->add.at + 2u == t->len &&
+        if (is_loop && count.is_known && wasm__lower_can_count(cmp) && t->add.kind == WASM__LAST_ADD && t->add.at + 2u == t->len &&
             t->last.at == t->add.at + 2u && t->add.dst == x && t->add.is_64 == test->is_64 && (count.is_imm || y != x)) {
             t->last = t->add;
             wasm__lower_undo(t);
@@ -27212,13 +27225,12 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
         if (!is_loop && !has_word && count.is_known == 0 && test->x.kind == WASM__E_TEMP && !test->x.dirty &&
             test->y.kind == WASM__E_CONST && t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len &&
             t->last.at == t->len && t->load.op.dst == x) {
-            uint32_t tested = t->load.load == 5u && !test->is_64                ? cmp
-                              : t->load.load == 0u && !test->is_64              ? 10u + cmp
-                              : t->load.load == 1u && test->is_64 && cmp <= 1u  ? 20u + cmp
-                                                                               : 22u;
+            uint32_t first = t->load.load == 5u   ? WASM__OP_b_ld_u8_eq_32
+                             : t->load.load == 0u ? WASM__OP_b_ld_u32_eq_32
+                                                  : WASM__OP_b_ld_u64_eq_32;
 
-            if (tested < 22u) {
-                wasm__lower_replace_load(t, WASM__OP_b_ld_u8_eq_32 + tested * 2u + (t->mem_64 != 0),
+            if (cmp <= 1u && (t->load.load == 5u || t->load.load <= 1u) && (t->load.load == 1u) == (test->is_64 != 0)) {
+                wasm__lower_replace_load(t, first + cmp * 2u + (t->mem_64 != 0),
                                          wasm__lower_pack(t->load.slot, (uint32_t)imm, 0));
                 wasm__lower_end_charge(t);
                 return t->last.at + 1u;
@@ -27323,7 +27335,7 @@ WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
     int is_loop = block->opcode == 0x03;
     uint32_t kind = t->last.kind;
 
-    if (is_loop && block->leave.is_known &&
+    if (is_loop && block->leave.is_known && wasm__lower_can_count(wasm__lower_inverse_cmp(block->leave.cmp)) &&
         (kind != WASM__LAST_ADD || (t->last.dst == block->leave.x && t->last.is_64 == block->leave.is_64 &&
                                     (block->leave.is_imm || block->leave.y != block->leave.x)))) {
         wasm__loop_test_t test = block->leave;
@@ -32484,7 +32496,6 @@ jump: {                                                 \
 }                                                       \
 call_out: WASM__WITH_CALL(WASM__CALL_OUT_BODY)          \
 enter: WASM__WITH_CALL(WASM__BODY_enter)                \
-enter_framed: WASM__WITH_CALL(WASM__BODY_enter_framed)  \
 c_op:                                                   \
     WASM__C_OP_BODY                                     \
 frame_op:                                               \
@@ -32876,8 +32887,8 @@ WASM__OP_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
 #define WASM__COUNT(n, e, p, T, S)                               \
     WASM__COUNT_OP(p##n##_s, T, S, WASM__U(WASM__W1), e)         \
     WASM__COUNT_OP(p##n##_i, T, S, WASM__IMM16, e)
-WASM__OP_INT_CMPS(WASM__COUNT, count32_, uint32_t, int32_t)
-WASM__OP_INT_CMPS(WASM__COUNT, count64_, uint64_t, int64_t)
+WASM__OP_COUNT_CMPS(WASM__COUNT, count32_, uint32_t, int32_t)
+WASM__OP_COUNT_CMPS(WASM__COUNT, count64_, uint64_t, int64_t)
 #undef WASM__COUNT
 #undef WASM__COUNT_OP
 #undef WASM__IMM16
@@ -33032,8 +33043,9 @@ WASM__CALL_IMPORT(call_w, w)
         WASM__ENTER_AS(label, WASM__W0, pc + 3, call_import);                 \
     }
 #define WASM__CALL(name, prepare)                                             \
+    WASM__SAME_OP(name##_framed)                                              \
     WASM__CALL_AS(name, prepare, enter)                                       \
-    WASM__CALL_AS(name##_framed, prepare, enter_framed)
+    WASM__OWN_CODE(WASM__CALL_AS(name##_framed, prepare, enter_framed))
 WASM__CALL(call, (void)0)
 WASM__CALL(call_mov, WASM__U(WASM__W0 + (WASM__W3 & 0xFFu)) = WASM__U(WASM__W1);
            WASM__U(WASM__W0 + (WASM__W3 >> 8)) = WASM__U(WASM__W2))
@@ -33208,23 +33220,25 @@ WASM__OP(tail_ref) {
         WASM__SET_##c(WASM__W0, v);                \
         WASM__NEXT(len);                           \
     }
+/* The two ops of a mode whose bases are in a slot and in the accumulator. */
+#define WASM__LOAD_PAIR(name, mode, n, c, v)                             \
+    WASM__SAME_OP(name##_a)                                              \
+    WASM__LOAD_OP(name##_s, WASM__U(WASM__W1), mode, 2, n, c, v)         \
+    WASM__OWN_CODE(WASM__LOAD_OP(name##_a, a, mode, 2, n, c, v))
 #define WASM__LOAD(name, n, c, v)                                        \
     WASM__LOAD_OP(name##_m32_s, WASM__U(WASM__W1), m32, 2, n, c, v)      \
     WASM__LOAD_OP(name##_m32_a, a, m32, 2, n, c, v)                      \
     WASM__LOAD_OP(name##_m64_s, WASM__U(WASM__W1), m64, 2, n, c, v)      \
     WASM__LOAD_OP(name##_m64_a, a, m64, 2, n, c, v)                      \
-    WASM__LOAD_OP(name##_m32c_s, WASM__U(WASM__W1), m32c, 2, n, c, v)    \
-    WASM__LOAD_OP(name##_m32c_a, a, m32c, 2, n, c, v)                    \
-    WASM__LOAD_OP(name##_m64c_s, WASM__U(WASM__W1), m64c, 2, n, c, v)    \
-    WASM__LOAD_OP(name##_m64c_a, a, m64c, 2, n, c, v)                    \
-    WASM__LOAD_OP(name##_m32o_s, WASM__U(WASM__W1), m32o, 2, n, c, v)    \
-    WASM__LOAD_OP(name##_m32o_a, a, m32o, 2, n, c, v)                    \
-    WASM__LOAD_OP(name##_m64o_s, WASM__U(WASM__W1), m64o, 2, n, c, v)    \
-    WASM__LOAD_OP(name##_m64o_a, a, m64o, 2, n, c, v)                    \
+    WASM__LOAD_PAIR(name##_m32c, m32c, n, c, v)                          \
+    WASM__LOAD_PAIR(name##_m64c, m64c, n, c, v)                          \
+    WASM__LOAD_PAIR(name##_m32o, m32o, n, c, v)                          \
+    WASM__LOAD_PAIR(name##_m64o, m64o, n, c, v)                          \
     WASM__LOAD_OP(name##_m64g_s, WASM__U(WASM__W1), m64g, 3, n, c, v)    \
     WASM__LOAD_OP(name##_k, 0, k, 2, n, c, v)
 WASM__OP_LOADS(WASM__LOAD)
 #undef WASM__LOAD
+#undef WASM__LOAD_PAIR
 #undef WASM__LOAD_OP
 
 #define WASM__LOADX_OP(name, B, I, mode, n, c, v) \
@@ -33246,35 +33260,30 @@ WASM__OP_LOADS(WASM__LOADX)
 #undef WASM__LOADX
 #undef WASM__LOADX_OP
 
-#define WASM__LOAD_TEST(name, T, S, mode, n, v, e)                     \
+#define WASM__TESTED_u8 uint32_t
+#define WASM__TESTED_u32 uint32_t
+#define WASM__TESTED_u64 uint64_t
+#define WASM__LOAD_TEST(name, kind, mode, n, v, e)                        \
     WASM__OP(name) {                                                      \
-        typedef S st;                                                     \
+        typedef WASM__TESTED_##kind ut;                                   \
         const uint64_t w = pc[1];                                         \
         const uint8_t* p;                                                 \
-        T x, y;                                                           \
+        ut x, y;                                                          \
         WASM__EA_##mode(WASM__U(WASM__W0), 0u, 0u, n);                    \
-        x = (T)(v);                                                       \
-        y = (T)(int16_t)WASM__W1;                                         \
-        (void)sizeof(st);                                                 \
+        x = (ut)(v);                                                      \
+        y = (ut)(int16_t)WASM__W1;                                        \
         if (e) WASM__JUMP(0);                                             \
         WASM__NEXT(3);                                                    \
     }
-#define WASM__LOAD_TEST_TYPES_u8 uint32_t, int32_t
-#define WASM__LOAD_TEST_TYPES_u32 uint32_t, int32_t
-#define WASM__LOAD_TEST_TYPES_u64 uint64_t, int64_t
-#define WASM__LOAD_TEST2(name, types, mode, n, v, e) WASM__LOAD_TEST3(name, types, mode, n, v, e)
-#define WASM__LOAD_TEST3(name, T, S, mode, n, v, e) WASM__LOAD_TEST(name, T, S, mode, n, v, e)
-#define WASM__LOAD_TESTS(n, e, w, b, v)                                                       \
-    WASM__LOAD_TEST2(b_ld_##w##_##n##_32, WASM__LOAD_TEST_TYPES_##w, x32, b, v, e)  \
-    WASM__LOAD_TEST2(b_ld_##w##_##n##_64, WASM__LOAD_TEST_TYPES_##w, x64, b, v, e)
+#define WASM__LOAD_TESTS(n, e, kind, b, v)                                \
+    WASM__LOAD_TEST(b_ld_##kind##_##n##_32, kind, x32, b, v, e)           \
+    WASM__LOAD_TEST(b_ld_##kind##_##n##_64, kind, x64, b, v, e)
 WASM__OP_LOAD_TESTS(WASM__LOAD_TESTS)
 #undef WASM__LOAD_TESTS
-#undef WASM__LOAD_TEST3
-#undef WASM__LOAD_TEST2
-#undef WASM__LOAD_TEST_TYPES_u8
-#undef WASM__LOAD_TEST_TYPES_u32
-#undef WASM__LOAD_TEST_TYPES_u64
 #undef WASM__LOAD_TEST
+#undef WASM__TESTED_u8
+#undef WASM__TESTED_u32
+#undef WASM__TESTED_u64
 
 /* W0 = the integer of an address's width at W1 + the signed lower half of the next word, wrapping, + its upper half,
  * + W2 * W3 + the last word. */
@@ -33328,23 +33337,32 @@ WASM__OP_POINTER_LOADS(WASM__POINTER_LOADS)
     WASM__STORE_OP(name##_s, b, mode, len, n, WASM__U(WASM__W1), stmt)         \
     WASM__OWN_CODE(WASM__STORE_OP(name##_a, b, mode, len, n, a, stmt))         \
     WASM__STORE_OP(name##_i, b, mode, len, n, WASM__IMM16(WASM__W1), stmt)
+/* The six ops of a mode whose bases are in a slot and in the accumulator. */
+#define WASM__STORE_PAIR(name, mode, n, stmt)                                                  \
+    WASM__SAME_OP(name##_a_a)                                                                  \
+    WASM__SAME_OP(name##_a_s)                                                                  \
+    WASM__SAME_OP(name##_s_a)                                                                  \
+    WASM__STORE_OP(name##_s_s, WASM__U(WASM__W0), mode, 2, n, WASM__U(WASM__W1), stmt)         \
+    WASM__SAME_OP(name##_a_i)                                                                  \
+    WASM__STORE_OP(name##_s_i, WASM__U(WASM__W0), mode, 2, n, WASM__IMM16(WASM__W1), stmt)     \
+    WASM__OWN_CODE(WASM__STORE_OP(name##_s_a, WASM__U(WASM__W0), mode, 2, n, a, stmt)          \
+                   WASM__STORE_OP(name##_a_s, a, mode, 2, n, WASM__U(WASM__W1), stmt)          \
+                   WASM__STORE_OP(name##_a_a, a, mode, 2, n, a, stmt)                          \
+                   WASM__STORE_OP(name##_a_i, a, mode, 2, n, WASM__IMM16(WASM__W1), stmt))
 #define WASM__STORE(name, n, stmt)                                       \
     WASM__STORE3(name##_m32_s, WASM__U(WASM__W0), m32, 2, n, stmt)       \
     WASM__STORE3(name##_m32_a, a, m32, 2, n, stmt)                       \
     WASM__STORE3(name##_m64_s, WASM__U(WASM__W0), m64, 2, n, stmt)       \
     WASM__STORE3(name##_m64_a, a, m64, 2, n, stmt)                       \
-    WASM__STORE3(name##_m32c_s, WASM__U(WASM__W0), m32c, 2, n, stmt)     \
-    WASM__STORE3(name##_m32c_a, a, m32c, 2, n, stmt)                     \
-    WASM__STORE3(name##_m64c_s, WASM__U(WASM__W0), m64c, 2, n, stmt)     \
-    WASM__STORE3(name##_m64c_a, a, m64c, 2, n, stmt)                     \
-    WASM__STORE3(name##_m32o_s, WASM__U(WASM__W0), m32o, 2, n, stmt)     \
-    WASM__STORE3(name##_m32o_a, a, m32o, 2, n, stmt)                     \
-    WASM__STORE3(name##_m64o_s, WASM__U(WASM__W0), m64o, 2, n, stmt)     \
-    WASM__STORE3(name##_m64o_a, a, m64o, 2, n, stmt)                     \
+    WASM__STORE_PAIR(name##_m32c, m32c, n, stmt)                         \
+    WASM__STORE_PAIR(name##_m64c, m64c, n, stmt)                         \
+    WASM__STORE_PAIR(name##_m32o, m32o, n, stmt)                         \
+    WASM__STORE_PAIR(name##_m64o, m64o, n, stmt)                         \
     WASM__STORE3(name##_m64g_s, WASM__U(WASM__W0), m64g, 3, n, stmt)     \
     WASM__STORE3(name##_k, 0, k, 2, n, stmt)
 WASM__OP_STORES(WASM__STORE)
 #undef WASM__STORE
+#undef WASM__STORE_PAIR
 #undef WASM__STORE3
 #undef WASM__STORE_OP
 

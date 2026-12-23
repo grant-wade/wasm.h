@@ -131,10 +131,15 @@ static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     return cond;
 }
 
+/* Returns whether a count op makes the comparison cmp. */
+static int wasm__lower_can_count(uint32_t cmp) {
+    return cmp >= 1u && cmp <= 5u;
+}
+
 /* Emits the op that adds step to the local test compares and goes to target, back words past the start of a loop, if test
  * then holds. */
 static void wasm__lower_count(wasm__lower_t* t, const wasm__loop_test_t* test, int64_t step, uint32_t back) {
-    uint32_t op = (test->is_64 ? WASM__OP_count64_eq_s : WASM__OP_count32_eq_s) + test->cmp * 2u + test->is_imm;
+    uint32_t op = (test->is_64 ? WASM__OP_count64_ne_s : WASM__OP_count32_ne_s) + (test->cmp - 1u) * 2u + test->is_imm;
 
     wasm__lower_trap_op(t, op, wasm__lower_pack(test->x, test->y, 0));
     wasm__lower_word(t, (uint32_t)step | ((uint64_t)back << 32));
@@ -189,7 +194,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             count.x = x;
             count.y = count.is_imm ? (uint32_t)imm : y;
         }
-        if (is_loop && count.is_known && t->add.kind == WASM__LAST_ADD && t->add.at + 2u == t->len &&
+        if (is_loop && count.is_known && wasm__lower_can_count(cmp) && t->add.kind == WASM__LAST_ADD && t->add.at + 2u == t->len &&
             t->last.at == t->add.at + 2u && t->add.dst == x && t->add.is_64 == test->is_64 && (count.is_imm || y != x)) {
             t->last = t->add;
             wasm__lower_undo(t);
@@ -202,13 +207,12 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
         if (!is_loop && !has_word && count.is_known == 0 && test->x.kind == WASM__E_TEMP && !test->x.dirty &&
             test->y.kind == WASM__E_CONST && t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len &&
             t->last.at == t->len && t->load.op.dst == x) {
-            uint32_t tested = t->load.load == 5u && !test->is_64                ? cmp
-                              : t->load.load == 0u && !test->is_64              ? 10u + cmp
-                              : t->load.load == 1u && test->is_64 && cmp <= 1u  ? 20u + cmp
-                                                                               : 22u;
+            uint32_t first = t->load.load == 5u   ? WASM__OP_b_ld_u8_eq_32
+                             : t->load.load == 0u ? WASM__OP_b_ld_u32_eq_32
+                                                  : WASM__OP_b_ld_u64_eq_32;
 
-            if (tested < 22u) {
-                wasm__lower_replace_load(t, WASM__OP_b_ld_u8_eq_32 + tested * 2u + (t->mem_64 != 0),
+            if (cmp <= 1u && (t->load.load == 5u || t->load.load <= 1u) && (t->load.load == 1u) == (test->is_64 != 0)) {
+                wasm__lower_replace_load(t, first + cmp * 2u + (t->mem_64 != 0),
                                          wasm__lower_pack(t->load.slot, (uint32_t)imm, 0));
                 wasm__lower_end_charge(t);
                 return t->last.at + 1u;
@@ -313,7 +317,7 @@ WASM_PRIVATE void wasm__lower_goto(wasm__lower_t* t, wasm__block_t* block) {
     int is_loop = block->opcode == 0x03;
     uint32_t kind = t->last.kind;
 
-    if (is_loop && block->leave.is_known &&
+    if (is_loop && block->leave.is_known && wasm__lower_can_count(wasm__lower_inverse_cmp(block->leave.cmp)) &&
         (kind != WASM__LAST_ADD || (t->last.dst == block->leave.x && t->last.is_64 == block->leave.is_64 &&
                                     (block->leave.is_imm || block->leave.y != block->leave.x)))) {
         wasm__loop_test_t test = block->leave;

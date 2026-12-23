@@ -944,7 +944,6 @@ jump: {                                                 \
 }                                                       \
 call_out: WASM__WITH_CALL(WASM__CALL_OUT_BODY)          \
 enter: WASM__WITH_CALL(WASM__BODY_enter)                \
-enter_framed: WASM__WITH_CALL(WASM__BODY_enter_framed)  \
 c_op:                                                   \
     WASM__C_OP_BODY                                     \
 frame_op:                                               \

@@ -74,8 +74,8 @@ WASM__OP_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
 #define WASM__COUNT(n, e, p, T, S)                               \
     WASM__COUNT_OP(p##n##_s, T, S, WASM__U(WASM__W1), e)         \
     WASM__COUNT_OP(p##n##_i, T, S, WASM__IMM16, e)
-WASM__OP_INT_CMPS(WASM__COUNT, count32_, uint32_t, int32_t)
-WASM__OP_INT_CMPS(WASM__COUNT, count64_, uint64_t, int64_t)
+WASM__OP_COUNT_CMPS(WASM__COUNT, count32_, uint32_t, int32_t)
+WASM__OP_COUNT_CMPS(WASM__COUNT, count64_, uint64_t, int64_t)
 #undef WASM__COUNT
 #undef WASM__COUNT_OP
 #undef WASM__IMM16
@@ -230,8 +230,9 @@ WASM__CALL_IMPORT(call_w, w)
         WASM__ENTER_AS(label, WASM__W0, pc + 3, call_import);                 \
     }
 #define WASM__CALL(name, prepare)                                             \
+    WASM__SAME_OP(name##_framed)                                              \
     WASM__CALL_AS(name, prepare, enter)                                       \
-    WASM__CALL_AS(name##_framed, prepare, enter_framed)
+    WASM__OWN_CODE(WASM__CALL_AS(name##_framed, prepare, enter_framed))
 WASM__CALL(call, (void)0)
 WASM__CALL(call_mov, WASM__U(WASM__W0 + (WASM__W3 & 0xFFu)) = WASM__U(WASM__W1);
            WASM__U(WASM__W0 + (WASM__W3 >> 8)) = WASM__U(WASM__W2))

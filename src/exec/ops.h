@@ -76,10 +76,11 @@
     X(rotl, r = (x << (y & sh)) | (x >> ((0u - y) & sh)), p, T, S)                                         \
     X(rotr, r = (x >> (y & sh)) | (x << ((0u - y) & sh)), p, T, S)
 
-/* Branches on the comparison with immediate W1 of what a load reads at W0 + the signed lower half of the next word,
+/* Branches on the equality with immediate W1 of what a load reads at W0 + the signed lower half of the next word,
  * wrapping, + its upper half, for each index type. */
 #define WASM__OP_LOAD_TESTS(X)                                                                          \
-    WASM__OP_INT_CMPS(X, u8, 1u, *p) WASM__OP_INT_CMPS(X, u32, 4u, wasm__load_le32(p))                  \
+    X(eq, x == y, u8, 1u, *p) X(ne, x != y, u8, 1u, *p)                                                 \
+    X(eq, x == y, u32, 4u, wasm__load_le32(p)) X(ne, x != y, u32, 4u, wasm__load_le32(p))               \
     X(eq, x == y, u64, 8u, wasm__load_le64(p)) X(ne, x != y, u64, 8u, wasm__load_le64(p))
 
 /* Loads at a pointer that a load of an address's width gives from W1 + the next word as above, + W2 * W3 + the signed lower
@@ -90,6 +91,13 @@
 /* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
  * of a loop's body, which that word's upper half is past where the loop starts. */
 #define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
+/* The comparisons count has ops for, those from 1 to 5 of WASM__OP_INT_CMPS. */
+#define WASM__OP_COUNT_CMPS(X, p, T, S)   \
+    X(ne, x != y, p, T, S)                \
+    X(lt_s, (st)x < (st)y, p, T, S)       \
+    X(lt_u, x < y, p, T, S)               \
+    X(gt_s, (st)x > (st)y, p, T, S)       \
+    X(gt_u, x > y, p, T, S)
 
 #define WASM__OP_FLT_CMPS(X, c) \
     X(eq, x == y, c)            \
@@ -265,8 +273,8 @@
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
     WASM__OP_LOAD_TESTS(WASM__OP_N_LTEST)                                         \
     WASM__OP_POINTER_LOADS(WASM__OP_N_LDPTR)                                      \
-    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
-    WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
+    WASM__OP_COUNT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                         \
+    WASM__OP_COUNT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                         \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f64)                                       \
     WASM__OP_FLT_CMPS(WASM__OP_N_FBR, f32)                                        \
