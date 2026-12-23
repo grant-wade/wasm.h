@@ -10,6 +10,14 @@
 
 #define WASM__NO_SLOT UINT32_MAX
 
+/* Whether t computes every operand into its own slot at once and leaves out accumulators, fused ops, known bits, and
+ * jump threading, for tests to compare with. */
+#ifdef WASM_PLAIN_TRANSLATION
+#define WASM__IS_PLAIN(t) ((t)->mod->rt->translates_plainly)
+#else
+#define WASM__IS_PLAIN(t) 0
+#endif
+
 /* What an operand stands for until an op needs it in its own slot; the kinds after WASM__E_CONST are values no op
  * has computed yet. */
 enum {

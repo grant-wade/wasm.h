@@ -98,6 +98,9 @@ struct wasm_runtime_t {
     size_t interrupt_requested; /* set by wasm_runtime_interrupt from any thread; accessed atomically */
     uint64_t features;
     int lazy_validation;
+#ifdef WASM_PLAIN_TRANSLATION
+    int translates_plainly; /* see WASM__IS_PLAIN; tests set it before loading modules */
+#endif
     uint32_t max_function_locals;
     uint64_t max_memory_bytes;
     uint64_t max_total_memory_bytes;

@@ -141,7 +141,7 @@ WASM_PRIVATE uint32_t wasm__lower_dst(wasm__lower_t* t, uint32_t slot) {
 }
 
 WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_class_t cls) {
-    if (t->gap != WASM__NO_SLOT) {
+    if (t->gap != WASM__NO_SLOT || WASM__IS_PLAIN(t)) {
         if (t->put_from != WASM__NO_SLOT) {
             wasm__lower_op(t, WASM__OP_put_wide, wasm__lower_pack(t->gap, 0, t->put_from));
             if (cls == WASM__ACC_V128)
@@ -172,7 +172,7 @@ WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_cla
 }
 
 WASM_PRIVATE int wasm__lower_set_last(wasm__lower_t* t, uint32_t kind) {
-    if (t->gap != WASM__NO_SLOT) return 0;
+    if (t->gap != WASM__NO_SLOT || WASM__IS_PLAIN(t)) return 0;
     t->last.kind = kind;
     return 1;
 }
@@ -508,6 +508,16 @@ static void wasm__lower_instruction(wasm__lower_t* t) {
         t->r.malformed = 1;
 }
 
+/* Moves the operands the last instruction pushed or changed into their own slots and forgets what is known of them. */
+static void wasm__lower_settle_plainly(wasm__lower_t* t) {
+    if (t->settled == t->sp && t->sp > 0) t->settled--;
+    for (; t->settled < t->sp; t->settled++) {
+        wasm__lower_settle(t, &t->stack[t->settled]);
+        t->stack[t->settled].bits = 0;
+    }
+    wasm__lower_forget(t);
+}
+
 /* Returns the bytecode offset of the first instruction that does something, where a function is before it runs. */
 static uint32_t wasm__lower_entry_offset(const wasm_func_t* func) {
     wasm__reader_t r;
@@ -605,6 +615,7 @@ WASM_PRIVATE wasm_error_t wasm__lower_body(wasm__lower_t* t, const wasm_functype
         if (t->is_metered) wasm__lower_charge(t);
         wasm__lower_instruction(t);
         if (t->r.malformed) return WASM_ERR_MALFORMED;
+        if (WASM__IS_PLAIN(t) && !t->is_dead) wasm__lower_settle_plainly(t);
     }
     return t->failed ? WASM_ERR_OOM : WASM_OK;
 }

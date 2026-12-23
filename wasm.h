@@ -2696,6 +2696,9 @@ struct wasm_runtime_t {
     size_t interrupt_requested; /* set by wasm_runtime_interrupt from any thread; accessed atomically */
     uint64_t features;
     int lazy_validation;
+#ifdef WASM_PLAIN_TRANSLATION
+    int translates_plainly; /* see WASM__IS_PLAIN; tests set it before loading modules */
+#endif
     uint32_t max_function_locals;
     uint64_t max_memory_bytes;
     uint64_t max_total_memory_bytes;
@@ -24526,6 +24529,14 @@ enum {
 
 #define WASM__NO_SLOT UINT32_MAX
 
+/* Whether t computes every operand into its own slot at once and leaves out accumulators, fused ops, known bits, and
+ * jump threading, for tests to compare with. */
+#ifdef WASM_PLAIN_TRANSLATION
+#define WASM__IS_PLAIN(t) ((t)->mod->rt->translates_plainly)
+#else
+#define WASM__IS_PLAIN(t) 0
+#endif
+
 /* What an operand stands for until an op needs it in its own slot; the kinds after WASM__E_CONST are values no op
  * has computed yet. */
 enum {
@@ -25130,7 +25141,7 @@ WASM_PRIVATE uint32_t wasm__lower_dst(wasm__lower_t* t, uint32_t slot) {
 }
 
 WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_class_t cls) {
-    if (t->gap != WASM__NO_SLOT) {
+    if (t->gap != WASM__NO_SLOT || WASM__IS_PLAIN(t)) {
         if (t->put_from != WASM__NO_SLOT) {
             wasm__lower_op(t, WASM__OP_put_wide, wasm__lower_pack(t->gap, 0, t->put_from));
             if (cls == WASM__ACC_V128)
@@ -25161,7 +25172,7 @@ WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_cla
 }
 
 WASM_PRIVATE int wasm__lower_set_last(wasm__lower_t* t, uint32_t kind) {
-    if (t->gap != WASM__NO_SLOT) return 0;
+    if (t->gap != WASM__NO_SLOT || WASM__IS_PLAIN(t)) return 0;
     t->last.kind = kind;
     return 1;
 }
@@ -25497,6 +25508,16 @@ static void wasm__lower_instruction(wasm__lower_t* t) {
         t->r.malformed = 1;
 }
 
+/* Moves the operands the last instruction pushed or changed into their own slots and forgets what is known of them. */
+static void wasm__lower_settle_plainly(wasm__lower_t* t) {
+    if (t->settled == t->sp && t->sp > 0) t->settled--;
+    for (; t->settled < t->sp; t->settled++) {
+        wasm__lower_settle(t, &t->stack[t->settled]);
+        t->stack[t->settled].bits = 0;
+    }
+    wasm__lower_forget(t);
+}
+
 /* Returns the bytecode offset of the first instruction that does something, where a function is before it runs. */
 static uint32_t wasm__lower_entry_offset(const wasm_func_t* func) {
     wasm__reader_t r;
@@ -25594,6 +25615,7 @@ WASM_PRIVATE wasm_error_t wasm__lower_body(wasm__lower_t* t, const wasm_functype
         if (t->is_metered) wasm__lower_charge(t);
         wasm__lower_instruction(t);
         if (t->r.malformed) return WASM_ERR_MALFORMED;
+        if (WASM__IS_PLAIN(t) && !t->is_dead) wasm__lower_settle_plainly(t);
     }
     return t->failed ? WASM_ERR_OOM : WASM_OK;
 }
@@ -26621,7 +26643,7 @@ static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
         wasm__lower_open(t, op, &type);
         return;
     }
-    if (*t->r.ptr == 0x0C && type.param_arity == 0 && !t->is_metered) {
+    if (*t->r.ptr == 0x0C && type.param_arity == 0 && !t->is_metered && !WASM__IS_PLAIN(t)) {
         wasm__reader_t next = t->r;
         uint32_t depth;
 
@@ -26764,7 +26786,7 @@ WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t) {
     uint32_t i;
     uint32_t j;
 
-    if (t->failed) return;
+    if (t->failed || WASM__IS_PLAIN(t)) return;
     for (i = 0; i < t->num_branches; i += 2u) {
         uint32_t word = t->branches[i];
         uint32_t base = t->branches[i + 1u];
