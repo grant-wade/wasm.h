@@ -15,6 +15,7 @@
     WASM__VEC_BIN_OP(n##_ss, n, subop, 2, WASM__VL(WASM__W1), WASM__VL(WASM__W2))               \
     WASM__VEC_BIN_OP(n##_sc, n, subop, 4, WASM__VL(WASM__W1), WASM__VEC_IMM())
 WASM__R_SIMD_BINS(WASM__VEC_BIN)
+WASM__R_SIMD_INTERLEAVES(WASM__VEC_BIN)
 #undef WASM__VEC_BIN
 #if WASM__VEC_ACC
 #define WASM__VEC_BIN(n, subop)                                                                 \
@@ -22,6 +23,7 @@ WASM__R_SIMD_BINS(WASM__VEC_BIN)
     WASM__VEC_BIN_OP(n##_sa, n, subop, 2, WASM__VL(WASM__W1), va)                               \
     WASM__VEC_BIN_OP(n##_ac, n, subop, 4, va, WASM__VEC_IMM())
 WASM__R_SIMD_BINS(WASM__VEC_BIN)
+WASM__R_SIMD_INTERLEAVES(WASM__VEC_BIN)
 #undef WASM__VEC_BIN
 #endif
 #undef WASM__VEC_BIN_OP
@@ -117,6 +119,19 @@ WASM__SHUFFLE_OP(shuffle_as, va, WASM__VL(WASM__W2))
 WASM__SHUFFLE_OP(shuffle_sa, WASM__VL(WASM__W1), va)
 #endif
 #undef WASM__SHUFFLE_OP
+
+#if WASM__VEC_SLOW_SHUFFLE
+WASM__OP(shuffle32) {
+    const uint64_t w = pc[1];
+    const uint8_t* const p = WASM__LANES(0);
+    const wasm__vec_t v = _mm_set_epi32((int)wasm__v128_bits32(p + (pc[3] >> 32) * 4u),
+                                        (int)wasm__v128_bits32(p + (uint32_t)pc[3] * 4u),
+                                        (int)wasm__v128_bits32(p + (pc[2] >> 32) * 4u),
+                                        (int)wasm__v128_bits32(p + (uint32_t)pc[2] * 4u));
+    WASM__VS(WASM__W0, v);
+    WASM__NEXT(4);
+}
+#endif
 
 #define WASM__SPLAT_OP(name, make, V)    \
     WASM__OP(name) {                     \

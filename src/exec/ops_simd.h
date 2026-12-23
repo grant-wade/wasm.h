@@ -2,6 +2,7 @@
 #define WASM_SRC_EXEC_OPS_SIMD_H
 
 #include "run.h"
+#include "../simd/vector.h"
 
 /* Ops of the SIMD instructions, in the format of ops.h: name and 0xFD subopcode of each instruction of a shape. A
  * v128 field names the first of its two slots. Comparisons lt and le run as gt and ge with the operands swapped, and
@@ -33,6 +34,17 @@
     X(f32x4_div, 0xE7u) X(f32x4_min, 0xE8u) X(f32x4_max, 0xE9u) X(f32x4_pmin, 0xEAu) X(f32x4_pmax, 0xEBu)   \
     X(f64x2_add, 0xF0u) X(f64x2_sub, 0xF1u) X(f64x2_mul, 0xF2u) X(f64x2_div, 0xF3u) X(f64x2_min, 0xF4u)     \
     X(f64x2_max, 0xF5u) X(f64x2_pmin, 0xF6u) X(f64x2_pmax, 0xF7u) X(i16x8_relaxed_dot, 0x112u)
+#if WASM__VEC_SLOW_SHUFFLE
+/* Shuffles, as binary ops: the lanes of the low or high halves of W1 and W2 in turn. */
+#define WASM__R_SIMD_INTERLEAVES(X)                                 \
+    X(i8x16_interleave_low, 0x0Du) X(i8x16_interleave_high, 0x0Du)  \
+    X(i16x8_interleave_low, 0x0Du) X(i16x8_interleave_high, 0x0Du)
+/* shuffle32: W0 = the 32-bit lanes at four offsets into the frame, each a half of the next two words, in 32-bit units. */
+#define WASM__R_SIMD_SHUFFLE32(X) X(shuffle32)
+#else
+#define WASM__R_SIMD_INTERLEAVES(X)
+#define WASM__R_SIMD_SHUFFLE32(X)
+#endif
 
 /* W0 = op W1. */
 #define WASM__R_SIMD_UNS(X)                                                                             \
@@ -110,6 +122,7 @@
 #define WASM__R_N_VEC_LOAD(n, subop, bytes) WASM__R_VMEM_FEW(WASM__R_NAME, n)
 #define WASM__R_SIMD_OPS(X)                                                              \
     WASM__R_SIMD_BINS(WASM__R_N_VEC_BIN)                                                 \
+    WASM__R_SIMD_INTERLEAVES(WASM__R_N_VEC_BIN) WASM__R_SIMD_SHUFFLE32(X)                \
     WASM__R_SIMD_UNS(WASM__R_N_VEC_UN)                                                   \
     WASM__R_SIMD_TERNS(WASM__R_N_VEC)                                                    \
     WASM__R_SIMD_SHIFTS(WASM__R_N_VEC_SHIFT)                                             \

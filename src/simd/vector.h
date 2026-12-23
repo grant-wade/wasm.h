@@ -12,6 +12,13 @@
 #include <smmintrin.h>
 #endif
 
+/* Whether a shuffle of any bytes takes a function call, so that common ones deserve ops of their own. */
+#if defined(WASM__SIMD_USE_SSE2) && !defined(__SSSE3__) && !defined(__AVX__)
+#define WASM__VEC_SLOW_SHUFFLE 1
+#else
+#define WASM__VEC_SLOW_SHUFFLE 0
+#endif
+
 /* Run 0xFD instruction subop, which must belong to the function's shape. */
 
 WASM_PRIVATE wasm__v128_t wasm__simd_unary(uint32_t subop, const wasm__v128_t* x);
@@ -517,6 +524,10 @@ WASM_INLINE __m128i wasm__sse_cvtepu32_pd(__m128i x) {
     return _mm_castpd_si128(_mm_sub_pd(biased, _mm_set1_pd(4503599627370496.0)));
 }
 
+#define WASM__VEC_i8x16_interleave_low(x, y) _mm_unpacklo_epi8(x, y)
+#define WASM__VEC_i8x16_interleave_high(x, y) _mm_unpackhi_epi8(x, y)
+#define WASM__VEC_i16x8_interleave_low(x, y) _mm_unpacklo_epi16(x, y)
+#define WASM__VEC_i16x8_interleave_high(x, y) _mm_unpackhi_epi16(x, y)
 #define WASM__VEC_v128_bitselect(x, y, z) wasm__sse_select_si128(z, x, y)
 #define WASM__VEC_MADD_F32(x, y, z)                                                                              \
     _mm_castps_si128(_mm_add_ps(_mm_mul_ps(_mm_castsi128_ps(x), _mm_castsi128_ps(y)), _mm_castsi128_ps(z)))

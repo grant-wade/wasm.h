@@ -187,16 +187,70 @@ static void wasm__lower_vec_set_lane(wasm__lower_t* t, uint32_t op, uint32_t off
     wasm__lower_vec_result(t, x.home);
 }
 
-static void wasm__lower_vec_shuffle(wasm__lower_t* t) {
-    wasm__operand_t y = wasm__lower_pop(t);
-    wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t field_x = wasm__lower_use_v128(t, x.slot, 0);
-    uint32_t field_y = wasm__lower_use_v128(t, y.slot, 1);
+#if WASM__VEC_SLOW_SHUFFLE
+/* Whether lanes is step bytes of the first operand from byte at, step of the second, and so on, or, with *swapped set,
+ * those of the second first. */
+static int wasm__lower_is_interleave(const uint8_t* lanes, uint32_t step, uint32_t at, int* swapped) {
+    uint32_t i;
 
+    *swapped = lanes[0] >= 16u;
+    for (i = 0; i < 16; i++) {
+        uint32_t pair = i / step;
+        uint32_t lane = at + pair / 2u * step + i % step + (((pair & 1u) != 0) != *swapped ? 16u : 0u);
+
+        if (lanes[i] != lane) return 0;
+    }
+    return 1;
+}
+
+/* Translates a shuffle by lanes that has an op of its own; returns 0 for others. */
+static int wasm__lower_vec_common_shuffle(wasm__lower_t* t, const uint8_t* lanes) {
+    static const uint16_t ops[4] = { WASM__R_i8x16_interleave_low_ss, WASM__R_i8x16_interleave_high_ss,
+                                     WASM__R_i16x8_interleave_low_ss, WASM__R_i16x8_interleave_high_ss };
+    wasm__operand_t y;
+    wasm__operand_t x;
+    uint32_t field[2];
+    uint64_t at[4];
+    int swapped;
+    uint32_t i;
+
+    for (i = 0; i < 4; i++) {
+        if (!wasm__lower_is_interleave(lanes, 1u + i / 2u, (i & 1u) * 8u, &swapped)) continue;
+        wasm__lower_vec_bin(t, ops[i], swapped ? WASM__BIN_SWAPPED : WASM__BIN_ORDERED);
+        return 1;
+    }
+    for (i = 0; i < 16; i++) {
+        if (lanes[i] % 4u != i % 4u || lanes[i] / 4u != lanes[i / 4u * 4u] / 4u) return 0;
+    }
+    y = wasm__lower_pop(t);
+    x = wasm__lower_pop(t);
+    field[0] = wasm__lower_use_v128(t, x.slot, 0);
+    field[1] = wasm__lower_use_v128(t, y.slot, 1);
+    for (i = 0; i < 4; i++) at[i] = field[lanes[i * 4u] / 16u] * 2u + lanes[i * 4u] % 16u / 4u;
+    wasm__lower_op(t, WASM__R_shuffle32, wasm__lower_dst(t, x.home));
+    wasm__lower_word(t, at[0] | (at[1] << 32));
+    wasm__lower_word(t, at[2] | (at[3] << 32));
+    wasm__lower_vec_result(t, x.home);
+    return 1;
+}
+#endif
+
+static void wasm__lower_vec_shuffle(wasm__lower_t* t, const uint8_t* lanes) {
+    wasm__operand_t y;
+    wasm__operand_t x;
+    uint32_t field_x;
+    uint32_t field_y;
+
+#if WASM__VEC_SLOW_SHUFFLE
+    if (wasm__lower_vec_common_shuffle(t, lanes)) return;
+#endif
+    y = wasm__lower_pop(t);
+    x = wasm__lower_pop(t);
+    field_x = wasm__lower_use_v128(t, x.slot, 0);
+    field_y = wasm__lower_use_v128(t, y.slot, 1);
     wasm__lower_op(t, WASM__R_shuffle_ss + wasm__lower_variant(t->acc.v128, x.slot, y.slot),
                    wasm__lower_pack(wasm__lower_dst(t, x.home), field_x, field_y));
-    wasm__lower_vec_words(t, t->r.ptr);
-    t->r.ptr += 16;
+    wasm__lower_vec_words(t, lanes);
     wasm__lower_vec_result(t, x.home);
 }
 
@@ -504,7 +558,8 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op) {
             t->r.ptr += 16;
             break;
         case 0x0D:
-            wasm__lower_vec_shuffle(t);
+            wasm__lower_vec_shuffle(t, t->r.ptr);
+            t->r.ptr += 16;
             break;
         case 0x0F:
         case 0x10:

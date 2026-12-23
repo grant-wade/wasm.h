@@ -11652,6 +11652,13 @@ WASM_PRIVATE wasm__v128_t wasm__simd_convert_low_i32x4_to_f64x2(uint32_t subop, 
 #include <smmintrin.h>
 #endif
 
+/* Whether a shuffle of any bytes takes a function call, so that common ones deserve ops of their own. */
+#if defined(WASM__SIMD_USE_SSE2) && !defined(__SSSE3__) && !defined(__AVX__)
+#define WASM__VEC_SLOW_SHUFFLE 1
+#else
+#define WASM__VEC_SLOW_SHUFFLE 0
+#endif
+
 /* Run 0xFD instruction subop, which must belong to the function's shape. */
 
 WASM_PRIVATE wasm__v128_t wasm__simd_unary(uint32_t subop, const wasm__v128_t* x);
@@ -12157,6 +12164,10 @@ WASM_INLINE __m128i wasm__sse_cvtepu32_pd(__m128i x) {
     return _mm_castpd_si128(_mm_sub_pd(biased, _mm_set1_pd(4503599627370496.0)));
 }
 
+#define WASM__VEC_i8x16_interleave_low(x, y) _mm_unpacklo_epi8(x, y)
+#define WASM__VEC_i8x16_interleave_high(x, y) _mm_unpackhi_epi8(x, y)
+#define WASM__VEC_i16x8_interleave_low(x, y) _mm_unpacklo_epi16(x, y)
+#define WASM__VEC_i16x8_interleave_high(x, y) _mm_unpackhi_epi16(x, y)
 #define WASM__VEC_v128_bitselect(x, y, z) wasm__sse_select_si128(z, x, y)
 #define WASM__VEC_MADD_F32(x, y, z)                                                                              \
     _mm_castps_si128(_mm_add_ps(_mm_mul_ps(_mm_castsi128_ps(x), _mm_castsi128_ps(y)), _mm_castsi128_ps(z)))
@@ -25964,6 +25975,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
 #endif /* WASM_SRC_EXEC_RUN_H */
 /* END src/exec/run.h */
 
+
 /* Ops of the SIMD instructions, in the format of ops.h: name and 0xFD subopcode of each instruction of a shape. A
  * v128 field names the first of its two slots. Comparisons lt and le run as gt and ge with the operands swapped, and
  * relaxed instructions as the ones they relax. */
@@ -25994,6 +26006,17 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
     X(f32x4_div, 0xE7u) X(f32x4_min, 0xE8u) X(f32x4_max, 0xE9u) X(f32x4_pmin, 0xEAu) X(f32x4_pmax, 0xEBu)   \
     X(f64x2_add, 0xF0u) X(f64x2_sub, 0xF1u) X(f64x2_mul, 0xF2u) X(f64x2_div, 0xF3u) X(f64x2_min, 0xF4u)     \
     X(f64x2_max, 0xF5u) X(f64x2_pmin, 0xF6u) X(f64x2_pmax, 0xF7u) X(i16x8_relaxed_dot, 0x112u)
+#if WASM__VEC_SLOW_SHUFFLE
+/* Shuffles, as binary ops: the lanes of the low or high halves of W1 and W2 in turn. */
+#define WASM__R_SIMD_INTERLEAVES(X)                                 \
+    X(i8x16_interleave_low, 0x0Du) X(i8x16_interleave_high, 0x0Du)  \
+    X(i16x8_interleave_low, 0x0Du) X(i16x8_interleave_high, 0x0Du)
+/* shuffle32: W0 = the 32-bit lanes at four offsets into the frame, each a half of the next two words, in 32-bit units. */
+#define WASM__R_SIMD_SHUFFLE32(X) X(shuffle32)
+#else
+#define WASM__R_SIMD_INTERLEAVES(X)
+#define WASM__R_SIMD_SHUFFLE32(X)
+#endif
 
 /* W0 = op W1. */
 #define WASM__R_SIMD_UNS(X)                                                                             \
@@ -26071,6 +26094,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
 #define WASM__R_N_VEC_LOAD(n, subop, bytes) WASM__R_VMEM_FEW(WASM__R_NAME, n)
 #define WASM__R_SIMD_OPS(X)                                                              \
     WASM__R_SIMD_BINS(WASM__R_N_VEC_BIN)                                                 \
+    WASM__R_SIMD_INTERLEAVES(WASM__R_N_VEC_BIN) WASM__R_SIMD_SHUFFLE32(X)                \
     WASM__R_SIMD_UNS(WASM__R_N_VEC_UN)                                                   \
     WASM__R_SIMD_TERNS(WASM__R_N_VEC)                                                    \
     WASM__R_SIMD_SHIFTS(WASM__R_N_VEC_SHIFT)                                             \
@@ -29343,16 +29367,70 @@ static void wasm__lower_vec_set_lane(wasm__lower_t* t, uint32_t op, uint32_t off
     wasm__lower_vec_result(t, x.home);
 }
 
-static void wasm__lower_vec_shuffle(wasm__lower_t* t) {
-    wasm__operand_t y = wasm__lower_pop(t);
-    wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t field_x = wasm__lower_use_v128(t, x.slot, 0);
-    uint32_t field_y = wasm__lower_use_v128(t, y.slot, 1);
+#if WASM__VEC_SLOW_SHUFFLE
+/* Whether lanes is step bytes of the first operand from byte at, step of the second, and so on, or, with *swapped set,
+ * those of the second first. */
+static int wasm__lower_is_interleave(const uint8_t* lanes, uint32_t step, uint32_t at, int* swapped) {
+    uint32_t i;
 
+    *swapped = lanes[0] >= 16u;
+    for (i = 0; i < 16; i++) {
+        uint32_t pair = i / step;
+        uint32_t lane = at + pair / 2u * step + i % step + (((pair & 1u) != 0) != *swapped ? 16u : 0u);
+
+        if (lanes[i] != lane) return 0;
+    }
+    return 1;
+}
+
+/* Translates a shuffle by lanes that has an op of its own; returns 0 for others. */
+static int wasm__lower_vec_common_shuffle(wasm__lower_t* t, const uint8_t* lanes) {
+    static const uint16_t ops[4] = { WASM__R_i8x16_interleave_low_ss, WASM__R_i8x16_interleave_high_ss,
+                                     WASM__R_i16x8_interleave_low_ss, WASM__R_i16x8_interleave_high_ss };
+    wasm__operand_t y;
+    wasm__operand_t x;
+    uint32_t field[2];
+    uint64_t at[4];
+    int swapped;
+    uint32_t i;
+
+    for (i = 0; i < 4; i++) {
+        if (!wasm__lower_is_interleave(lanes, 1u + i / 2u, (i & 1u) * 8u, &swapped)) continue;
+        wasm__lower_vec_bin(t, ops[i], swapped ? WASM__BIN_SWAPPED : WASM__BIN_ORDERED);
+        return 1;
+    }
+    for (i = 0; i < 16; i++) {
+        if (lanes[i] % 4u != i % 4u || lanes[i] / 4u != lanes[i / 4u * 4u] / 4u) return 0;
+    }
+    y = wasm__lower_pop(t);
+    x = wasm__lower_pop(t);
+    field[0] = wasm__lower_use_v128(t, x.slot, 0);
+    field[1] = wasm__lower_use_v128(t, y.slot, 1);
+    for (i = 0; i < 4; i++) at[i] = field[lanes[i * 4u] / 16u] * 2u + lanes[i * 4u] % 16u / 4u;
+    wasm__lower_op(t, WASM__R_shuffle32, wasm__lower_dst(t, x.home));
+    wasm__lower_word(t, at[0] | (at[1] << 32));
+    wasm__lower_word(t, at[2] | (at[3] << 32));
+    wasm__lower_vec_result(t, x.home);
+    return 1;
+}
+#endif
+
+static void wasm__lower_vec_shuffle(wasm__lower_t* t, const uint8_t* lanes) {
+    wasm__operand_t y;
+    wasm__operand_t x;
+    uint32_t field_x;
+    uint32_t field_y;
+
+#if WASM__VEC_SLOW_SHUFFLE
+    if (wasm__lower_vec_common_shuffle(t, lanes)) return;
+#endif
+    y = wasm__lower_pop(t);
+    x = wasm__lower_pop(t);
+    field_x = wasm__lower_use_v128(t, x.slot, 0);
+    field_y = wasm__lower_use_v128(t, y.slot, 1);
     wasm__lower_op(t, WASM__R_shuffle_ss + wasm__lower_variant(t->acc.v128, x.slot, y.slot),
                    wasm__lower_pack(wasm__lower_dst(t, x.home), field_x, field_y));
-    wasm__lower_vec_words(t, t->r.ptr);
-    t->r.ptr += 16;
+    wasm__lower_vec_words(t, lanes);
     wasm__lower_vec_result(t, x.home);
 }
 
@@ -29660,7 +29738,8 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op) {
             t->r.ptr += 16;
             break;
         case 0x0D:
-            wasm__lower_vec_shuffle(t);
+            wasm__lower_vec_shuffle(t, t->r.ptr);
+            t->r.ptr += 16;
             break;
         case 0x0F:
         case 0x10:
@@ -36253,6 +36332,7 @@ WASM__C_OP(fill_n, wasm__run_fill_n, 3)
     WASM__VEC_BIN_OP(n##_ss, n, subop, 2, WASM__VL(WASM__W1), WASM__VL(WASM__W2))               \
     WASM__VEC_BIN_OP(n##_sc, n, subop, 4, WASM__VL(WASM__W1), WASM__VEC_IMM())
 WASM__R_SIMD_BINS(WASM__VEC_BIN)
+WASM__R_SIMD_INTERLEAVES(WASM__VEC_BIN)
 #undef WASM__VEC_BIN
 #if WASM__VEC_ACC
 #define WASM__VEC_BIN(n, subop)                                                                 \
@@ -36260,6 +36340,7 @@ WASM__R_SIMD_BINS(WASM__VEC_BIN)
     WASM__VEC_BIN_OP(n##_sa, n, subop, 2, WASM__VL(WASM__W1), va)                               \
     WASM__VEC_BIN_OP(n##_ac, n, subop, 4, va, WASM__VEC_IMM())
 WASM__R_SIMD_BINS(WASM__VEC_BIN)
+WASM__R_SIMD_INTERLEAVES(WASM__VEC_BIN)
 #undef WASM__VEC_BIN
 #endif
 #undef WASM__VEC_BIN_OP
@@ -36355,6 +36436,19 @@ WASM__SHUFFLE_OP(shuffle_as, va, WASM__VL(WASM__W2))
 WASM__SHUFFLE_OP(shuffle_sa, WASM__VL(WASM__W1), va)
 #endif
 #undef WASM__SHUFFLE_OP
+
+#if WASM__VEC_SLOW_SHUFFLE
+WASM__OP(shuffle32) {
+    const uint64_t w = pc[1];
+    const uint8_t* const p = WASM__LANES(0);
+    const wasm__vec_t v = _mm_set_epi32((int)wasm__v128_bits32(p + (pc[3] >> 32) * 4u),
+                                        (int)wasm__v128_bits32(p + (uint32_t)pc[3] * 4u),
+                                        (int)wasm__v128_bits32(p + (pc[2] >> 32) * 4u),
+                                        (int)wasm__v128_bits32(p + (uint32_t)pc[2] * 4u));
+    WASM__VS(WASM__W0, v);
+    WASM__NEXT(4);
+}
+#endif
 
 #define WASM__SPLAT_OP(name, make, V)    \
     WASM__OP(name) {                     \
