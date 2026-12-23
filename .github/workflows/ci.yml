@@ -228,7 +228,7 @@ jobs:
       # build.c appends these after its own flags, so -O1 replaces the Debug default.
       CFLAGS: -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all
       LDFLAGS: -fsanitize=address,undefined
-      BUILD_FLAGS: --no-werror --no-emcc
+      BUILD_FLAGS: --no-werror --no-emcc --vm-dispatch=switch
     steps:
       - uses: actions/checkout@v7
         with:

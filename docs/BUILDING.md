@@ -54,7 +54,7 @@ The build has no cache: options that shape it are read on every run, so pass the
 `./cbuild --help` lists these with cbuild's own options. For example, the CI sanitizer configuration is:
 
 ```sh
-CC=gcc ./cbuild --test --no-werror --build-dir=build/asan \
+CC=gcc ./cbuild --test --no-werror --vm-dispatch=switch --build-dir=build/asan \
   --cflags='-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all' \
   --ldflags='-fsanitize=address,undefined'
 ```
