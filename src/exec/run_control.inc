@@ -179,21 +179,8 @@ WASM__OP(gset64_ret) {
     WASM__U(0) = a = WASM__U(WASM__W1);
     WASM__RETURN();
 }
-/* W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last word, traps. */
-#define WASM__ENTER_FRAME(name, T)                                   \
-    WASM__OP(name) {                                                 \
-        const uint64_t w = pc[1];                                    \
-        T* const cell = (T*)(uintptr_t)pc[2];                        \
-        const T old = *cell, sum = (T)(old + (T)(uint64_t)WASM__WI); \
-        WASM__U(WASM__W0) = old;                                     \
-        WASM__U(WASM__W1) = a = sum;                                 \
-        if (WASM__UNLIKELY(sum < (T)pc[3])) WASM__TRAP_OP(WASM_ERR_UNREACHABLE); \
-        *cell = sum;                                                 \
-        WASM__NEXT(4);                                               \
-    }
-WASM__ENTER_FRAME(enter32, uint32_t)
-WASM__ENTER_FRAME(enter64, uint64_t)
-#undef WASM__ENTER_FRAME
+WASM__OP(enter32) { WASM__ENTER_FRAME(uint32_t); }
+WASM__OP(enter64) { WASM__ENTER_FRAME(uint64_t); }
 WASM__OP(yielded) { WASM__RETURN(); }
 WASM__OP(retn) {
     const uint64_t w = pc[1];
@@ -216,13 +203,14 @@ WASM__OP(reload) {
 #define WASM__CALL_OUT(up, next) WASM__SHARED_CALL(call_out, WASM__CALL_OUT_BODY, up, next)
 /* Pushes a frame for callee, a function of the running module, up slots above fp, to return to next, or hands
  * the op to the handler of slow if the frame needs more than that. */
-#define WASM__ENTER(up, next, slow)                                                                      \
+#define WASM__ENTER(up, next, slow) WASM__ENTER_AS(enter, up, next, slow)
+#define WASM__ENTER_AS(label, up, next, slow)                                                            \
     do {                                                                                                 \
         wasm__slot_t* const base_ = fp + (up);                                                           \
         if (WASM__UNLIKELY(WASM__STACK_STRESS || (size_t)(rt->slots_end - base_) < callee->frame_slots || \
                            cf == rt->last_frame))                                                        \
             WASM__HAND_TO(slow);                                                                         \
-        WASM__SHARED_CALL(enter, WASM__ENTER_BODY, up, next);                                            \
+        WASM__SHARED_CALL(label, WASM__BODY_##label, up, next);                                            \
     } while (0)
 
 #define WASM__CALL_IMPORT(name, up)                      \
@@ -234,11 +222,22 @@ WASM__OP(reload) {
 WASM__CALL_IMPORT(call_import, WASM__W0)
 WASM__CALL_IMPORT(call_w, w)
 #undef WASM__CALL_IMPORT
-WASM__OP(call) {
-    const uint64_t w = pc[1];
-    wasm_func_t* callee = (wasm_func_t*)(uintptr_t)pc[2];
-    WASM__ENTER(WASM__W0, pc + 3, call_import);
-}
+#define WASM__CALL_AS(name, prepare, label)                                   \
+    WASM__OP(name) {                                                          \
+        const uint64_t w = pc[1];                                             \
+        wasm_func_t* callee = (wasm_func_t*)(uintptr_t)pc[2];                 \
+        prepare;                                                              \
+        WASM__ENTER_AS(label, WASM__W0, pc + 3, call_import);                 \
+    }
+#define WASM__CALL(name, prepare)                                             \
+    WASM__CALL_AS(name, prepare, enter)                                       \
+    WASM__CALL_AS(name##_framed, prepare, enter_framed)
+WASM__CALL(call, (void)0)
+WASM__CALL(call_mov, WASM__U(WASM__W0 + (WASM__W3 & 0xFFu)) = WASM__U(WASM__W1);
+           WASM__U(WASM__W0 + (WASM__W3 >> 8)) = WASM__U(WASM__W2))
+WASM__CALL(call_const, WASM__U(WASM__W0 + WASM__W3) = (uint64_t)(int64_t)(int16_t)WASM__W1)
+#undef WASM__CALL
+#undef WASM__CALL_AS
 
 /* Set id to the function reference a dynamic call's operand names. */
 #define WASM__INDIRECT_ID(operand)                                                                    \
@@ -303,6 +302,7 @@ WASM__CALL_DYNAMIC(call_ref_s, WASM__REF_ID, WASM__U(WASM__W1), 2, call_ref_out)
 WASM__CALL_DYNAMIC(call_ref_a, WASM__REF_ID, a, 2, call_ref_out)
 #undef WASM__CALL_DYNAMIC
 #undef WASM__ENTER
+#undef WASM__ENTER_AS
 #undef WASM__CALL_OUT
 
 /* Tail calls take WU argument slots from slot (uint32_t)w up. */
@@ -330,7 +330,7 @@ WASM__OP(tail_call) {
         WASM__HAND_TO(tail_import);
     for (i = 0; i < WASM__WU; i++) fp[i] = fp[(size_t)(uint32_t)w + i];
     cf->func = callee;
-    WASM__START();
+    WASM__START(WASM__DISPATCH());
 }
 WASM__OP(tail_indirect) {
     const uint64_t w = pc[1];

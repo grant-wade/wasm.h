@@ -200,9 +200,11 @@
 #define WASM__OP_V128_MOVES(X) X(mov_v) X(select_v) X(gget_v) X(gset_v) X(ret_v)
 /* Moves of slot WU to and from a low slot and into the accumulator, for frames of more than 65536 slots. */
 #define WASM__OP_WIDE_MOVES(X) X(get_wide) X(put_wide) X(lda)
-/* Calls with the callee's frame at slot W0, or for _w the 32-bit lower half; the _out forms call any module. */
+/* Calls with the callee's frame at slot W0, or for _w the 32-bit lower half; the _out forms call any module. call_mov
+ * first moves W1 to the slot of the frame in the low byte of W3, then W2 to that in its high byte, and call_const the
+ * signed W1 to that in W3. _framed calls a function whose first op is enter64. */
 #define WASM__OP_CALLS(X)                                                                                 \
-    X(call) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
+    X(call) X(call_mov) X(call_const) X(call_framed) X(call_mov_framed) X(call_const_framed) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
     X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
 /* Tail calls with WU slots of arguments from the slot in the lower half; the accumulator holds the operand of the last
  * two. */

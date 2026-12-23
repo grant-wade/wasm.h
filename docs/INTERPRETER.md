@@ -53,6 +53,11 @@ With optimization, a translation unit with the implementation compiles in under 
 
 With `switch`, handlers of the same kind share the code they end with (`WASM__SHARES_CODE`), and the vector and atomic ones are in a second function, `wasm__run_vector_loop`. MSVC's compile time grows faster than the size of a function, and warning C4883, which `cbuild` turns on, reports one too large to optimize.
 
+## Calls
+
+- A call checks the frame of the callee against `frame_slots`, which is `UINT32_MAX` if a frame needs more than that. Its op also does the last moves or constant of its arguments.
+- `enter32` and `enter64` do the start of a function that lowers a stack pointer global and traps if it passes a limit. A caller that finds a 64-bit one with `wasm__lower_read_entry` uses a `_framed` call, which runs `enter64` too.
+
 ## Ops that call C
 
 `WASM__C_OP(name, fn, len)` defines an op of `len` words that calls `fn`, a `wasm__c_op_t`, which may collect and move the stacks. Emit it with `wasm__lower_c_op`, any further words, and `wasm__lower_c_results`; its operands are in their own slots from the one in the lower half of the operand word. `fn` returns

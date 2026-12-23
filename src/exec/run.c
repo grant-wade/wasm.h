@@ -631,8 +631,21 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         memcpy(&sa, &low_, 4);                   \
         WASM__CLEAR_VEC();                       \
     } while (0)
-/* Starts callee, whose frame cf and fp are at. */
-#define WASM__START()                                               \
+/* Runs enter32 or enter64 at pc: W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last word, traps. */
+#define WASM__ENTER_FRAME(T)                                         \
+    do {                                                             \
+        const uint64_t w = pc[1];                                    \
+        T* const cell = (T*)(uintptr_t)pc[2];                        \
+        const T old = *cell;                                         \
+        const T sum = (T)(old + (T)(uint64_t)WASM__WI);              \
+        WASM__U(WASM__W0) = old;                                     \
+        WASM__U(WASM__W1) = a = sum;                                 \
+        if (WASM__UNLIKELY(sum < (T)pc[3])) WASM__TRAP_OP(WASM_ERR_UNREACHABLE); \
+        *cell = sum;                                                 \
+        WASM__NEXT(4);                                               \
+    } while (0)
+/* Starts callee, whose frame cf and fp are at, with run at its first op. */
+#define WASM__START(run)                                            \
     do {                                                            \
         wasm__slot_t* zero_ = fp + callee->zero_start;              \
         wasm__slot_t* const zero_end_ = fp + callee->zero_end;      \
@@ -644,7 +657,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         }                                                           \
         pc = callee->ops;                                           \
         WASM__POLL();                                               \
-        WASM__DISPATCH();                                           \
+        run;                                                        \
     } while (0)
 /* Starts the function of cf, a frame wasm__run_push_frame made. */
 #define WASM__START_FRAME()    \
@@ -722,7 +735,9 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         WASM__LOAD_RESULT();                                                     \
         WASM__DISPATCH();                                                        \
     }
-#define WASM__ENTER_BODY                                                         \
+#define WASM__BODY_enter WASM__PUSH_AND(WASM__DISPATCH())
+#define WASM__BODY_enter_framed WASM__PUSH_AND(WASM__ENTER_FRAME(uint64_t))
+#define WASM__PUSH_AND(run)                                                      \
     cf->pc = next;                                                               \
     cf[1].ret = next;                                                            \
     cf[1].func = callee;                                                         \
@@ -730,7 +745,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
     cf[1].delta = up;                                                            \
     cf++;                                                                        \
     fp += up;                                                                    \
-    WASM__START();
+    WASM__START(run);
 
 /* Bodies of the handlers that end or retry an op. */
 #define WASM__STOP_BODY                                                          \
@@ -913,7 +928,8 @@ jump: {                                                 \
     WASM__DISPATCH();                                   \
 }                                                       \
 call_out: WASM__WITH_CALL(WASM__CALL_OUT_BODY)          \
-enter: WASM__WITH_CALL(WASM__ENTER_BODY)                \
+enter: WASM__WITH_CALL(WASM__BODY_enter)                \
+enter_framed: WASM__WITH_CALL(WASM__BODY_enter_framed)  \
 c_op:                                                   \
     WASM__C_OP_BODY                                     \
 frame_op:                                               \
@@ -1066,7 +1082,9 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__LEAVE
 #undef WASM__C_OP_STOPPED
 #undef WASM__FRAME_OP
-#undef WASM__ENTER_BODY
+#undef WASM__BODY_enter
+#undef WASM__BODY_enter_framed
+#undef WASM__PUSH_AND
 #undef WASM__CALL_OUT_BODY
 #undef WASM__NEW_SLOW_BODY
 #undef WASM__FRAME_OP_BODY
@@ -1084,6 +1102,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__RETURN
 #undef WASM__START_FRAME
 #undef WASM__START
+#undef WASM__ENTER_FRAME
 #undef WASM__LOAD_RESULT
 #undef WASM__LOAD_FRAME
 #undef WASM__TOP_FRAME

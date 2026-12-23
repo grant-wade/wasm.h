@@ -454,6 +454,29 @@ static void wasm__lower_br_table(wasm__lower_t* t) {
 /* Which function a call runs. */
 typedef enum { WASM__CALL_FUNC, WASM__CALL_IMPORT, WASM__CALL_INDIRECT, WASM__CALL_REF } wasm__call_kind_t;
 
+/* Emits a call of a function whose frame starts at slot base, in place of the last op too if that sets arguments. */
+static void wasm__lower_direct_call(wasm__lower_t* t, const wasm_func_t* func, uint32_t base) {
+    wasm__frame_entry_t entry;
+    uint32_t framed = !t->is_metered && !wasm__lower_plainly(t) && wasm__lower_read_entry(t->mod, func, &entry) &&
+                              entry.is_64 ? WASM__OP_call_framed - WASM__OP_call : 0u;
+    uint64_t moves = t->last.kind != WASM__LAST_NONE ? t->code[t->last.at + 1u] : 0u;
+    uint32_t first = (uint32_t)(moves & 0xFFFFu) - base;
+    uint32_t second = t->last.kind == WASM__LAST_MOV2 ? (uint32_t)(moves >> 32 & 0xFFFFu) - base : first;
+    uint32_t from = (uint32_t)(moves >> 16) & 0xFFFFu;
+
+    if ((t->last.kind == WASM__LAST_MOV || t->last.kind == WASM__LAST_MOV2) && first <= 0xFFu && second <= 0xFFu) {
+        uint32_t second_from = t->last.kind == WASM__LAST_MOV2 ? (uint32_t)(moves >> 48) : from;
+
+        wasm__lower_undo(t);
+        wasm__lower_trap_op(t, WASM__OP_call_mov + framed, wasm__lower_pack4(base, from, second_from, first | (second << 8)));
+    } else if (t->last.kind == WASM__LAST_CONST && first <= 0xFFu && wasm__lower_fits16((int64_t)moves >> 32)) {
+        wasm__lower_undo(t);
+        wasm__lower_trap_op(t, WASM__OP_call_const + framed, wasm__lower_pack4(base, (uint32_t)(moves >> 32), 0, first));
+    } else {
+        wasm__lower_trap_op(t, WASM__OP_call + framed, wasm__lower_pack(base, 0, 0));
+    }
+}
+
 /* Emits a call through type type_idx; index is the function, or the table of an indirect call, whose element
  * index, like the function reference of a call_ref, is the top operand. */
 static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t index, uint32_t type_idx, int is_tail) {
@@ -492,6 +515,8 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
         wasm__lower_trap_op(t, tail_ops[kind], (uint64_t)base | ((uint64_t)slots << 32));
     } else if (is_wide) {
         wasm__lower_trap_op(t, wide_ops[kind], (uint64_t)base | ((uint64_t)type_idx << 32));
+    } else if (kind == WASM__CALL_FUNC) {
+        wasm__lower_direct_call(t, &t->mod->funcs[index], base);
     } else {
         wasm__lower_trap_op(t, ops[kind] + (in_acc ? 1u : 0u),
                             wasm__lower_pack(base, is_dynamic ? callee : 0u, type_idx));

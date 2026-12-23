@@ -405,7 +405,8 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
                 t->code[t->last.at] = wasm__op_word(WASM__OP_mov2);
                 t->code[t->last.at + 1u] |= (uint64_t)(dst | (e->slot << 16)) << 32;
                 wasm__lower_def(t, dst, WASM__ACC_INT);
-                t->last.kind = WASM__LAST_NONE;
+                t->last.dst = WASM__NO_SLOT;
+                (void)wasm__lower_set_last(t, WASM__LAST_MOV2);
                 return;
             }
             x = wasm__lower_use(t, e->slot, 0);

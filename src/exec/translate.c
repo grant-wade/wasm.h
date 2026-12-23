@@ -2,7 +2,9 @@
 #include "lower.h"
 #include "lower_control.h"
 #include "lower_exceptions.h"
+#include "lower_scalar.h"
 #include "ops.h"
+#include "run.h"
 #include "../internal/alloc.h"
 #include "../internal/slot.h"
 #include "../memory_internal.h"
@@ -98,9 +100,15 @@ static void wasm__set_layout(const wasm__lower_t* t, wasm_func_t* func, uint32_t
     func->held_base = wasm__lower_position(t, t->num_local_slots - t->info->num_held);
 }
 
-/* Returns func's frame_slots in rt, where max_blocks is the deepest nesting of its blocks. */
+/* Returns func's frame_slots in rt, where max_blocks is the deepest nesting of its blocks. Calls that take its first op
+ * for enter64 rely on UINT32_MAX if it is not. */
 static uint32_t wasm__checked_slots(const wasm_func_t* func, uint32_t max_blocks, const wasm_runtime_t* rt) {
-    return max_blocks > rt->max_labels || func->shifted_params > 0 ? UINT32_MAX : func->num_slots;
+    wasm__frame_entry_t entry;
+
+    if (max_blocks > rt->max_labels || func->shifted_params > 0) return UINT32_MAX;
+    if (wasm__lower_read_entry(func->module, func, &entry) && entry.is_64 && func->ops[0] != wasm__op_word(WASM__OP_enter64))
+        return UINT32_MAX;
+    return func->num_slots;
 }
 
 WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t func_idx, const wasm__body_info_t* info) {
