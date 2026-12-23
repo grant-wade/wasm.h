@@ -37462,12 +37462,27 @@ static wasm_error_t wasm__run_ref_func(wasm_runtime_t* rt, wasm__slot_t* fp, con
     return err;
 }
 
-/* The operand word w names the slots of the addresses and the length. */
-static wasm_error_t wasm__run_copy_between(wasm_runtime_t* rt, const wasm__slot_t* fp, uint64_t w,
-                                           const wasm_memory_t* to, const wasm_memory_t* from) {
-    uint64_t dst = wasm__slot_index(&fp[(uint16_t)w], to->is_64);
-    uint64_t src = wasm__slot_index(&fp[(uint16_t)(w >> 16)], from->is_64);
-    uint64_t len = wasm__slot_index(&fp[(uint16_t)(w >> 32)], to->is_64 && from->is_64);
+static wasm_error_t wasm__run_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_memory_t* memory = rt->memory0;
+    uint64_t size = wasm__memory_byte_size(memory);
+    uint64_t dst = wasm__slot_index(&fp[(uint16_t)pc[1]], memory->is_64);
+    uint64_t src = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 16)], memory->is_64);
+    uint64_t len = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 32)], memory->is_64);
+    wasm_error_t err;
+
+    if (!wasm__range_in_bounds_u64(src, len, size) || !wasm__range_in_bounds_u64(dst, len, size))
+        return WASM_ERR_OUT_OF_BOUNDS;
+    err = wasm__charge_fuel(rt, len / WASM__FUEL_BYTES_PER_UNIT);
+    if (err == WASM_OK && len > 0) memmove(memory->data + dst, memory->data + src, (size_t)len);
+    return err;
+}
+
+static wasm_error_t wasm__run_copy_n(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    const wasm_memory_t* to = (const wasm_memory_t*)(uintptr_t)pc[2];
+    const wasm_memory_t* from = (const wasm_memory_t*)(uintptr_t)pc[3];
+    uint64_t dst = wasm__slot_index(&fp[(uint16_t)pc[1]], to->is_64);
+    uint64_t src = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 16)], from->is_64);
+    uint64_t len = wasm__slot_index(&fp[(uint16_t)(pc[1] >> 32)], to->is_64 && from->is_64);
     wasm_error_t err;
 
     if (!wasm__range_in_bounds_u64(src, len, wasm__memory_byte_size(from)) ||
@@ -37476,15 +37491,6 @@ static wasm_error_t wasm__run_copy_between(wasm_runtime_t* rt, const wasm__slot_
     err = wasm__charge_fuel(rt, len / WASM__FUEL_BYTES_PER_UNIT);
     if (err == WASM_OK && len > 0) memmove(to->data + dst, from->data + src, (size_t)len);
     return err;
-}
-
-static wasm_error_t wasm__run_copy(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
-    return wasm__run_copy_between(rt, fp, pc[1], rt->memory0, rt->memory0);
-}
-
-static wasm_error_t wasm__run_copy_n(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
-    return wasm__run_copy_between(rt, fp, pc[1], (const wasm_memory_t*)(uintptr_t)pc[2],
-                                  (const wasm_memory_t*)(uintptr_t)pc[3]);
 }
 
 static wasm_error_t wasm__run_fill_memory(wasm_runtime_t* rt, const wasm__slot_t* fp, const uint64_t* pc,
