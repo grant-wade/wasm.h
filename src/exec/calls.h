@@ -32,6 +32,9 @@ WASM_PRIVATE wasm_error_t wasm__push_root_call_frame(wasm_module_t* mod,
 WASM_PRIVATE int wasm__indirect_callee_matches(const wasm_module_t* mod, uint32_t type_idx,
                                               const wasm_module_t* call_mod, wasm_func_t* callee);
 
+/* Reports that a host function left result index with another type than it declares. */
+WASM_PRIVATE wasm_error_t wasm__host_result_mismatch(wasm_runtime_t* rt, uint32_t index);
+
 /* Calls a host import of type ft, whose type indices belong to mod. Results start as typed
  * defaults, so a host may set only the payload, and must match ft when it returns. */
 WASM_PRIVATE wasm_error_t wasm__invoke_host_func(wasm_module_t* mod, const wasm_functype_t* ft,

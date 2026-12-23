@@ -24,6 +24,10 @@ static wasm_error_t wasm__linked_func_call(wasm_module_t* caller,
     return wasm__interp(linked->module, linked->func_idx, (wasm_value_t*)args, num_args, results);
 }
 
+WASM_PRIVATE int wasm__is_linked_func(const wasm_func_t* func) {
+    return func->host_func == wasm__linked_func_call;
+}
+
 WASM_PRIVATE int wasm__linked_func_resolve(wasm_module_t** mod, uint32_t* func_idx) {
     wasm_module_t* m = *mod;
     uint32_t idx = *func_idx;
@@ -31,7 +35,7 @@ WASM_PRIVATE int wasm__linked_func_resolve(wasm_module_t** mod, uint32_t* func_i
     while (m->funcs[idx].is_import) {
         const wasm__linked_func_t* linked = (const wasm__linked_func_t*)m->funcs[idx].host_userdata;
 
-        if (m->funcs[idx].host_func != wasm__linked_func_call || !linked->module) return 0;
+        if (!wasm__is_linked_func(&m->funcs[idx]) || !linked->module) return 0;
         m = linked->module;
         idx = linked->func_idx;
     }
@@ -44,7 +48,7 @@ WASM_PRIVATE int wasm__func_dynamic_type(const wasm_module_t* mod, uint32_t func
                                    const wasm_module_t** out_mod, uint32_t* out_type_idx) {
     const wasm_func_t* func = &mod->funcs[func_idx];
 
-    while (func->is_inexact && !func->is_bound_exactly && func->host_func == wasm__linked_func_call) {
+    while (func->is_inexact && !func->is_bound_exactly && wasm__is_linked_func(func)) {
         const wasm__linked_func_t* linked = (const wasm__linked_func_t*)func->host_userdata;
 
         if (!linked->module) break;

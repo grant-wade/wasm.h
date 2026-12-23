@@ -3,6 +3,9 @@
 
 #include "internal/config.h"
 
+/* Returns nonzero if func is an import of another module's registered export. */
+WASM_PRIVATE int wasm__is_linked_func(const wasm_func_t* func);
+
 /* Follows *mod's function *func_idx through imports of other modules' registered exports to the
  * Wasm function that defines it. Returns nonzero, with *mod and *func_idx updated, if there is one. */
 WASM_PRIVATE int wasm__linked_func_resolve(wasm_module_t** mod, uint32_t* func_idx);

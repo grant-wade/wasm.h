@@ -29,6 +29,8 @@ typedef struct wasm__catch_t {
 typedef uint32_t wasm__code_t;
 #endif
 
+#define WASM__SCALAR_HOST_VALUES 8u
+
 struct wasm_func_t {
 #if WASM_REGISTER_VM
     wasm__code_t* ops;    /* translated body (exec/ops.h), built once the body validates */
@@ -88,6 +90,8 @@ struct wasm_func_t {
     int is_inexact; /* an import whose actual type may be a subtype of type_idx */
     int is_bound_exactly; /* an import bound to a function of exactly type_idx */
     int traces_params; /* an import some of whose parameters the collector traces */
+    int is_scalar_host; /* an import bound to a host function that takes and returns only numbers, at most
+                           WASM__SCALAR_HOST_VALUES each way */
     wasm_host_func_t host_func;
     void* host_userdata;
 };

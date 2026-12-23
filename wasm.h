@@ -1940,6 +1940,8 @@ typedef struct wasm__catch_t {
 typedef uint32_t wasm__code_t;
 #endif
 
+#define WASM__SCALAR_HOST_VALUES 8u
+
 struct wasm_func_t {
 #if WASM_REGISTER_VM
     wasm__code_t* ops;    /* translated body (exec/ops.h), built once the body validates */
@@ -1999,6 +2001,8 @@ struct wasm_func_t {
     int is_inexact; /* an import whose actual type may be a subtype of type_idx */
     int is_bound_exactly; /* an import bound to a function of exactly type_idx */
     int traces_params; /* an import some of whose parameters the collector traces */
+    int is_scalar_host; /* an import bound to a host function that takes and returns only numbers, at most
+                           WASM__SCALAR_HOST_VALUES each way */
     wasm_host_func_t host_func;
     void* host_userdata;
 };
@@ -6044,6 +6048,9 @@ WASM_PRIVATE void wasm__exn_free_all(wasm_runtime_t* rt);
 #ifndef WASM_LINK_H
 #define WASM_LINK_H
 
+
+/* Returns nonzero if func is an import of another module's registered export. */
+WASM_PRIVATE int wasm__is_linked_func(const wasm_func_t* func);
 
 /* Follows *mod's function *func_idx through imports of other modules' registered exports to the
  * Wasm function that defines it. Returns nonzero, with *mod and *func_idx updated, if there is one. */
@@ -15574,6 +15581,19 @@ static int wasm__functype_traces_params(const wasm_functype_t* ft) {
     return 0;
 }
 
+static int wasm__functype_is_scalar(const wasm_functype_t* ft) {
+    uint32_t i;
+
+    if (ft->num_params > WASM__SCALAR_HOST_VALUES || ft->num_results > WASM__SCALAR_HOST_VALUES) return 0;
+    for (i = 0; i < ft->num_params; i++) {
+        if (wasm__is_ref_type(ft->params[i]) || ft->params[i] == WASM_TYPE_V128) return 0;
+    }
+    for (i = 0; i < ft->num_results; i++) {
+        if (wasm__is_ref_type(ft->results[i]) || ft->results[i] == WASM_TYPE_V128) return 0;
+    }
+    return 1;
+}
+
 static wasm_error_t wasm__decode_import_desc(wasm_module_t* mod,
                                              wasm__reader_t* r,
                                              wasm_import_info_t* info,
@@ -15610,6 +15630,8 @@ static wasm_error_t wasm__decode_import_desc(wasm_module_t* mod,
         if (err != WASM_OK) return err;
         mod->funcs[fi].host_func = binding->func;
         mod->funcs[fi].host_userdata = binding->userdata;
+        mod->funcs[fi].is_scalar_host =
+            !wasm__is_linked_func(&mod->funcs[fi]) && wasm__functype_is_scalar(wasm__module_const_functype(mod, ti));
         mod->funcs[fi].is_bound_exactly =
             !wasm__functype_is_unspecified(&binding->type) && wasm__func_binding_matches(mod, binding, ti, 1);
     } else if (kind == 0x01) {
@@ -23449,6 +23471,9 @@ WASM_PRIVATE wasm_error_t wasm__push_root_call_frame(wasm_module_t* mod,
 WASM_PRIVATE int wasm__indirect_callee_matches(const wasm_module_t* mod, uint32_t type_idx,
                                               const wasm_module_t* call_mod, wasm_func_t* callee);
 
+/* Reports that a host function left result index with another type than it declares. */
+WASM_PRIVATE wasm_error_t wasm__host_result_mismatch(wasm_runtime_t* rt, uint32_t index);
+
 /* Calls a host import of type ft, whose type indices belong to mod. Results start as typed
  * defaults, so a host may set only the payload, and must match ft when it returns. */
 WASM_PRIVATE wasm_error_t wasm__invoke_host_func(wasm_module_t* mod, const wasm_functype_t* ft,
@@ -23620,6 +23645,12 @@ WASM_PRIVATE int wasm__indirect_callee_matches(const wasm_module_t* mod, uint32_
     return 1;
 }
 
+WASM_PRIVATE WASM__COLD wasm_error_t wasm__host_result_mismatch(wasm_runtime_t* rt, uint32_t index) {
+    WASM__SET_ERR(rt, WASM_ERR_TYPE_MISMATCH, "host function result %u does not match its declared type",
+                  (unsigned)index);
+    return WASM_ERR_TYPE_MISMATCH;
+}
+
 WASM_PRIVATE wasm_error_t wasm__invoke_host_func(wasm_module_t* mod,
                                                  const wasm_functype_t* ft,
                                                  wasm_host_func_t host_func,
@@ -23643,11 +23674,8 @@ WASM_PRIVATE wasm_error_t wasm__invoke_host_func(wasm_module_t* mod,
     for (i = 0; i < ft->num_results; i++) {
         const wasm_reftype_t* reftype = ft->result_reftypes ? &ft->result_reftypes[i] : NULL;
 
-        if (!wasm__runtime_value_matches_type(mod, &results[i], ft->results[i], reftype)) {
-            WASM__SET_ERR(mod->rt, WASM_ERR_TYPE_MISMATCH,
-                          "host function result %u does not match its declared type", (unsigned)i);
-            return WASM_ERR_TYPE_MISMATCH;
-        }
+        if (!wasm__runtime_value_matches_type(mod, &results[i], ft->results[i], reftype))
+            return wasm__host_result_mismatch(mod->rt, i);
     }
     return WASM_OK;
 }
@@ -37195,12 +37223,8 @@ WASM_INLINE double wasm__f64_checked(double r, double x, double y) {
 
 /* As wasm__memory_byte_size. */
 WASM_INLINE uint64_t wasm__op_memory_size(const wasm_memory_t* memory) {
-#if defined(__GNUC__) || defined(__clang__)
-    if (memory->is_shared) return __atomic_load_n(&memory->shared_size, __ATOMIC_SEQ_CST);
+    if (WASM__UNLIKELY(memory->is_shared)) return wasm__memory_byte_size(memory);
     return memory->pages * (memory->page_size ? memory->page_size : WASM_PAGE_SIZE);
-#else
-    return wasm__memory_byte_size(memory);
-#endif
 }
 
 /* Sets *lo and *hi to the product of x and y, which are signed if is_signed. */
@@ -37340,6 +37364,19 @@ static void wasm__run_keep_result(wasm_runtime_t* rt, const wasm__slot_t* result
     rt->call_result.u64 = count > 0 ? result->u64 : 0u;
 }
 
+/* Records that import, a host function of type type, yielded; returns WASM_ERR_TRAP if its call cannot be resumed. */
+static WASM__COLD wasm_error_t wasm__run_host_yield(wasm_runtime_t* rt, const wasm_func_t* import,
+                                                    const wasm_functype_t* type) {
+    if (rt->nonresumable_depth > 0) {
+        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "host function yielded outside a resumable call");
+        return WASM_ERR_TRAP;
+    }
+    rt->yield_module = import->module;
+    rt->yield_type = type;
+    WASM__SET_ERR(rt, WASM_YIELD, "%s", "host function yielded");
+    return WASM_YIELD;
+}
+
 WASM_PRIVATE wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import) {
     wasm__exec_stack_t* exec = rt->exec;
     const wasm_functype_t* type = wasm__module_functype(import->module, import->type_idx);
@@ -37347,19 +37384,68 @@ WASM_PRIVATE wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_fun
     wasm_error_t err = wasm__call_host_from_stack(import->module, type, import, &exec->stack[base]);
 
     wasm__run_sync(rt);
+    if (err == WASM_YIELD) return wasm__run_host_yield(rt, import, type);
     if (err == WASM_OK) {
         exec->sp = base;
         wasm__run_keep_result(rt, &exec->stack[base], type->num_results);
-    } else if (err == WASM_YIELD) {
-        if (rt->nonresumable_depth > 0) {
-            WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "host function yielded outside a resumable call");
-            return WASM_ERR_TRAP;
-        }
-        rt->yield_module = import->module;
-        rt->yield_type = type;
-        WASM__SET_ERR(rt, WASM_YIELD, "%s", "host function yielded");
     }
     return err;
+}
+
+WASM_INLINE int wasm__is_32_bit(wasm_valtype_t type) {
+    return type == WASM_TYPE_I32 || type == WASM_TYPE_F32;
+}
+
+/* Calls callee, whose is_scalar_host is set, from frame cf on the arguments delta slots into it, where it leaves the
+ * results. The slots may have moved. */
+static WASM__NOINLINE wasm_error_t wasm__run_call_scalar_host(wasm_runtime_t* rt, wasm__call_frame_t* cf,
+                                                              const wasm_func_t* callee, uint32_t delta,
+                                                              const uint64_t* next) {
+    wasm__exec_stack_t* exec = rt->exec;
+    const wasm_functype_t* type = &callee->module->types[callee->type_idx].of.func;
+    const uint32_t num_params = type->num_params;
+    const uint32_t num_results = type->num_results;
+    const uint32_t base = cf->base + delta;
+    wasm__slot_t* s = &exec->stack[base];
+    wasm_value_t args[WASM__SCALAR_HOST_VALUES];
+    wasm_value_t results[WASM__SCALAR_HOST_VALUES];
+    wasm_error_t err;
+    uint32_t i;
+
+    cf->pc = next;
+    exec->call_frame_sp = (uint32_t)(cf - exec->call_frames) + 1u;
+    exec->sp = base;
+    for (i = 0; i < num_params; i++) {
+        args[i].type = type->params[i];
+        args[i].of.i64 = 0;
+        if (wasm__is_32_bit(type->params[i]))
+            args[i].of.i32 = wasm__slot_i32(&s[i]);
+        else
+            args[i].of.i64 = wasm__slot_i64(&s[i]);
+    }
+    for (i = 0; i < num_results; i++) {
+        results[i].type = type->results[i];
+        results[i].of.i64 = 0;
+    }
+    rt->nonresumable_depth++;
+    err = callee->host_func(callee->module, args, num_params, results, num_results, callee->host_userdata);
+    rt->nonresumable_depth--;
+    wasm__run_sync(rt);
+    if (WASM__UNLIKELY(err != WASM_OK)) {
+        if (err == WASM_YIELD) err = wasm__run_host_yield(rt, callee, type);
+        if (err == WASM_YIELD) rt->resume_pc = next;
+        return err;
+    }
+    s = &exec->stack[base];
+    for (i = 0; i < num_results; i++) {
+        if (WASM__UNLIKELY(results[i].type != type->results[i])) return wasm__host_result_mismatch(rt, i);
+        if (wasm__is_32_bit(type->results[i]))
+            wasm__slot_set_i32(&s[i], results[i].of.i32);
+        else
+            wasm__slot_set_i64(&s[i], results[i].of.i64);
+    }
+    wasm__run_keep_result(rt, s, num_results);
+    return WASM_OK;
 }
 
 /* Replaces callee, if it is an import of a Wasm function, with that function; returns 0 if it is a host function. */
@@ -37606,7 +37692,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
 #define WASM__LOAD_MEMORY()                                                  \
     do {                                                                     \
         mem = rt->memory0 ? rt->memory0->data : NULL;                        \
-        msize = rt->memory0 ? wasm__memory_byte_size(rt->memory0) : 0u;      \
+        msize = rt->memory0 ? wasm__op_memory_size(rt->memory0) : 0u;        \
     } while (0)
 #define WASM__TOP_FRAME() (&rt->exec->call_frames[rt->exec->call_frame_sp - 1u])
 /* Loads the registers from cf, the top frame. */
@@ -38295,7 +38381,9 @@ WASM__OP(reload) {
 /* Calls callee through wasm__run_call, up slots above fp, to return to next. */
 #define WASM__CALL_OUT(up, next)                                       \
     do {                                                               \
-        wasm_error_t err_ = wasm__run_call(rt, cf, callee, (up), (next)); \
+        wasm_error_t err_ = callee->is_scalar_host                     \
+                                ? wasm__run_call_scalar_host(rt, cf, callee, (up), (next)) \
+                                : wasm__run_call(rt, cf, callee, (up), (next)); \
         cf = WASM__TOP_FRAME();                                        \
         if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();         \
         if (WASM__UNLIKELY(err_ != WASM_OK)) WASM__TRAP_OP(err_);      \
@@ -40522,6 +40610,10 @@ static wasm_error_t wasm__linked_func_call(wasm_module_t* caller,
     return wasm__interp(linked->module, linked->func_idx, (wasm_value_t*)args, num_args, results);
 }
 
+WASM_PRIVATE int wasm__is_linked_func(const wasm_func_t* func) {
+    return func->host_func == wasm__linked_func_call;
+}
+
 WASM_PRIVATE int wasm__linked_func_resolve(wasm_module_t** mod, uint32_t* func_idx) {
     wasm_module_t* m = *mod;
     uint32_t idx = *func_idx;
@@ -40529,7 +40621,7 @@ WASM_PRIVATE int wasm__linked_func_resolve(wasm_module_t** mod, uint32_t* func_i
     while (m->funcs[idx].is_import) {
         const wasm__linked_func_t* linked = (const wasm__linked_func_t*)m->funcs[idx].host_userdata;
 
-        if (m->funcs[idx].host_func != wasm__linked_func_call || !linked->module) return 0;
+        if (!wasm__is_linked_func(&m->funcs[idx]) || !linked->module) return 0;
         m = linked->module;
         idx = linked->func_idx;
     }
@@ -40542,7 +40634,7 @@ WASM_PRIVATE int wasm__func_dynamic_type(const wasm_module_t* mod, uint32_t func
                                    const wasm_module_t** out_mod, uint32_t* out_type_idx) {
     const wasm_func_t* func = &mod->funcs[func_idx];
 
-    while (func->is_inexact && !func->is_bound_exactly && func->host_func == wasm__linked_func_call) {
+    while (func->is_inexact && !func->is_bound_exactly && wasm__is_linked_func(func)) {
         const wasm__linked_func_t* linked = (const wasm__linked_func_t*)func->host_userdata;
 
         if (!linked->module) break;

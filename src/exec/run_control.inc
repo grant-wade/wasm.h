@@ -165,7 +165,9 @@ WASM__OP(reload) {
 /* Calls callee through wasm__run_call, up slots above fp, to return to next. */
 #define WASM__CALL_OUT(up, next)                                       \
     do {                                                               \
-        wasm_error_t err_ = wasm__run_call(rt, cf, callee, (up), (next)); \
+        wasm_error_t err_ = callee->is_scalar_host                     \
+                                ? wasm__run_call_scalar_host(rt, cf, callee, (up), (next)) \
+                                : wasm__run_call(rt, cf, callee, (up), (next)); \
         cf = WASM__TOP_FRAME();                                        \
         if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();         \
         if (WASM__UNLIKELY(err_ != WASM_OK)) WASM__TRAP_OP(err_);      \

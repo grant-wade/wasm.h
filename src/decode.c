@@ -379,6 +379,19 @@ static int wasm__functype_traces_params(const wasm_functype_t* ft) {
     return 0;
 }
 
+static int wasm__functype_is_scalar(const wasm_functype_t* ft) {
+    uint32_t i;
+
+    if (ft->num_params > WASM__SCALAR_HOST_VALUES || ft->num_results > WASM__SCALAR_HOST_VALUES) return 0;
+    for (i = 0; i < ft->num_params; i++) {
+        if (wasm__is_ref_type(ft->params[i]) || ft->params[i] == WASM_TYPE_V128) return 0;
+    }
+    for (i = 0; i < ft->num_results; i++) {
+        if (wasm__is_ref_type(ft->results[i]) || ft->results[i] == WASM_TYPE_V128) return 0;
+    }
+    return 1;
+}
+
 static wasm_error_t wasm__decode_import_desc(wasm_module_t* mod,
                                              wasm__reader_t* r,
                                              wasm_import_info_t* info,
@@ -415,6 +428,8 @@ static wasm_error_t wasm__decode_import_desc(wasm_module_t* mod,
         if (err != WASM_OK) return err;
         mod->funcs[fi].host_func = binding->func;
         mod->funcs[fi].host_userdata = binding->userdata;
+        mod->funcs[fi].is_scalar_host =
+            !wasm__is_linked_func(&mod->funcs[fi]) && wasm__functype_is_scalar(wasm__module_const_functype(mod, ti));
         mod->funcs[fi].is_bound_exactly =
             !wasm__functype_is_unspecified(&binding->type) && wasm__func_binding_matches(mod, binding, ti, 1);
     } else if (kind == 0x01) {

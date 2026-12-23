@@ -673,7 +673,90 @@ TEST(test_tail_call_arguments_leave_references_alone) {
     }
 }
 
+typedef struct wasm_test_mix_t {
+    wasm_error_t err; /* what the host function returns */
+    int mistype;      /* whether it changes the type of its second result */
+    int seen;         /* whether its arguments were right */
+} wasm_test_mix_t;
+
+/* Grows the caller's memory and stacks, stores 1000 at byte 65536, and returns the sum of its first two arguments and
+ * that of the others. */
+static wasm_error_t wasm_test_mix(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                  wasm_value_t* results, uint32_t num_results, void* userdata) {
+    wasm_test_mix_t* mix = (wasm_test_mix_t*)userdata;
+    wasm_value_t depth = wasm_i32(300);
+    wasm_value_t deep = wasm_i32(0);
+    const uint8_t stored[4] = { 0xE8, 0x03, 0, 0 };
+
+    mix->seen = num_args == 4 && num_results == 2 && args[0].type == WASM_TYPE_I32 && args[1].type == WASM_TYPE_I64 &&
+                args[2].type == WASM_TYPE_F32 && args[3].type == WASM_TYPE_F64 && results[0].type == WASM_TYPE_F64 &&
+                results[1].type == WASM_TYPE_I32 && args[0].of.i32 == (int32_t)(uint32_t)args[1].of.i64;
+    if (mix->err != WASM_OK) return mix->err;
+    if (wasm_memory_grow(mod, 0, 1) < 0 || wasm_memory_write(mod, 0, 65536, stored, sizeof(stored)) != WASM_OK ||
+        wasm_call(mod, "deep", &depth, 1, &deep, 1) != WASM_OK || deep.of.i32 != 300)
+        return WASM_ERR_TRAP;
+    results[0].of.f64 = (double)args[2].of.f32 + args[3].of.f64;
+    results[1].of.i32 = args[0].of.i32 + (int32_t)(args[1].of.i64 >> 32);
+    if (mix->mistype) results[1].type = WASM_TYPE_I64;
+    return WASM_OK;
+}
+
+TEST(test_host_functions_take_and_return_numbers) {
+    /* (module
+     *   (import "h" "mix" (func $mix (param i32 i64 f32 f64) (result f64 i32)))
+     *   (memory (export "m") 1)
+     *   (func $deep (export "deep") (param i32) (result i32)
+     *     (if (result i32) (local.get 0)
+     *       (then (i32.add (i32.const 1) (call $deep (i32.sub (local.get 0) (i32.const 1)))))
+     *       (else (i32.const 0))))
+     *   (func (export "run") (param i64) (result i32) (local $r i32)
+     *     (call $mix (i32.wrap_i64 (local.get 0)) (local.get 0) (f32.const 1.5) (f64.const 2.25))
+     *     (local.set $r) (i32.trunc_f64_s) (i32.add (local.get $r)) (i32.add (i32.load (i32.const 65536))))) */
+    static const uint8_t bytes[] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x14, 0x03, 0x60, 0x04, 0x7f, 0x7e, 0x7d, 0x7c, 0x02,
+        0x7c, 0x7f, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x01, 0x7e, 0x01, 0x7f, 0x02, 0x09, 0x01, 0x01, 0x68, 0x03,
+        0x6d, 0x69, 0x78, 0x00, 0x00, 0x03, 0x03, 0x02, 0x01, 0x02, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x12, 0x03,
+        0x01, 0x6d, 0x02, 0x00, 0x04, 0x64, 0x65, 0x65, 0x70, 0x00, 0x01, 0x03, 0x72, 0x75, 0x6e, 0x00, 0x02, 0x0a,
+        0x3e, 0x02, 0x14, 0x00, 0x20, 0x00, 0x04, 0x7f, 0x41, 0x01, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x10, 0x01, 0x6a,
+        0x05, 0x41, 0x00, 0x0b, 0x0b, 0x27, 0x01, 0x01, 0x7f, 0x20, 0x00, 0xa7, 0x20, 0x00, 0x43, 0x00, 0x00, 0xc0,
+        0x3f, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x40, 0x10, 0x00, 0x21, 0x01, 0xaa, 0x20, 0x01, 0x6a,
+        0x41, 0x80, 0x80, 0x04, 0x28, 0x02, 0x00, 0x6a, 0x0b,
+    };
+    wasm_test_mix_t mix = { WASM_OK, 0, 0 };
+    wasm_value_t arg = wasm_i64((INT64_C(5) << 32) + 20);
+    wasm_value_t result = wasm_i32(0);
+    wasm_value_t host_results[2];
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+
+    wasm_init(&rt);
+    WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "h", "mix", "iIfF(Fi)", wasm_test_mix, &mix));
+    m = wasm_load(&rt, bytes, sizeof(bytes));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    WASM_CHECK_OK(t, wasm_call(m, "run", &arg, 1, &result, 1));
+    CHECK(t, mix.seen);
+    WASM_CHECK_I32(t, result.of.i32, 3 + 25 + 1000);
+    mix.mistype = 1;
+    CHECK(t, wasm_call(m, "run", &arg, 1, &result, 1) == WASM_ERR_TYPE_MISMATCH);
+    CHECK_MSG(t, strstr(rt.error_msg, "host function result 1") != NULL, "%s", rt.error_msg);
+    mix.err = WASM_ERR_EXIT;
+    CHECK(t, wasm_call(m, "run", &arg, 1, &result, 1) == WASM_ERR_EXIT);
+    mix.err = WASM_YIELD;
+    CHECK(t, wasm_call(m, "run", &arg, 1, &result, 1) == WASM_YIELD);
+    host_results[0] = wasm_f64(40.5);
+    host_results[1] = wasm_i32(-7);
+    WASM_CHECK_OK(t, wasm_runtime_resume(&rt, host_results, 2, &result, 1));
+    WASM_CHECK_I32(t, result.of.i32, 40 - 7 + 1000);
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 static const test_case exec_calls_cases[] = {
+    { "calls: host functions take and return each type of number", test_host_functions_take_and_return_numbers },
     { "tail call: self-recursive return_call reuses the frame", test_tail_call_self_recursion },
     { "tail call: return_call_indirect dispatches through a table", test_tail_call_indirect },
     { "tail call: arguments of a host function leave the caller's references alone",

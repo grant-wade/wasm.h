@@ -152,6 +152,12 @@ WASM_PRIVATE int wasm__indirect_callee_matches(const wasm_module_t* mod, uint32_
     return 1;
 }
 
+WASM_PRIVATE WASM__COLD wasm_error_t wasm__host_result_mismatch(wasm_runtime_t* rt, uint32_t index) {
+    WASM__SET_ERR(rt, WASM_ERR_TYPE_MISMATCH, "host function result %u does not match its declared type",
+                  (unsigned)index);
+    return WASM_ERR_TYPE_MISMATCH;
+}
+
 WASM_PRIVATE wasm_error_t wasm__invoke_host_func(wasm_module_t* mod,
                                                  const wasm_functype_t* ft,
                                                  wasm_host_func_t host_func,
@@ -175,11 +181,8 @@ WASM_PRIVATE wasm_error_t wasm__invoke_host_func(wasm_module_t* mod,
     for (i = 0; i < ft->num_results; i++) {
         const wasm_reftype_t* reftype = ft->result_reftypes ? &ft->result_reftypes[i] : NULL;
 
-        if (!wasm__runtime_value_matches_type(mod, &results[i], ft->results[i], reftype)) {
-            WASM__SET_ERR(mod->rt, WASM_ERR_TYPE_MISMATCH,
-                          "host function result %u does not match its declared type", (unsigned)i);
-            return WASM_ERR_TYPE_MISMATCH;
-        }
+        if (!wasm__runtime_value_matches_type(mod, &results[i], ft->results[i], reftype))
+            return wasm__host_result_mismatch(mod->rt, i);
     }
     return WASM_OK;
 }

@@ -163,12 +163,8 @@ WASM_INLINE double wasm__f64_checked(double r, double x, double y) {
 
 /* As wasm__memory_byte_size. */
 WASM_INLINE uint64_t wasm__op_memory_size(const wasm_memory_t* memory) {
-#if defined(__GNUC__) || defined(__clang__)
-    if (memory->is_shared) return __atomic_load_n(&memory->shared_size, __ATOMIC_SEQ_CST);
+    if (WASM__UNLIKELY(memory->is_shared)) return wasm__memory_byte_size(memory);
     return memory->pages * (memory->page_size ? memory->page_size : WASM_PAGE_SIZE);
-#else
-    return wasm__memory_byte_size(memory);
-#endif
 }
 
 /* Sets *lo and *hi to the product of x and y, which are signed if is_signed. */
@@ -308,6 +304,19 @@ static void wasm__run_keep_result(wasm_runtime_t* rt, const wasm__slot_t* result
     rt->call_result.u64 = count > 0 ? result->u64 : 0u;
 }
 
+/* Records that import, a host function of type type, yielded; returns WASM_ERR_TRAP if its call cannot be resumed. */
+static WASM__COLD wasm_error_t wasm__run_host_yield(wasm_runtime_t* rt, const wasm_func_t* import,
+                                                    const wasm_functype_t* type) {
+    if (rt->nonresumable_depth > 0) {
+        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "host function yielded outside a resumable call");
+        return WASM_ERR_TRAP;
+    }
+    rt->yield_module = import->module;
+    rt->yield_type = type;
+    WASM__SET_ERR(rt, WASM_YIELD, "%s", "host function yielded");
+    return WASM_YIELD;
+}
+
 WASM_PRIVATE wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_func_t* import) {
     wasm__exec_stack_t* exec = rt->exec;
     const wasm_functype_t* type = wasm__module_functype(import->module, import->type_idx);
@@ -315,19 +324,68 @@ WASM_PRIVATE wasm_error_t wasm__run_host_func(wasm_runtime_t* rt, const wasm_fun
     wasm_error_t err = wasm__call_host_from_stack(import->module, type, import, &exec->stack[base]);
 
     wasm__run_sync(rt);
+    if (err == WASM_YIELD) return wasm__run_host_yield(rt, import, type);
     if (err == WASM_OK) {
         exec->sp = base;
         wasm__run_keep_result(rt, &exec->stack[base], type->num_results);
-    } else if (err == WASM_YIELD) {
-        if (rt->nonresumable_depth > 0) {
-            WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "host function yielded outside a resumable call");
-            return WASM_ERR_TRAP;
-        }
-        rt->yield_module = import->module;
-        rt->yield_type = type;
-        WASM__SET_ERR(rt, WASM_YIELD, "%s", "host function yielded");
     }
     return err;
+}
+
+WASM_INLINE int wasm__is_32_bit(wasm_valtype_t type) {
+    return type == WASM_TYPE_I32 || type == WASM_TYPE_F32;
+}
+
+/* Calls callee, whose is_scalar_host is set, from frame cf on the arguments delta slots into it, where it leaves the
+ * results. The slots may have moved. */
+static WASM__NOINLINE wasm_error_t wasm__run_call_scalar_host(wasm_runtime_t* rt, wasm__call_frame_t* cf,
+                                                              const wasm_func_t* callee, uint32_t delta,
+                                                              const uint64_t* next) {
+    wasm__exec_stack_t* exec = rt->exec;
+    const wasm_functype_t* type = &callee->module->types[callee->type_idx].of.func;
+    const uint32_t num_params = type->num_params;
+    const uint32_t num_results = type->num_results;
+    const uint32_t base = cf->base + delta;
+    wasm__slot_t* s = &exec->stack[base];
+    wasm_value_t args[WASM__SCALAR_HOST_VALUES];
+    wasm_value_t results[WASM__SCALAR_HOST_VALUES];
+    wasm_error_t err;
+    uint32_t i;
+
+    cf->pc = next;
+    exec->call_frame_sp = (uint32_t)(cf - exec->call_frames) + 1u;
+    exec->sp = base;
+    for (i = 0; i < num_params; i++) {
+        args[i].type = type->params[i];
+        args[i].of.i64 = 0;
+        if (wasm__is_32_bit(type->params[i]))
+            args[i].of.i32 = wasm__slot_i32(&s[i]);
+        else
+            args[i].of.i64 = wasm__slot_i64(&s[i]);
+    }
+    for (i = 0; i < num_results; i++) {
+        results[i].type = type->results[i];
+        results[i].of.i64 = 0;
+    }
+    rt->nonresumable_depth++;
+    err = callee->host_func(callee->module, args, num_params, results, num_results, callee->host_userdata);
+    rt->nonresumable_depth--;
+    wasm__run_sync(rt);
+    if (WASM__UNLIKELY(err != WASM_OK)) {
+        if (err == WASM_YIELD) err = wasm__run_host_yield(rt, callee, type);
+        if (err == WASM_YIELD) rt->resume_pc = next;
+        return err;
+    }
+    s = &exec->stack[base];
+    for (i = 0; i < num_results; i++) {
+        if (WASM__UNLIKELY(results[i].type != type->results[i])) return wasm__host_result_mismatch(rt, i);
+        if (wasm__is_32_bit(type->results[i]))
+            wasm__slot_set_i32(&s[i], results[i].of.i32);
+        else
+            wasm__slot_set_i64(&s[i], results[i].of.i64);
+    }
+    wasm__run_keep_result(rt, s, num_results);
+    return WASM_OK;
 }
 
 /* Replaces callee, if it is an import of a Wasm function, with that function; returns 0 if it is a host function. */
@@ -574,7 +632,7 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
 #define WASM__LOAD_MEMORY()                                                  \
     do {                                                                     \
         mem = rt->memory0 ? rt->memory0->data : NULL;                        \
-        msize = rt->memory0 ? wasm__memory_byte_size(rt->memory0) : 0u;      \
+        msize = rt->memory0 ? wasm__op_memory_size(rt->memory0) : 0u;        \
     } while (0)
 #define WASM__TOP_FRAME() (&rt->exec->call_frames[rt->exec->call_frame_sp - 1u])
 /* Loads the registers from cf, the top frame. */
