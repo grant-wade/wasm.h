@@ -261,7 +261,7 @@ WASM_PRIVATE void wasm__lower_guard(wasm__lower_t* t);
 
 WASM_PRIVATE wasm__operand_t wasm__lower_pop(wasm__lower_t* t);
 
-/* Pushes e, whose home is set to the next slot. */
+/* Pushes e, whose home is set to the next slot. May emit ops that settle operands. */
 WASM_PRIVATE void wasm__lower_push(wasm__lower_t* t, wasm__operand_t e);
 
 /* Pushes a value that is in its own slot. */

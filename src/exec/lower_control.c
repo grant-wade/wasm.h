@@ -412,9 +412,8 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     wasm__lower_end_charge(t);
     t->sp -= type->num_params;
     if (t->settled > t->sp) t->settled = t->sp;
-    wasm__lower_push_types(t, type->results, type->num_results);
     if (type->num_results == 1 && type->results[0] != WASM_TYPE_V128 && !is_wide) {
-        uint32_t slot = t->stack[t->sp - 1u].home;
+        uint32_t slot = wasm__lower_next_home(t);
 
         if (type->results[0] == WASM_TYPE_F64)
             t->acc.f64 = slot;
@@ -423,6 +422,7 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
         else
             t->acc.i = slot;
     }
+    wasm__lower_push_types(t, type->results, type->num_results);
 }
 
 /* Translates block, loop, or if. */

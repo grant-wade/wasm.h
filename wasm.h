@@ -24771,7 +24771,7 @@ WASM_PRIVATE void wasm__lower_guard(wasm__lower_t* t);
 
 WASM_PRIVATE wasm__operand_t wasm__lower_pop(wasm__lower_t* t);
 
-/* Pushes e, whose home is set to the next slot. */
+/* Pushes e, whose home is set to the next slot. May emit ops that settle operands. */
 WASM_PRIVATE void wasm__lower_push(wasm__lower_t* t, wasm__operand_t e);
 
 /* Pushes a value that is in its own slot. */
@@ -26601,9 +26601,8 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     wasm__lower_end_charge(t);
     t->sp -= type->num_params;
     if (t->settled > t->sp) t->settled = t->sp;
-    wasm__lower_push_types(t, type->results, type->num_results);
     if (type->num_results == 1 && type->results[0] != WASM_TYPE_V128 && !is_wide) {
-        uint32_t slot = t->stack[t->sp - 1u].home;
+        uint32_t slot = wasm__lower_next_home(t);
 
         if (type->results[0] == WASM_TYPE_F64)
             t->acc.f64 = slot;
@@ -26612,6 +26611,7 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
         else
             t->acc.i = slot;
     }
+    wasm__lower_push_types(t, type->results, type->num_results);
 }
 
 /* Translates block, loop, or if. */
@@ -28355,8 +28355,9 @@ static void wasm__lower_vec_words(wasm__lower_t* t, const uint8_t* bytes) {
 static void wasm__lower_vec_const(wasm__lower_t* t, const uint8_t* bytes, uint32_t home) {
     wasm__lower_op(t, WASM__OP_const_v, wasm__lower_dst(t, home));
     wasm__lower_vec_words(t, bytes);
-    wasm__lower_vec_result(t, home);
+    wasm__lower_def(t, home, WASM__ACC_V128);
     (void)wasm__lower_set_last(t, WASM__LAST_V128_CONST);
+    wasm__lower_push_v128(t);
 }
 
 static int wasm__lower_is_last_const(const wasm__lower_t* t, const wasm__operand_t* e) {

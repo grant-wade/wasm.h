@@ -1467,6 +1467,103 @@ TEST(test_run_finds_the_clauses_that_cover_an_instruction) {
     }
 }
 
+/* Loads a module whose function "f", of type params -> result, has body after its count of locals; function 0 returns 7. */
+static wasm_module_t* wasm_test_run_load_body(test_ctx* t, wasm_runtime_t* rt, wasm_valtype_t param, uint32_t num_params,
+                                              wasm_valtype_t result, const wasm_builder_t* body) {
+    static const uint8_t seven[] = { 4, 0, 0x41, 7, 0x0B };
+    static const uint8_t functions[] = { 2, 0, 1 };
+    wasm_builder_t mod = { 0 };
+    wasm_builder_t sec = { 0 };
+    wasm_module_t* m;
+    uint32_t i;
+
+    emit_header(&mod);
+    emit_bytes(&sec, (const uint8_t*)"\x02\x60\x00\x01\x7F\x60", 6);
+    emit_leb128_u32(&sec, num_params);
+    for (i = 0; i < num_params; i++) emit(&sec, (uint8_t)param);
+    emit(&sec, 1);
+    emit(&sec, (uint8_t)result);
+    emit_section(&mod, 1, sec.buf, sec.len);
+    emit_section(&mod, 3, functions, sizeof(functions));
+    sec.len = 0;
+    emit(&sec, 1);
+    emit_export_func(&sec, "f", 1);
+    emit_section(&mod, 7, sec.buf, sec.len);
+    sec.len = 0;
+    emit(&sec, 2);
+    emit_bytes(&sec, seven, sizeof(seven));
+    emit_leb128_u32(&sec, body->len);
+    emit_bytes(&sec, body->buf, body->len);
+    emit_section(&mod, 10, sec.buf, sec.len);
+    m = wasm_load(rt, mod.buf, mod.len);
+    CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
+    return m;
+}
+
+TEST(test_run_a_call_result_is_used_above_many_pending_operands) {
+    static const uint8_t call_and_popcnt[] = { 0x10, 0x00, 0x69, 0x21, 0x00 };
+    uint32_t pending;
+
+    for (pending = 0; pending < 80; pending++) {
+        wasm_builder_t body = { 0 };
+        wasm_value_t arg = wasm_i32(1);
+        wasm_value_t result = wasm_i32(0);
+        wasm_module_t* m;
+        wasm_runtime_t rt;
+        uint32_t i;
+
+        emit(&body, 0);
+        for (i = 0; i < pending; i++) emit_bytes(&body, (const uint8_t*)"\x20\x00", 2);
+        emit_bytes(&body, call_and_popcnt, sizeof(call_and_popcnt));
+        for (i = 0; i < pending; i++) emit(&body, 0x1A);
+        emit_bytes(&body, (const uint8_t*)"\x20\x00\x0B", 3);
+        wasm_init(&rt);
+        m = wasm_test_run_load_body(t, &rt, WASM_TYPE_I32, 1, WASM_TYPE_I32, &body);
+        if (m) {
+            WASM_CHECK_OK(t, wasm_call(m, "f", &arg, 1, &result, 1));
+            CHECK_MSG(t, result.of.i32 == 3, "%d with %u operands pending", (int)result.of.i32, (unsigned)pending);
+            wasm_module_free(m);
+        }
+        wasm_destroy(&rt);
+    }
+}
+
+TEST(test_run_a_dropped_v128_constant_leaves_the_operands_below) {
+    static const uint8_t subtract[] = { 0xFD, 0x71, 0x0B };
+    uint32_t pending;
+
+    for (pending = 0; pending < 80; pending++) {
+        wasm_builder_t body = { 0 };
+        uint8_t bytes[2][16];
+        wasm_value_t args[2];
+        wasm_value_t result = wasm_v128_zero();
+        wasm_module_t* m;
+        wasm_runtime_t rt;
+        uint32_t i;
+
+        memset(bytes[0], 9, 16);
+        memset(bytes[1], 4, 16);
+        args[0] = wasm_v128(bytes[0]);
+        args[1] = wasm_v128(bytes[1]);
+        emit(&body, 0);
+        emit_bytes(&body, (const uint8_t*)"\x20\x00\x20\x01", 4);
+        for (i = 0; i < pending; i++) emit_bytes(&body, (const uint8_t*)"\x20\x00", 2);
+        emit_bytes(&body, (const uint8_t*)"\xFD\x0C", 2);
+        for (i = 0; i < 16; i++) emit(&body, 1);
+        for (i = 0; i <= pending; i++) emit(&body, 0x1A);
+        emit_bytes(&body, subtract, sizeof(subtract));
+        wasm_init(&rt);
+        m = wasm_test_run_load_body(t, &rt, WASM_TYPE_V128, 2, WASM_TYPE_V128, &body);
+        if (m) {
+            WASM_CHECK_OK(t, wasm_call(m, "f", args, 2, &result, 1));
+            CHECK_MSG(t, result.of.v128[0] == 5 && result.of.v128[15] == 5, "%u with %u operands pending",
+                      (unsigned)result.of.v128[0], (unsigned)pending);
+            wasm_module_free(m);
+        }
+        wasm_destroy(&rt);
+    }
+}
+
 TEST(test_add) {
     /*
      * Module with one function: (func (param i32 i32) (result i32)
@@ -3183,6 +3280,8 @@ static const test_case exec_run_cases[] = {
     { "stops: collections find each of thousands of references on the operand stack", test_run_collections_find_references_in_deep_stacks },
     { "stops: calls into other modules resume there, and freeing either module cancels them", test_run_calls_stopped_in_other_modules_resume_or_end_with_them },
     { "v128: locals, operands, globals, blocks, and calls keep both halves", test_run_moves_v128_values_through_every_place },
+    { "operands: a call's result is used above any number of pending operands", test_run_a_call_result_is_used_above_many_pending_operands },
+    { "operands: a dropped v128 constant leaves those below as they were", test_run_a_dropped_v128_constant_leaves_the_operands_below },
     { "exceptions: the search for a clause goes from inner to outer blocks and follows delegates", test_run_finds_the_clauses_that_cover_an_instruction },
 };
 const test_suite exec_run_suite = { "exec.run", exec_run_cases, COUNTOF(exec_run_cases) };

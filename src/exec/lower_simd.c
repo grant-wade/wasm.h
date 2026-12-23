@@ -37,8 +37,9 @@ static void wasm__lower_vec_words(wasm__lower_t* t, const uint8_t* bytes) {
 static void wasm__lower_vec_const(wasm__lower_t* t, const uint8_t* bytes, uint32_t home) {
     wasm__lower_op(t, WASM__OP_const_v, wasm__lower_dst(t, home));
     wasm__lower_vec_words(t, bytes);
-    wasm__lower_vec_result(t, home);
+    wasm__lower_def(t, home, WASM__ACC_V128);
     (void)wasm__lower_set_last(t, WASM__LAST_V128_CONST);
+    wasm__lower_push_v128(t);
 }
 
 static int wasm__lower_is_last_const(const wasm__lower_t* t, const wasm__operand_t* e) {
