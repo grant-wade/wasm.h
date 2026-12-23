@@ -24436,7 +24436,9 @@ enum {
     X(mem_grow) X(copy) X(fill) X(madd32_ss) X(madd32_as) X(madd32_sa) X(madd64_ss) X(madd64_as)          \
     X(madd64_sa) X(maddd32_ss) X(maddd32_as) X(maddd32_sa) X(maddd64_ss) X(maddd64_as) X(maddd64_sa)      \
     X(mul_add32_s) X(mul_add32_a) X(mul_add64_s) X(mul_add64_a) X(step32) X(step64)                       \
-    X(gget32_add) X(gget64_add) X(b_tst_nz_s) X(b_tst_nz_a) X(b_tst_nz_sl) X(b_tst_nz_al) X(b_tst_z_s)    \
+    X(gget32_add) X(gget64_add) X(gadd32) X(gadd64) X(gset32_sum) X(gset64_sum) X(gset32_ret0)            \
+    X(gset64_ret0) X(gset32_ret) X(gset64_ret) X(enter32) X(enter64)                                      \
+    X(b_tst_nz_s) X(b_tst_nz_a) X(b_tst_nz_sl) X(b_tst_nz_al) X(b_tst_z_s)    \
     X(b_tst_z_a) X(b_tst_z_sl) X(b_tst_z_al) X(add32_brl) X(add64_brl) X(mov_br) X(const_br)              \
     WASM__OP_WIDE_ARITHMETIC(X) WASM__OP_MEMORIES(X)
 
@@ -24605,6 +24607,8 @@ enum {
     WASM__LAST_AND,
     WASM__LAST_ADD,
     WASM__LAST_GLOBAL,
+    WASM__LAST_GLOBAL_SUM, /* of a global and a constant */
+    WASM__LAST_SET_GLOBAL, /* to x, a slot with or without an addend */
     WASM__LAST_V128_CONST,
     WASM__LAST_REF_TEST /* of x, as ref says */
 };
@@ -25788,7 +25792,9 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
                 t->acc = t->last.before;
                 t->code[t->last.at] = wasm__op_word(e->is_64 ? WASM__OP_gget64_add : WASM__OP_gget32_add);
                 t->code[t->last.at + 1u] = wasm__lower_pack(dst, 0, (uint32_t)e->imm);
-                break;
+                wasm__lower_def(t, dst, WASM__ACC_INT);
+                (void)wasm__lower_set_last(t, WASM__LAST_GLOBAL_SUM);
+                return;
             }
             x = wasm__lower_use(t, e->slot, 0);
             wasm__lower_op(t, (e->is_64 ? WASM__OP_i64_add_si : WASM__OP_i32_add_si) + (t->acc.i == e->slot),
@@ -26226,12 +26232,15 @@ static void wasm__lower_global(wasm__lower_t* t, uint32_t index, int is_set) {
         wasm__lower_reloc(t, WASM__RELOC_CELL, index);
         wasm__lower_def(t, dst, WASM__ACC_INT);
         if ((global->type == WASM_TYPE_I32 || global->type == WASM_TYPE_I64) &&
-            wasm__lower_set_last(t, WASM__LAST_GLOBAL))
+            wasm__lower_set_last(t, WASM__LAST_GLOBAL)) {
             t->last.is_64 = is_64;
+            t->last.cmp = index;
+        }
         wasm__lower_push_temp(t);
     } else {
         wasm__operand_t v = wasm__lower_pop(t);
-        uint32_t slot = wasm__lower_slot(t, &v);
+        int is_sum = v.kind == WASM__E_OFFSET && v.is_64 == is_64 && !is_ref;
+        uint32_t slot = is_sum ? v.slot : wasm__lower_slot(t, &v);
         uint32_t field = wasm__lower_use(t, slot, 0);
 
         if (is_ref) {
@@ -26240,12 +26249,75 @@ static void wasm__lower_global(wasm__lower_t* t, uint32_t index, int is_set) {
             wasm__lower_forget_floats(t);
             return;
         }
-        if (t->acc.i == slot)
+        if (!is_sum && t->last.kind == WASM__LAST_GLOBAL_SUM && t->last.dst == slot && t->last.cmp == index) {
+            t->code[t->last.at] = wasm__op_word(is_64 ? WASM__OP_gadd64 : WASM__OP_gadd32);
+            return;
+        }
+        if (is_sum)
+            wasm__lower_op(t, is_64 ? WASM__OP_gset64_sum : WASM__OP_gset32_sum,
+                           wasm__lower_pack(field, 0, (uint32_t)v.imm));
+        else if (t->acc.i == slot)
             wasm__lower_op(t, is_64 ? WASM__OP_gset64_a : WASM__OP_gset32_a, field);
         else
             wasm__lower_op(t, is_64 ? WASM__OP_gset64_s : WASM__OP_gset32_s, field);
         wasm__lower_reloc(t, WASM__RELOC_CELL, index);
+        if ((global->type == WASM_TYPE_I32 || global->type == WASM_TYPE_I64) &&
+            wasm__lower_set_last(t, WASM__LAST_SET_GLOBAL)) {
+            t->last.dst = WASM__NO_SLOT;
+            t->last.is_64 = is_64;
+            t->last.cmp = index;
+            t->last.x = v;
+            if (!is_sum) t->last.x.imm = 0;
+        }
     }
+}
+
+/* Translates the start of a function that lowers a stack pointer, the global t's reader is at the index of, and traps if
+ * that passes a limit; returns 0, having done nothing, if it does something else. */
+static int wasm__lower_enter(wasm__lower_t* t) {
+    static const uint8_t opcodes[2][3] = { { 0x41, 0x6B, 0x49 }, { 0x42, 0x7D, 0x54 } };
+    wasm__reader_t r = t->r;
+    uint32_t index = wasm__read_leb128_u32(&r);
+    wasm_valtype_t type = t->mod->globals[index].type;
+    const uint8_t* ops = opcodes[type == WASM_TYPE_I64];
+    uint32_t locals[2];
+    uint64_t amount;
+    uint64_t limit;
+    uint32_t at;
+    uint32_t i;
+
+    if (t->len != 0 || t->is_metered || t->gap != WASM__NO_SLOT || wasm__lower_plainly(t) ||
+        (type != WASM_TYPE_I32 && type != WASM_TYPE_I64) || *r.ptr++ != 0x22)
+        return 0;
+    locals[0] = wasm__read_leb128_u32(&r);
+    if (*r.ptr++ != ops[0]) return 0;
+    amount = (uint64_t)wasm__read_leb128_i64(&r);
+    if (r.ptr[0] != ops[1] || r.ptr[1] != 0x22) return 0;
+    r.ptr += 2;
+    locals[1] = wasm__read_leb128_u32(&r);
+    if (*r.ptr++ != ops[0]) return 0;
+    limit = (uint64_t)wasm__read_leb128_i64(&r);
+    if (r.ptr[0] != ops[2] || r.ptr[1] != 0x04 || r.ptr[2] != 0x40 || r.ptr[3] != 0x00 || r.ptr[4] != 0x0B ||
+        r.ptr[5] != 0x20 || locals[0] == locals[1] || !wasm__lower_fits32(0u - amount))
+        return 0;
+    at = (uint32_t)(r.ptr + 3 - t->func->code);
+    r.ptr += 6;
+    if (wasm__read_leb128_u32(&r) != locals[1] || *r.ptr++ != 0x24 || wasm__read_leb128_u32(&r) != index) return 0;
+
+    for (i = 0; i < 2u; i++) {
+        if (!t->init[locals[i]]) t->init_log[t->num_init++] = locals[i];
+        t->init[locals[i]] = 1;
+        if (t->local_slots) locals[i] = t->local_slots[locals[i]];
+    }
+    wasm__lower_mark(t, at);
+    wasm__lower_op(t, type == WASM_TYPE_I64 ? WASM__OP_enter64 : WASM__OP_enter32,
+                   wasm__lower_pack(locals[0], locals[1], (uint32_t)(0u - amount)));
+    wasm__lower_reloc(t, WASM__RELOC_CELL, index);
+    wasm__lower_word(t, limit);
+    wasm__lower_def(t, locals[1], WASM__ACC_INT);
+    t->last.kind = WASM__LAST_NONE;
+    t->r.ptr = r.ptr;
+    return 1;
 }
 
 static void wasm__lower_select(wasm__lower_t* t) {
@@ -26610,6 +26682,8 @@ WASM_PRIVATE void wasm__lower_scalar(wasm__lower_t* t, uint8_t op) {
             break;
         }
         case 0x23:
+            if (wasm__lower_enter(t)) break;
+            /* fall through */
         case 0x24:
             wasm__lower_global(t, wasm__read_leb128_u32(&t->r), op == 0x24);
             break;
@@ -26878,6 +26952,18 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     return t->last.at + 1u;
 }
 
+/* Emits a return of nothing, or of the value in slot if that is not WASM__NO_SLOT, that also sets the global the last op
+ * does, which it replaces. */
+static void wasm__lower_set_global_return(wasm__lower_t* t, uint32_t slot) {
+    const wasm__last_op_t set = t->last;
+    uint32_t op = slot == WASM__NO_SLOT ? (set.is_64 ? WASM__OP_gset64_ret0 : WASM__OP_gset32_ret0)
+                                        : (set.is_64 ? WASM__OP_gset64_ret : WASM__OP_gset32_ret);
+
+    wasm__lower_undo(t);
+    wasm__lower_op(t, op, wasm__lower_pack(set.x.slot, slot == WASM__NO_SLOT ? 0u : slot, (uint32_t)set.x.imm));
+    wasm__lower_reloc(t, WASM__RELOC_CELL, set.cmp);
+}
+
 /* Emits a return of the top operands, which it leaves as they are. */
 static void wasm__lower_return(wasm__lower_t* t) {
     const wasm__block_t* body = &t->blocks[0];
@@ -26885,7 +26971,10 @@ static void wasm__lower_return(wasm__lower_t* t) {
 
     wasm__lower_drop_held(t, body);
     if (count == 0) {
-        wasm__lower_op(t, WASM__OP_ret0, 0);
+        if (t->last.kind == WASM__LAST_SET_GLOBAL)
+            wasm__lower_set_global_return(t, WASM__NO_SLOT);
+        else
+            wasm__lower_op(t, WASM__OP_ret0, 0);
     } else if (count == 1) {
         wasm_valtype_t type = wasm__lower_results(body)[0];
         wasm__operand_t e = t->stack[t->sp - 1u];
@@ -26896,6 +26985,10 @@ static void wasm__lower_return(wasm__lower_t* t) {
                       : t->acc.i == slot       ? WASM__OP_ret_a
                                                : WASM__OP_ret_s;
 
+        if (t->last.kind == WASM__LAST_SET_GLOBAL && (op == WASM__OP_ret_a || op == WASM__OP_ret_s)) {
+            wasm__lower_set_global_return(t, slot);
+            return;
+        }
         slot = type == WASM_TYPE_V128 ? wasm__lower_use_v128(t, slot, 0) : wasm__lower_use(t, slot, 0);
         wasm__lower_op(t, op, slot);
     } else {
@@ -31978,6 +32071,12 @@ WASM__OP(gget64) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL6
 WASM__OP(gget_func) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = (uint32_t)(WASM__CELL32 + 1u); WASM__NEXT(3); }
 WASM__OP(gget32_add) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = (uint32_t)(WASM__CELL32 + WASM__WU); WASM__NEXT(3); }
 WASM__OP(gget64_add) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL64 + (uint64_t)WASM__WI; WASM__NEXT(3); }
+/* The global += WI, and W0 = the sum. */
+WASM__OP(gadd32) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL32 += WASM__WU; WASM__NEXT(3); }
+WASM__OP(gadd64) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL64 += (uint64_t)WASM__WI; WASM__NEXT(3); }
+/* The global = W0 + WI. */
+WASM__OP(gset32_sum) { const uint64_t w = pc[1]; WASM__CELL32 = (uint32_t)WASM__U(WASM__W0) + WASM__WU; WASM__NEXT(3); }
+WASM__OP(gset64_sum) { const uint64_t w = pc[1]; WASM__CELL64 = WASM__U(WASM__W0) + (uint64_t)WASM__WI; WASM__NEXT(3); }
 WASM__OP(gset32_s) { const uint64_t w = pc[1]; WASM__CELL32 = (uint32_t)WASM__U(WASM__W0); WASM__NEXT(3); }
 WASM__OP(gset64_s) { const uint64_t w = pc[1]; WASM__CELL64 = WASM__U(WASM__W0); WASM__NEXT(3); }
 WASM__OP(gset32_a) { WASM__CELL32 = (uint32_t)a; WASM__NEXT(3); }
@@ -32314,6 +32413,44 @@ WASM__OP(ret_v) {
     WASM__MOVE_V128(0, WASM__W0);
     WASM__RETURN();
 }
+/* gset32_sum and gset64_sum, then a return of nothing or of W1. */
+WASM__OP(gset32_ret0) {
+    const uint64_t w = pc[1];
+    *(uint32_t*)(uintptr_t)pc[2] = (uint32_t)WASM__U(WASM__W0) + WASM__WU;
+    WASM__RETURN();
+}
+WASM__OP(gset64_ret0) {
+    const uint64_t w = pc[1];
+    *(uint64_t*)(uintptr_t)pc[2] = WASM__U(WASM__W0) + (uint64_t)WASM__WI;
+    WASM__RETURN();
+}
+WASM__OP(gset32_ret) {
+    const uint64_t w = pc[1];
+    *(uint32_t*)(uintptr_t)pc[2] = (uint32_t)WASM__U(WASM__W0) + WASM__WU;
+    WASM__U(0) = a = WASM__U(WASM__W1);
+    WASM__RETURN();
+}
+WASM__OP(gset64_ret) {
+    const uint64_t w = pc[1];
+    *(uint64_t*)(uintptr_t)pc[2] = WASM__U(WASM__W0) + (uint64_t)WASM__WI;
+    WASM__U(0) = a = WASM__U(WASM__W1);
+    WASM__RETURN();
+}
+/* W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last word, traps. */
+#define WASM__ENTER_FRAME(name, T)                                   \
+    WASM__OP(name) {                                                 \
+        const uint64_t w = pc[1];                                    \
+        T* const cell = (T*)(uintptr_t)pc[2];                        \
+        const T old = *cell, sum = (T)(old + (T)(uint64_t)WASM__WI); \
+        WASM__U(WASM__W0) = old;                                     \
+        WASM__U(WASM__W1) = a = sum;                                 \
+        if (WASM__UNLIKELY(sum < (T)pc[3])) WASM__TRAP_OP(WASM_ERR_UNREACHABLE); \
+        *cell = sum;                                                 \
+        WASM__NEXT(4);                                               \
+    }
+WASM__ENTER_FRAME(enter32, uint32_t)
+WASM__ENTER_FRAME(enter64, uint64_t)
+#undef WASM__ENTER_FRAME
 WASM__OP(yielded) { WASM__RETURN(); }
 WASM__OP(retn) {
     const uint64_t w = pc[1];

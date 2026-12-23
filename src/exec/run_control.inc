@@ -128,6 +128,44 @@ WASM__OP(ret_v) {
     WASM__MOVE_V128(0, WASM__W0);
     WASM__RETURN();
 }
+/* gset32_sum and gset64_sum, then a return of nothing or of W1. */
+WASM__OP(gset32_ret0) {
+    const uint64_t w = pc[1];
+    *(uint32_t*)(uintptr_t)pc[2] = (uint32_t)WASM__U(WASM__W0) + WASM__WU;
+    WASM__RETURN();
+}
+WASM__OP(gset64_ret0) {
+    const uint64_t w = pc[1];
+    *(uint64_t*)(uintptr_t)pc[2] = WASM__U(WASM__W0) + (uint64_t)WASM__WI;
+    WASM__RETURN();
+}
+WASM__OP(gset32_ret) {
+    const uint64_t w = pc[1];
+    *(uint32_t*)(uintptr_t)pc[2] = (uint32_t)WASM__U(WASM__W0) + WASM__WU;
+    WASM__U(0) = a = WASM__U(WASM__W1);
+    WASM__RETURN();
+}
+WASM__OP(gset64_ret) {
+    const uint64_t w = pc[1];
+    *(uint64_t*)(uintptr_t)pc[2] = WASM__U(WASM__W0) + (uint64_t)WASM__WI;
+    WASM__U(0) = a = WASM__U(WASM__W1);
+    WASM__RETURN();
+}
+/* W0 = the global, W1 = W0 + WI, which becomes the global's value or, if below the last word, traps. */
+#define WASM__ENTER_FRAME(name, T)                                   \
+    WASM__OP(name) {                                                 \
+        const uint64_t w = pc[1];                                    \
+        T* const cell = (T*)(uintptr_t)pc[2];                        \
+        const T old = *cell, sum = (T)(old + (T)(uint64_t)WASM__WI); \
+        WASM__U(WASM__W0) = old;                                     \
+        WASM__U(WASM__W1) = a = sum;                                 \
+        if (WASM__UNLIKELY(sum < (T)pc[3])) WASM__TRAP_OP(WASM_ERR_UNREACHABLE); \
+        *cell = sum;                                                 \
+        WASM__NEXT(4);                                               \
+    }
+WASM__ENTER_FRAME(enter32, uint32_t)
+WASM__ENTER_FRAME(enter64, uint64_t)
+#undef WASM__ENTER_FRAME
 WASM__OP(yielded) { WASM__RETURN(); }
 WASM__OP(retn) {
     const uint64_t w = pc[1];

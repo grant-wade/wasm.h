@@ -179,6 +179,18 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
     return t->last.at + 1u;
 }
 
+/* Emits a return of nothing, or of the value in slot if that is not WASM__NO_SLOT, that also sets the global the last op
+ * does, which it replaces. */
+static void wasm__lower_set_global_return(wasm__lower_t* t, uint32_t slot) {
+    const wasm__last_op_t set = t->last;
+    uint32_t op = slot == WASM__NO_SLOT ? (set.is_64 ? WASM__OP_gset64_ret0 : WASM__OP_gset32_ret0)
+                                        : (set.is_64 ? WASM__OP_gset64_ret : WASM__OP_gset32_ret);
+
+    wasm__lower_undo(t);
+    wasm__lower_op(t, op, wasm__lower_pack(set.x.slot, slot == WASM__NO_SLOT ? 0u : slot, (uint32_t)set.x.imm));
+    wasm__lower_reloc(t, WASM__RELOC_CELL, set.cmp);
+}
+
 /* Emits a return of the top operands, which it leaves as they are. */
 static void wasm__lower_return(wasm__lower_t* t) {
     const wasm__block_t* body = &t->blocks[0];
@@ -186,7 +198,10 @@ static void wasm__lower_return(wasm__lower_t* t) {
 
     wasm__lower_drop_held(t, body);
     if (count == 0) {
-        wasm__lower_op(t, WASM__OP_ret0, 0);
+        if (t->last.kind == WASM__LAST_SET_GLOBAL)
+            wasm__lower_set_global_return(t, WASM__NO_SLOT);
+        else
+            wasm__lower_op(t, WASM__OP_ret0, 0);
     } else if (count == 1) {
         wasm_valtype_t type = wasm__lower_results(body)[0];
         wasm__operand_t e = t->stack[t->sp - 1u];
@@ -197,6 +212,10 @@ static void wasm__lower_return(wasm__lower_t* t) {
                       : t->acc.i == slot       ? WASM__OP_ret_a
                                                : WASM__OP_ret_s;
 
+        if (t->last.kind == WASM__LAST_SET_GLOBAL && (op == WASM__OP_ret_a || op == WASM__OP_ret_s)) {
+            wasm__lower_set_global_return(t, slot);
+            return;
+        }
         slot = type == WASM_TYPE_V128 ? wasm__lower_use_v128(t, slot, 0) : wasm__lower_use(t, slot, 0);
         wasm__lower_op(t, op, slot);
     } else {

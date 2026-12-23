@@ -2109,6 +2109,47 @@ static void set_global(gen_t* g, int depth) {
     op_u(g, 0x24, global);
 }
 
+/* Sets a global of integers to a local, or that plus a constant, as functions do with a stack pointer before they return. */
+static void leave_frame(gen_t* g) {
+    uint32_t t = pick(g, 2) ? I32 : I64;
+    uint32_t global = find_global(g, t, 1);
+    uint32_t local = find_local(g, t, 0);
+
+    if (global == g->num_globals || local == MAX_LOCALS) return;
+    local_op(g, 0x20, local);
+    if (chance(g, 60)) {
+        constant(g, t);
+        int_op(g, t, 0x6A + pick(g, 2));
+    }
+    op_u(g, 0x24, global);
+}
+
+/* Lowers a global of integers, and traps, though seldom, if it is too low. */
+static void enter_frame(gen_t* g) {
+    uint32_t t = pick(g, 2) ? I32 : I64;
+    uint32_t global = find_global(g, t, 1);
+    int has_limit = chance(g, 70);
+    uint32_t local;
+
+    if (global == g->num_globals) return;
+    op_u(g, 0x23, global);
+    if (has_limit) local_op(g, 0x22, add_local(g, t, ROLE_NAMED));
+    int_const(g, t, chance(g, 90) ? 16 * (int64_t)pick(g, 20) : numbers[pick(g, COUNT(numbers))]);
+    int_op(g, t, 0x6B);
+    local = add_local(g, t, ROLE_NAMED);
+    local_op(g, 0x22, local);
+    if (has_limit) {
+        int_const(g, t, chance(g, 90) ? (int64_t)pick(g, 2) : numbers[pick(g, COUNT(numbers))]);
+        op(g, t == I64 ? 0x54 : 0x49);
+        op(g, 0x04);
+        put(&g->code, 0x40);
+        op(g, 0x00);
+        put(&g->code, 0x0B);
+        local_op(g, 0x20, local);
+    }
+    op_u(g, 0x24, global);
+}
+
 static void set_pointer(gen_t* g, int depth) {
     uint32_t t = pick(g, 2) ? I32 : I64;
 
@@ -2483,6 +2524,7 @@ static void jump(gen_t* g, int depth) {
     if (kind == 19u) {
         op(g, 0x00);
     } else if (kind < 8u || g->labels[label].kind == LABEL_COUNTED) {
+        if (chance(g, 25)) leave_frame(g);
         operands(g, &g->labels[0].types, depth);
         op(g, 0x0F);
     } else {
@@ -3339,14 +3381,17 @@ static void make_body(gen_t* g, buf_t* out) {
         local_op(g, 0x20, 0);
         op_u(g, 0x08, 0);
     } else {
+        if (chance(g, 30)) enter_frame(g);
         statements(g, 8, depth);
         g->budget += 10;
         observe_locals(g);
         callee = chance(g, g->num_filler > 0 ? 60 : 5) ? find_tail_callee(g) : g->num_funcs;
-        if (callee != g->num_funcs)
+        if (callee != g->num_funcs) {
             call(g, callee, 1, depth);
-        else
+        } else {
+            if (chance(g, 25)) leave_frame(g);
             operands(g, &results, depth);
+        }
     }
     if (is_dropped(g, site)) {
         g->code.len = 0;

@@ -47,6 +47,12 @@ WASM__OP(gget64) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL6
 WASM__OP(gget_func) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = (uint32_t)(WASM__CELL32 + 1u); WASM__NEXT(3); }
 WASM__OP(gget32_add) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = (uint32_t)(WASM__CELL32 + WASM__WU); WASM__NEXT(3); }
 WASM__OP(gget64_add) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL64 + (uint64_t)WASM__WI; WASM__NEXT(3); }
+/* The global += WI, and W0 = the sum. */
+WASM__OP(gadd32) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL32 += WASM__WU; WASM__NEXT(3); }
+WASM__OP(gadd64) { const uint64_t w = pc[1]; WASM__U(WASM__W0) = a = WASM__CELL64 += (uint64_t)WASM__WI; WASM__NEXT(3); }
+/* The global = W0 + WI. */
+WASM__OP(gset32_sum) { const uint64_t w = pc[1]; WASM__CELL32 = (uint32_t)WASM__U(WASM__W0) + WASM__WU; WASM__NEXT(3); }
+WASM__OP(gset64_sum) { const uint64_t w = pc[1]; WASM__CELL64 = WASM__U(WASM__W0) + (uint64_t)WASM__WI; WASM__NEXT(3); }
 WASM__OP(gset32_s) { const uint64_t w = pc[1]; WASM__CELL32 = (uint32_t)WASM__U(WASM__W0); WASM__NEXT(3); }
 WASM__OP(gset64_s) { const uint64_t w = pc[1]; WASM__CELL64 = WASM__U(WASM__W0); WASM__NEXT(3); }
 WASM__OP(gset32_a) { WASM__CELL32 = (uint32_t)a; WASM__NEXT(3); }

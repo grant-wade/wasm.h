@@ -89,6 +89,8 @@ enum {
     WASM__LAST_AND,
     WASM__LAST_ADD,
     WASM__LAST_GLOBAL,
+    WASM__LAST_GLOBAL_SUM, /* of a global and a constant */
+    WASM__LAST_SET_GLOBAL, /* to x, a slot with or without an addend */
     WASM__LAST_V128_CONST,
     WASM__LAST_REF_TEST /* of x, as ref says */
 };

@@ -323,7 +323,9 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
                 t->acc = t->last.before;
                 t->code[t->last.at] = wasm__op_word(e->is_64 ? WASM__OP_gget64_add : WASM__OP_gget32_add);
                 t->code[t->last.at + 1u] = wasm__lower_pack(dst, 0, (uint32_t)e->imm);
-                break;
+                wasm__lower_def(t, dst, WASM__ACC_INT);
+                (void)wasm__lower_set_last(t, WASM__LAST_GLOBAL_SUM);
+                return;
             }
             x = wasm__lower_use(t, e->slot, 0);
             wasm__lower_op(t, (e->is_64 ? WASM__OP_i64_add_si : WASM__OP_i32_add_si) + (t->acc.i == e->slot),
