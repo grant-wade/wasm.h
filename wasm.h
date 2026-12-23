@@ -1026,6 +1026,9 @@ typedef struct wasm__exception_state_t {
 #endif
 
 #if defined(_MSC_VER)
+/* With /O1, compiling the loops of exec/run.c takes ten times as long if these are calls. */
+#include <string.h>
+#pragma intrinsic(memcpy, memset)
 #define WASM__ALIGNOF(type) __alignof(type)
 #else
 #define WASM__ALIGNOF(type) offsetof(struct { char c; type value; }, value)
@@ -1034,6 +1037,9 @@ typedef struct wasm__exception_state_t {
 #if defined(__GNUC__) || defined(__clang__)
 #define WASM__NOINLINE __attribute__((noinline))
 #define WASM__COLD __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#define WASM__NOINLINE __declspec(noinline)
+#define WASM__COLD __declspec(noinline)
 #else
 #define WASM__NOINLINE
 #define WASM__COLD
@@ -37100,9 +37106,15 @@ WASM_PRIVATE void wasm__interp_cancel_using(wasm_runtime_t* rt, const wasm_modul
 #if defined(__GNUC__) || defined(__clang__)
 #define WASM__UNLIKELY(x) __builtin_expect(!!(x), 0)
 #define WASM__KEEP_LOOP(p) __asm__ volatile("" : "+r"(p))
+#define WASM__UNREACHABLE() __builtin_unreachable()
 #else
 #define WASM__UNLIKELY(x) (x)
 #define WASM__KEEP_LOOP(p) ((void)0)
+#if defined(_MSC_VER)
+#define WASM__UNREACHABLE() __assume(0)
+#else
+#define WASM__UNREACHABLE() return 0
+#endif
 #endif
 
 WASM_INLINE uint32_t wasm__op_clz32(uint32_t v) {
@@ -37195,12 +37207,11 @@ WASM_INLINE void wasm__op_put64(uint8_t* p, uint64_t v) {
 }
 #endif
 
-/* Returns r, computed from x and y, with the bits wasm__f32_result_bits gives a NaN. */
-WASM_INLINE float wasm__f32_checked(float r, float x, float y) {
+/* Returns the NaN r, computed from x and y, with the bits wasm__f32_result_bits gives it. */
+static WASM__COLD float wasm__f32_nan(float r, float x, float y) {
     uint32_t a;
     uint32_t b;
 
-    if (!WASM__UNLIKELY(r != r)) return r;
     memcpy(&a, &x, sizeof(a));
     memcpy(&b, &y, sizeof(b));
     a = wasm__f32_result_bits(r, a, b);
@@ -37208,17 +37219,25 @@ WASM_INLINE float wasm__f32_checked(float r, float x, float y) {
     return r;
 }
 
-/* Returns r, computed from x and y, with the bits wasm__f64_result_bits gives a NaN. */
-WASM_INLINE double wasm__f64_checked(double r, double x, double y) {
+/* Returns the NaN r, computed from x and y, with the bits wasm__f64_result_bits gives it. */
+static WASM__COLD double wasm__f64_nan(double r, double x, double y) {
     uint64_t a;
     uint64_t b;
 
-    if (!WASM__UNLIKELY(r != r)) return r;
     memcpy(&a, &x, sizeof(a));
     memcpy(&b, &y, sizeof(b));
     a = wasm__f64_result_bits(r, a, b);
     memcpy(&r, &a, sizeof(r));
     return r;
+}
+
+/* Return r, computed from x and y, with the bits of a NaN as in wasm__f32_result_bits and wasm__f64_result_bits. */
+WASM_INLINE float wasm__f32_checked(float r, float x, float y) {
+    return WASM__UNLIKELY(r != r) ? wasm__f32_nan(r, x, y) : r;
+}
+
+WASM_INLINE double wasm__f64_checked(double r, double x, double y) {
+    return WASM__UNLIKELY(r != r) ? wasm__f64_nan(r, x, y) : r;
 }
 
 /* As wasm__memory_byte_size. */
@@ -37675,12 +37694,53 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
         pc += (n);        \
         WASM__DISPATCH(); \
     } while (0)
+/* Whether handlers of the same kind share the code they end with. */
+#define WASM__SHARES_CODE (WASM__DISPATCH_MODE == WASM__DISPATCH_SWITCH)
+#if WASM__SHARES_CODE
+/* Makes name the same op as the one after it, which reads from its slot the operand that name reads from an accumulator. */
+#define WASM__SAME_OP(name) WASM__OP(name)
+/* Defines the ops that are the same as others with WASM__SHARES_CODE. */
+#define WASM__OWN_CODE(ops)
+#define WASM__JUMP(poll) \
+    do {                 \
+        (void)w;         \
+        goto jump;       \
+    } while (0)
+#define WASM__SHARED_CALL(label, body, slots, ret) \
+    do {                                           \
+        call_func = callee;                        \
+        call_up = (slots);                         \
+        call_next = (ret);                         \
+        goto label;                                \
+    } while (0)
+#define WASM__SHARED_C_OP(label, body, fn, len) \
+    do {                                        \
+        c_fn = (fn);                            \
+        c_len = (uint32_t)(len);                \
+        goto label;                             \
+    } while (0)
+#else
+#define WASM__SAME_OP(name)
+#define WASM__OWN_CODE(ops) ops
 #define WASM__JUMP(poll)                 \
     do {                                 \
         pc += WASM__WI;                  \
         if (poll) WASM__POLL();          \
         WASM__DISPATCH();                \
     } while (0)
+#define WASM__SHARED_CALL(label, body, slots, ret) \
+    do {                                           \
+        const uint32_t up = (slots);               \
+        const uint64_t* const next = (ret);        \
+        body                                       \
+    } while (0)
+#define WASM__SHARED_C_OP(label, body, fn, len) \
+    do {                                        \
+        const wasm__c_op_t c_fn = (fn);         \
+        const uint32_t c_len = (uint32_t)(len); \
+        body                                    \
+    } while (0)
+#endif
 /* Stops before the op at pc, the first of a loop or function, if the host asked for it. */
 #define WASM__POLL() \
     if (WASM__UNLIKELY(wasm__run_interrupted(rt))) WASM__INTERRUPTED()
@@ -37747,37 +37807,70 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
 /* Handles name, an op of len words, by calling fn, a wasm__c_op_t. On WASM_ERR_OUT_OF_FUEL and WASM_ERR_INTERRUPTED,
  * which fn must return before it has an effect unless it sets rt->resume_pc, the call stops, and resuming it runs the
  * op again or goes on at rt->resume_pc. */
-#define WASM__C_OP(name, fn, len)                                                \
-    WASM__OP(name) {                                                             \
-        const wasm__c_op_t run_ = (fn);                                          \
-        cf->pc = pc + 1;                                                         \
-        rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
-        rt->exec->sp = cf->base + cf->func->num_slots;                           \
-        rt->run_error = run_(rt, fp, pc);                                        \
-        cf = WASM__TOP_FRAME();                                                  \
-        if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();      \
-        fp = rt->exec->stack + cf->base;                                         \
-        WASM__LOAD_MEMORY();                                                     \
-        a = 0;                                                                   \
-        fa = 0;                                                                  \
-        sa = 0;                                                                  \
-        WASM__CLEAR_VEC();                                                       \
-        WASM__NEXT(len);                                                         \
-    }
-
+#define WASM__C_OP(name, fn, len) \
+    WASM__OP(name) { WASM__SHARED_C_OP(c_op, WASM__C_OP_BODY, fn, len); }
 /* As WASM__C_OP, for an op after which another frame goes on, or this one at another op. */
-#define WASM__FRAME_OP(name, fn)                                                 \
-    WASM__OP(name) {                                                             \
+#define WASM__FRAME_OP(name, fn) \
+    WASM__OP(name) { WASM__SHARED_C_OP(frame_op, WASM__FRAME_OP_BODY, fn, 0); }
+
+/* Calls c_fn for the op at pc. */
+#define WASM__RUN_C_FN()                                                         \
+    do {                                                                         \
         cf->pc = pc + 1;                                                         \
         rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
         rt->exec->sp = cf->base + cf->func->num_slots;                           \
-        rt->run_error = fn(rt, fp, pc);                                          \
+        rt->run_error = c_fn(rt, fp, pc);                                        \
+    } while (0)
+#define WASM__C_OP_BODY                                                          \
+    WASM__RUN_C_FN();                                                            \
+    cf = WASM__TOP_FRAME();                                                      \
+    if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();          \
+    fp = rt->exec->stack + cf->base;                                             \
+    WASM__LOAD_MEMORY();                                                         \
+    a = 0;                                                                       \
+    fa = 0;                                                                      \
+    sa = 0;                                                                      \
+    WASM__CLEAR_VEC();                                                           \
+    WASM__NEXT(c_len);
+#define WASM__FRAME_OP_BODY                                                      \
+    (void)c_len;                                                                 \
+    WASM__RUN_C_FN();                                                            \
+    cf = WASM__TOP_FRAME();                                                      \
+    if (WASM__UNLIKELY(rt->run_error != WASM__ERR_RESUME_FRAME)) WASM__C_OP_STOPPED(); \
+    wasm__run_sync(rt);                                                          \
+    WASM__LOAD_FRAME();                                                          \
+    WASM__DISPATCH();
+#define WASM__NEW_SLOW_BODY                                                      \
+    WASM__RUN_C_FN();                                                            \
+    if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();          \
+    a = WASM__U((uint16_t)pc[1]);                                                \
+    fa = 0;                                                                      \
+    sa = 0;                                                                      \
+    WASM__CLEAR_VEC();                                                           \
+    WASM__NEXT(c_len);
+/* Bodies of the calls of callee, whose frame is up slots above fp, to return to next: of any function, and of one of
+ * the running module whose frame there is room for. */
+#define WASM__CALL_OUT_BODY                                                      \
+    {                                                                            \
+        const wasm_error_t err_ = callee->is_scalar_host                         \
+                                      ? wasm__run_call_scalar_host(rt, cf, callee, up, next) \
+                                      : wasm__run_call(rt, cf, callee, up, next); \
         cf = WASM__TOP_FRAME();                                                  \
-        if (WASM__UNLIKELY(rt->run_error != WASM__ERR_RESUME_FRAME)) WASM__C_OP_STOPPED(); \
-        wasm__run_sync(rt);                                                      \
+        if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();                   \
+        if (WASM__UNLIKELY(err_ != WASM_OK)) WASM__TRAP_OP(err_);                \
         WASM__LOAD_FRAME();                                                      \
+        WASM__LOAD_RESULT();                                                     \
         WASM__DISPATCH();                                                        \
     }
+#define WASM__ENTER_BODY                                                         \
+    cf->pc = next;                                                               \
+    cf[1].ret = next;                                                            \
+    cf[1].func = callee;                                                         \
+    cf[1].base = cf->base + up;                                                  \
+    cf[1].delta = up;                                                            \
+    cf++;                                                                        \
+    fp += up;                                                                    \
+    WASM__START();
 
 /* Bodies of the handlers that end or retry an op. */
 #define WASM__STOP_BODY                                                          \
@@ -37885,7 +37978,8 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
 #pragma GCC diagnostic ignored "-Wunused-label"
 #elif defined(_MSC_VER)
 #pragma warning(push)
-#pragma warning(disable : 4065 4102) /* a loop without cases, or that needs only some of the labels */
+#pragma warning(disable : 4102) /* the vector handlers need only some of the labels */
+#pragma optimize("t", on)
 #endif
 
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
@@ -37911,7 +38005,7 @@ static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm
     WASM__LOAD_RESULT();
     WASM__DISPATCH();
 #else
-/* What handlers share, while no loop runs. */
+/* What handlers share, while the loop that ran them does not. */
 typedef struct wasm__run_regs_t {
     const uint64_t* pc;
     wasm__slot_t* fp;
@@ -37926,67 +38020,76 @@ typedef struct wasm__run_regs_t {
 #define WASM__SAVE_REGS(r)                                                                   \
     ((r)->pc = pc, (r)->fp = fp, (r)->cf = cf, (r)->mem = mem, (r)->msize = msize, (r)->a = a, \
      (r)->fa = fa, (r)->sa = sa)
-#define WASM__RESTORE_REGS(r)                                                                \
+#define WASM__LOAD_REGS(r)                                                                   \
     (pc = (r)->pc, fp = (r)->fp, cf = (r)->cf, mem = (r)->mem, msize = (r)->msize, a = (r)->a, \
      fa = (r)->fa, sa = (r)->sa)
 
-/* Starts name, a function that runs the ops whose handlers follow. */
-#define WASM__BEGIN_LOOP(name)                                                \
-    static WASM__NOINLINE int name(wasm_runtime_t* rt, wasm__run_regs_t* regs) { \
-        const uint64_t* pc;                                                   \
-        wasm__slot_t* fp;                                                     \
-        wasm__call_frame_t* cf;                                               \
-        uint8_t* mem;                                                         \
-        uint64_t msize;                                                       \
-        uint64_t a;                                                           \
-        double fa;                                                            \
-        float sa;                                                             \
-        uint32_t op;                                                          \
-        WASM__RESTORE_REGS(regs);                                             \
-    dispatch:                                                                 \
-        op = (uint32_t)pc[0];                                                 \
-    run_op:                                                                   \
-        switch (op) {
-/* Ends such a function, which passes the ops it lacks to next and returns 1 if that lacks them too. */
-#define WASM__END_LOOP(next)                  \
-            default:                          \
-                WASM__SAVE_REGS(regs);        \
-                if (!next(rt, regs)) return 0; \
-                if (regs->pc == pc) return 1; \
-                WASM__RESTORE_REGS(regs);     \
-                goto dispatch;                \
-        }                                     \
-    stop:                                     \
-        WASM__STOP_BODY                       \
-    interrupted:                              \
-        WASM__INTERRUPTED_BODY                \
-    out_of_bounds:                            \
-        WASM__OUT_OF_BOUNDS_BODY              \
-    c_op_stopped:                             \
-        WASM__C_OP_STOPPED_BODY               \
+/* Starts the switch whose cases are the handlers that follow. */
+#define WASM__BEGIN_SWITCH     \
+    uint32_t op;               \
+    wasm_func_t* call_func;    \
+    uint32_t call_up;          \
+    const uint64_t* call_next; \
+    wasm__c_op_t c_fn;         \
+    uint32_t c_len;            \
+dispatch:                      \
+    op = (uint32_t)pc[0];      \
+run_op:                        \
+    switch (op) {
+#define WASM__WITH_CALL(body)                   \
+    {                                           \
+        wasm_func_t* const callee = call_func;  \
+        const uint32_t up = call_up;            \
+        const uint64_t* const next = call_next; \
+        body                                    \
     }
-#define WASM__NEXT_LOOP(name) WASM__END_LOOP(name) WASM__BEGIN_LOOP(name)
+/* Ends it, with the code its cases share. */
+#define WASM__END_SWITCH                                \
+    }                                                   \
+jump: {                                                 \
+    const int64_t distance_ = (int64_t)pc[1] >> 32;     \
+    pc += distance_;                                    \
+    if (distance_ <= 0) WASM__POLL();                   \
+    WASM__DISPATCH();                                   \
+}                                                       \
+call_out: WASM__WITH_CALL(WASM__CALL_OUT_BODY)          \
+enter: WASM__WITH_CALL(WASM__ENTER_BODY)                \
+c_op:                                                   \
+    WASM__C_OP_BODY                                     \
+frame_op:                                               \
+    WASM__FRAME_OP_BODY                                 \
+new_slow:                                               \
+    WASM__NEW_SLOW_BODY                                 \
+stop:                                                   \
+    WASM__STOP_BODY                                     \
+interrupted:                                            \
+    WASM__INTERRUPTED_BODY                              \
+out_of_bounds:                                          \
+    WASM__OUT_OF_BOUNDS_BODY                            \
+c_op_stopped:                                           \
+    WASM__C_OP_STOPPED_BODY
 
-/* Each runs from regs up to an op that neither it nor a loop after it has, or returns 0 if one stopped. */
-static WASM__NOINLINE int wasm__run_loop_1(wasm_runtime_t* rt, wasm__run_regs_t* regs);
-static WASM__NOINLINE int wasm__run_loop_2(wasm_runtime_t* rt, wasm__run_regs_t* regs);
+/* Runs the ops of the vector handlers from regs up to one it lacks, or returns 0 if one stopped. */
+static WASM__NOINLINE int wasm__run_vector_loop(wasm_runtime_t* rt, wasm__run_regs_t* regs);
 
-/* The loop after the last. */
-WASM_INLINE int wasm__run_no_loop(wasm_runtime_t* rt, wasm__run_regs_t* regs) {
-    (void)rt;
-    (void)regs;
-    return 1;
-}
+/* Runs from pc in frame cf, rt->call_result in the accumulators, until the frames above the host's caller are gone or
+ * one stops. */
+static WASM__NOINLINE int wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf, const uint64_t* pc) {
+    wasm__run_regs_t regs;
+    wasm__slot_t* fp = rt->exec->stack + cf->base;
+    uint8_t* mem;
+    uint64_t msize;
+    uint64_t a;
+    double fa;
+    float sa;
 
-WASM__BEGIN_LOOP(wasm__run_loop_1)
+    WASM__LOAD_MEMORY();
+    WASM__LOAD_RESULT();
+    {
+        WASM__BEGIN_SWITCH
 #endif
 #endif
 
-/* With WASM__DISPATCH_SWITCH, WASM__NEXT_LOOP(name) puts the handlers after it in name, a function declared above, and
- * no function may outgrow what MSVC optimizes, which warning C4883 reports. */
-#if WASM__DISPATCH_MODE != WASM__DISPATCH_SWITCH
-#define WASM__NEXT_LOOP(name)
-#endif
 /* BEGIN src/exec/run_scalar.inc */
 /* Handlers of constants, moves, globals, and scalar computations. */
 
@@ -38224,84 +38327,72 @@ WASM__OP(unreachable) { WASM__TRAP_OP(WASM_ERR_UNREACHABLE); }
 
 WASM__OP(br) { const uint64_t w = pc[1]; WASM__JUMP(0); }
 WASM__OP(brl) { const uint64_t w = pc[1]; WASM__JUMP(1); }
-#define WASM__BR_IF(name, cond, poll) \
-    WASM__OP(name) {                  \
-        const uint64_t w = pc[1];     \
-        if (cond) WASM__JUMP(poll);   \
-        WASM__NEXT(2);                \
+/* A branch of len words, if test sets taken, and with name followed by l the one that polls for interrupts. */
+#define WASM__BRANCH_OP(ops, len, poll, test) \
+    ops {                                     \
+        const uint64_t w = pc[1];             \
+        int taken;                            \
+        test;                                 \
+        if (taken) WASM__JUMP(poll);          \
+        WASM__NEXT(len);                      \
     }
-WASM__BR_IF(br_nz_s, (uint32_t)WASM__U(WASM__W0) != 0, 0)
-WASM__BR_IF(br_nz_a, (uint32_t)a != 0, 0)
-WASM__BR_IF(br_nz_sl, (uint32_t)WASM__U(WASM__W0) != 0, 1)
-WASM__BR_IF(br_nz_al, (uint32_t)a != 0, 1)
-WASM__BR_IF(br_z_s, (uint32_t)WASM__U(WASM__W0) == 0, 0)
-WASM__BR_IF(br_z_a, (uint32_t)a == 0, 0)
-WASM__BR_IF(br_z_sl, (uint32_t)WASM__U(WASM__W0) == 0, 1)
-WASM__BR_IF(br_z_al, (uint32_t)a == 0, 1)
-WASM__BR_IF(b_tst_nz_s, (WASM__U(WASM__W0) & WASM__W1) != 0, 0)
-WASM__BR_IF(b_tst_nz_a, (a & WASM__W1) != 0, 0)
-WASM__BR_IF(b_tst_nz_sl, (WASM__U(WASM__W0) & WASM__W1) != 0, 1)
-WASM__BR_IF(b_tst_nz_al, (a & WASM__W1) != 0, 1)
-WASM__BR_IF(b_tst_z_s, (WASM__U(WASM__W0) & WASM__W1) == 0, 0)
-WASM__BR_IF(b_tst_z_a, (a & WASM__W1) == 0, 0)
-WASM__BR_IF(b_tst_z_sl, (WASM__U(WASM__W0) & WASM__W1) == 0, 1)
-WASM__BR_IF(b_tst_z_al, (a & WASM__W1) == 0, 1)
-#undef WASM__BR_IF
+#if WASM__SHARES_CODE
+#define WASM__SAME_BRANCH(name) WASM__OP(name) WASM__OP(name##l)
+#define WASM__BRANCH(name, len, test) WASM__BRANCH_OP(WASM__SAME_BRANCH(name), len, 1, test)
+#else
+#define WASM__SAME_BRANCH(name)
+#define WASM__BRANCH(name, len, test)               \
+    WASM__BRANCH_OP(WASM__OP(name), len, 0, test)   \
+    WASM__BRANCH_OP(WASM__OP(name##l), len, 1, test)
+#endif
+WASM__BRANCH(br_nz_s, 2, taken = (uint32_t)WASM__U(WASM__W0) != 0)
+WASM__BRANCH(br_nz_a, 2, taken = (uint32_t)a != 0)
+WASM__BRANCH(br_z_s, 2, taken = (uint32_t)WASM__U(WASM__W0) == 0)
+WASM__BRANCH(br_z_a, 2, taken = (uint32_t)a == 0)
+WASM__BRANCH(b_tst_nz_s, 2, taken = (WASM__U(WASM__W0) & WASM__W1) != 0)
+WASM__BRANCH(b_tst_nz_a, 2, taken = (a & WASM__W1) != 0)
+WASM__BRANCH(b_tst_z_s, 2, taken = (WASM__U(WASM__W0) & WASM__W1) == 0)
+WASM__BRANCH(b_tst_z_a, 2, taken = (a & WASM__W1) == 0)
 
-#define WASM__BR_CMP(name, T, S, X, Y, e, len, poll) \
-    WASM__OP(name) {                                 \
-        typedef T ut;                                \
-        typedef S st;                                \
-        const uint64_t w = pc[1];                    \
-        ut x = (ut)(X), y = (ut)(Y);                 \
-        (void)sizeof(st);                            \
-        if (e) WASM__JUMP(poll);                     \
-        WASM__NEXT(len);                             \
-    }
+#define WASM__BR_CMP(name, T, S, X, Y, e, len)       \
+    WASM__BRANCH(name, len, typedef T ut; typedef S st; \
+                 const ut x = (ut)(X); const ut y = (ut)(Y); (void)sizeof(st); taken = (e))
 #define WASM__IMM16 (int16_t)WASM__W1
-#define WASM__INT_BR(n, e, p, T, S)                                                   \
-    WASM__BR_CMP(p##n##_ss, T, S, WASM__U(WASM__W0), WASM__U(WASM__W1), e, 2, 0)      \
-    WASM__BR_CMP(p##n##_as, T, S, a, WASM__U(WASM__W1), e, 2, 0)                      \
-    WASM__BR_CMP(p##n##_sa, T, S, WASM__U(WASM__W0), a, e, 2, 0)                      \
-    WASM__BR_CMP(p##n##_si, T, S, WASM__U(WASM__W0), WASM__IMM16, e, 2, 0)            \
-    WASM__BR_CMP(p##n##_ai, T, S, a, WASM__IMM16, e, 2, 0)                            \
-    WASM__BR_CMP(p##n##_ssl, T, S, WASM__U(WASM__W0), WASM__U(WASM__W1), e, 2, 1)     \
-    WASM__BR_CMP(p##n##_asl, T, S, a, WASM__U(WASM__W1), e, 2, 1)                     \
-    WASM__BR_CMP(p##n##_sal, T, S, WASM__U(WASM__W0), a, e, 2, 1)                     \
-    WASM__BR_CMP(p##n##_sil, T, S, WASM__U(WASM__W0), WASM__IMM16, e, 2, 1)           \
-    WASM__BR_CMP(p##n##_ail, T, S, a, WASM__IMM16, e, 2, 1)                           \
-    WASM__BR_CMP(p##n##_sw, T, S, WASM__U(WASM__W0), pc[2], e, 3, 0)                  \
-    WASM__BR_CMP(p##n##_aw, T, S, a, pc[2], e, 3, 0)                                  \
-    WASM__BR_CMP(p##n##_swl, T, S, WASM__U(WASM__W0), pc[2], e, 3, 1)                 \
-    WASM__BR_CMP(p##n##_awl, T, S, a, pc[2], e, 3, 1)
+#define WASM__INT_BR(n, e, p, T, S)                                                       \
+    WASM__SAME_BRANCH(p##n##_as)                                                          \
+    WASM__SAME_BRANCH(p##n##_sa)                                                          \
+    WASM__BR_CMP(p##n##_ss, T, S, WASM__U(WASM__W0), WASM__U(WASM__W1), e, 2)             \
+    WASM__SAME_BRANCH(p##n##_ai)                                                          \
+    WASM__BR_CMP(p##n##_si, T, S, WASM__U(WASM__W0), WASM__IMM16, e, 2)                   \
+    WASM__SAME_BRANCH(p##n##_aw)                                                          \
+    WASM__BR_CMP(p##n##_sw, T, S, WASM__U(WASM__W0), pc[2], e, 3)                         \
+    WASM__OWN_CODE(WASM__BR_CMP(p##n##_as, T, S, a, WASM__U(WASM__W1), e, 2)              \
+                   WASM__BR_CMP(p##n##_sa, T, S, WASM__U(WASM__W0), a, e, 2)              \
+                   WASM__BR_CMP(p##n##_ai, T, S, a, WASM__IMM16, e, 2)                    \
+                   WASM__BR_CMP(p##n##_aw, T, S, a, pc[2], e, 3))
 WASM__R_INT_CMPS(WASM__INT_BR, b_i32_, uint32_t, int32_t)
 WASM__R_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
 #undef WASM__INT_BR
 #undef WASM__IMM16
 #undef WASM__BR_CMP
 
-#define WASM__FLT_BR_OP(name, c, X, xi, Y, yi, e, poll) \
-    WASM__OP(name) {                                    \
-        const uint64_t w = pc[1];                       \
-        WASM__TYPE_##c x, y;                            \
-        X##c(x, xi);                                    \
-        Y##c(y, yi);                                    \
-        if (e) WASM__JUMP(poll);                        \
-        WASM__NEXT(2);                                  \
-    }
-#define WASM__FLT_BR6(n, c, e)                                                              \
-    WASM__FLT_BR_OP(n##_ss, c, WASM__SLOT_, WASM__W0, WASM__SLOT_, WASM__W1, e, 0)          \
-    WASM__FLT_BR_OP(n##_as, c, WASM__ACC_, 0, WASM__SLOT_, WASM__W1, e, 0)                  \
-    WASM__FLT_BR_OP(n##_sa, c, WASM__SLOT_, WASM__W0, WASM__ACC_, 0, e, 0)                  \
-    WASM__FLT_BR_OP(n##_ssl, c, WASM__SLOT_, WASM__W0, WASM__SLOT_, WASM__W1, e, 1)         \
-    WASM__FLT_BR_OP(n##_asl, c, WASM__ACC_, 0, WASM__SLOT_, WASM__W1, e, 1)                 \
-    WASM__FLT_BR_OP(n##_sal, c, WASM__SLOT_, WASM__W0, WASM__ACC_, 0, e, 1)
-#define WASM__FLT_BR(n, e, c) WASM__FLT_BR6(b_##c##_##n##_nz, c, (e)) WASM__FLT_BR6(b_##c##_##n##_z, c, !(e))
+#define WASM__FLT_BR_OP(name, c, X, xi, Y, yi, e) \
+    WASM__BRANCH(name, 2, WASM__TYPE_##c x; WASM__TYPE_##c y; X##c(x, xi); Y##c(y, yi); taken = (e))
+#define WASM__FLT_BR3(n, c, e)                                                            \
+    WASM__SAME_BRANCH(n##_as)                                                             \
+    WASM__SAME_BRANCH(n##_sa)                                                             \
+    WASM__FLT_BR_OP(n##_ss, c, WASM__SLOT_, WASM__W0, WASM__SLOT_, WASM__W1, e)           \
+    WASM__OWN_CODE(WASM__FLT_BR_OP(n##_as, c, WASM__ACC_, 0, WASM__SLOT_, WASM__W1, e)    \
+                   WASM__FLT_BR_OP(n##_sa, c, WASM__SLOT_, WASM__W0, WASM__ACC_, 0, e))
+#define WASM__FLT_BR(n, e, c) WASM__FLT_BR3(b_##c##_##n##_nz, c, e) WASM__FLT_BR3(b_##c##_##n##_z, c, !(e))
 WASM__R_FLT_CMPS(WASM__FLT_BR, f32)
 WASM__R_FLT_CMPS(WASM__FLT_BR, f64)
 #undef WASM__FLT_BR
-#undef WASM__FLT_BR6
+#undef WASM__FLT_BR3
 #undef WASM__FLT_BR_OP
+#undef WASM__SAME_BRANCH
+#undef WASM__BRANCH
+#undef WASM__BRANCH_OP
 
 /* A jump with the addition, move, or constant before it. */
 WASM__OP(add32_brl) {
@@ -38378,35 +38469,17 @@ WASM__OP(reload) {
     WASM__DISPATCH();
 }
 
-/* Calls callee through wasm__run_call, up slots above fp, to return to next. */
-#define WASM__CALL_OUT(up, next)                                       \
-    do {                                                               \
-        wasm_error_t err_ = callee->is_scalar_host                     \
-                                ? wasm__run_call_scalar_host(rt, cf, callee, (up), (next)) \
-                                : wasm__run_call(rt, cf, callee, (up), (next)); \
-        cf = WASM__TOP_FRAME();                                        \
-        if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();         \
-        if (WASM__UNLIKELY(err_ != WASM_OK)) WASM__TRAP_OP(err_);      \
-        WASM__LOAD_FRAME();                                            \
-        WASM__LOAD_RESULT();                                           \
-        WASM__DISPATCH();                                              \
-    } while (0)
+/* Calls callee, any function, up slots above fp, to return to next. */
+#define WASM__CALL_OUT(up, next) WASM__SHARED_CALL(call_out, WASM__CALL_OUT_BODY, up, next)
 /* Pushes a frame for callee, a function of the running module, up slots above fp, to return to next, or hands
  * the op to the handler of slow if the frame needs more than that. */
 #define WASM__ENTER(up, next, slow)                                                                      \
     do {                                                                                                 \
-        wasm__slot_t* base_ = fp + (up);                                                                 \
+        wasm__slot_t* const base_ = fp + (up);                                                           \
         if (WASM__UNLIKELY(WASM__STACK_STRESS || (size_t)(rt->slots_end - base_) < callee->frame_slots || \
                            cf == rt->last_frame))                                                        \
             WASM__HAND_TO(slow);                                                                         \
-        cf->pc = (next);                                                                                 \
-        cf[1].ret = (next);                                                                              \
-        cf[1].func = callee;                                                                             \
-        cf[1].base = cf->base + (up);                                                                    \
-        cf[1].delta = (up);                                                                              \
-        cf++;                                                                                            \
-        fp = base_;                                                                                      \
-        WASM__START();                                                                                   \
+        WASM__SHARED_CALL(enter, WASM__ENTER_BODY, up, next);                                            \
     } while (0)
 
 #define WASM__CALL_IMPORT(name, up)                      \
@@ -38627,8 +38700,9 @@ WASM__R_LOADS(WASM__LOADX)
     }
 #define WASM__IMM16(field) ((uint64_t)(int64_t)(int16_t)(field))
 #define WASM__STORE3(name, b, mode, len, n, stmt)                              \
+    WASM__SAME_OP(name##_a)                                                    \
     WASM__STORE_OP(name##_s, b, mode, len, n, WASM__U(WASM__W1), stmt)         \
-    WASM__STORE_OP(name##_a, b, mode, len, n, a, stmt)                         \
+    WASM__OWN_CODE(WASM__STORE_OP(name##_a, b, mode, len, n, a, stmt))         \
     WASM__STORE_OP(name##_i, b, mode, len, n, WASM__IMM16(WASM__W1), stmt)
 #define WASM__STORE(name, n, stmt)                                       \
     WASM__STORE3(name##_m32_s, WASM__U(WASM__W0), m32, 2, n, stmt)       \
@@ -38683,8 +38757,9 @@ WASM__STOREF(st_f64, 8u, uint64_t, fa, wasm__op_put64)
         WASM__NEXT(3);                                \
     }
 #define WASM__STOREX3(name, B, I, mode, n, stmt)                             \
+    WASM__SAME_OP(name##_a)                                                  \
     WASM__STOREX_OP(name##_s, B, I, mode, n, WASM__U(WASM__W0), stmt)        \
-    WASM__STOREX_OP(name##_a, B, I, mode, n, a, stmt)                        \
+    WASM__OWN_CODE(WASM__STOREX_OP(name##_a, B, I, mode, n, a, stmt))        \
     WASM__STOREX_OP(name##_i, B, I, mode, n, WASM__IMM16(WASM__W0), stmt)
 #define WASM__STOREX(name, n, stmt)                                                     \
     WASM__STOREX3(name##_x32_ss, WASM__U(WASM__W1), WASM__U(WASM__W2), x32, n, stmt)    \
@@ -38737,7 +38812,7 @@ WASM__R_COPY_SIZES(WASM__ZERO_N, zero64_, uint64_t)
 #undef WASM__COPY_N
 #undef WASM__ZERO_N
 /* END src/exec/run_memory.inc */
-WASM__NEXT_LOOP(wasm__run_loop_2)
+
 /* BEGIN src/exec/run_gc.inc */
 
 /* Handlers of the struct, array, i31, cast, and reference instructions. */
@@ -38930,7 +39005,7 @@ WASM__OP(get_desc) {
     WASM__OP(name) {                                                                      \
         const uint64_t w = pc[1], ref = (operand);                                        \
         const uint32_t spec = WASM__W1;                                                   \
-        if (WASM__PASSES(kind, spec) != (int)(spec >> 15)) WASM__JUMP(WASM__WI < 0);      \
+        if (WASM__PASSES(kind, spec) != (int)(spec >> 15)) WASM__JUMP(WASM__WI <= 0);      \
         WASM__NEXT(3);                                                                    \
     }
 #define WASM__REF_TESTS(kind)                                                             \
@@ -38982,7 +39057,7 @@ WASM__OP(b_ref_other) {
     fa = 0;
     sa = 0;
     WASM__CLEAR_VEC();
-    if (passes != (int)(WASM__W1 >> 15)) WASM__JUMP(WASM__WI < 0);
+    if (passes != (int)(WASM__W1 >> 15)) WASM__JUMP(WASM__WI <= 0);
     WASM__NEXT(3);
 }
 #undef WASM__PASSES_OTHER
@@ -39018,25 +39093,14 @@ WASM__OP(b_desc) {
     fa = 0;
     sa = 0;
     WASM__CLEAR_VEC();
-    if (passes != ((pc[2] & WASM__TEST_INVERT) != 0)) WASM__JUMP(WASM__WI < 0);
+    if (passes != ((pc[2] & WASM__TEST_INVERT) != 0)) WASM__JUMP(WASM__WI <= 0);
     WASM__NEXT(3);
 }
 #undef WASM__TEST_DESCRIPTOR
 
 /* Handles name, an allocation of len words, by calling fn, a wasm__c_op_t that may collect. */
-#define WASM__NEW_SLOW(name, fn, len)                                            \
-    WASM__OP(name) {                                                             \
-        cf->pc = pc + 1;                                                         \
-        rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
-        rt->exec->sp = cf->base + cf->func->num_slots;                           \
-        rt->run_error = fn(rt, fp, pc);                                          \
-        if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();      \
-        a = WASM__U((uint16_t)pc[1]);                                            \
-        fa = 0;                                                                  \
-        sa = 0;                                                                  \
-        WASM__CLEAR_VEC();                                                       \
-        WASM__NEXT(len);                                                         \
-    }
+#define WASM__NEW_SLOW(name, fn, len) \
+    WASM__OP(name) { WASM__SHARED_C_OP(new_slow, WASM__NEW_SLOW_BODY, fn, len); }
 #define WASM__FIELD_WORDS (((size_t)(pc[1] >> 48) + 1u) / 2u)
 WASM__NEW_SLOW(new_2_slow, wasm__run_new_slow, 5)
 WASM__NEW_SLOW(new_4_slow, wasm__run_new_slow, 6)
@@ -39316,7 +39380,36 @@ WASM__C_OP(mem_grow_n, wasm__run_grow_n, 3)
 WASM__C_OP(copy_n, wasm__run_copy_n, 4)
 WASM__C_OP(fill_n, wasm__run_fill_n, 3)
 /* END src/exec/run_memories.inc */
+#if WASM__DISPATCH_MODE == WASM__DISPATCH_SWITCH
+/* Together with those above, the vector and atomic handlers are more than MSVC optimizes in one function. */
+#define WASM__R_NAME(n) case WASM__R_##n:
+        WASM__R_SIMD_OPS(WASM__R_NAME)
+        WASM__R_ATOMIC_OPS(WASM__R_NAME)
+#undef WASM__R_NAME
+            WASM__SAVE_REGS(&regs);
+            if (!wasm__run_vector_loop(rt, &regs)) return 0;
+            WASM__LOAD_REGS(&regs);
+            goto dispatch;
+        default:
+            WASM__UNREACHABLE();
+        WASM__END_SWITCH
+    }
+}
 
+static WASM__NOINLINE int wasm__run_vector_loop(wasm_runtime_t* rt, wasm__run_regs_t* regs) {
+    const uint64_t* pc;
+    wasm__slot_t* fp;
+    wasm__call_frame_t* cf;
+    uint8_t* mem;
+    uint64_t msize;
+    uint64_t a;
+    double fa;
+    float sa;
+
+    WASM__LOAD_REGS(regs);
+    {
+        WASM__BEGIN_SWITCH
+#endif
 /* BEGIN src/exec/run_simd.inc */
 /* Handlers of the SIMD instructions. */
 
@@ -39718,6 +39811,19 @@ WASM__OP(atomic_fence) {
 WASM__C_OP(atomic_notify, wasm__run_atomic_notify, 4)
 WASM__C_OP(atomic_wait, wasm__run_atomic_wait, 4)
 /* END src/exec/run_atomic.inc */
+#if WASM__DISPATCH_MODE == WASM__DISPATCH_SWITCH
+        default:
+            WASM__SAVE_REGS(regs);
+            return 1;
+        WASM__END_SWITCH
+    }
+}
+#undef WASM__END_SWITCH
+#undef WASM__WITH_CALL
+#undef WASM__BEGIN_SWITCH
+#undef WASM__LOAD_REGS
+#undef WASM__SAVE_REGS
+#endif
 
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_TAIL
 #pragma GCC diagnostic pop
@@ -39749,28 +39855,7 @@ static WASM__NOINLINE void wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t
 #undef WASM__RUN_ARGS
 #undef WASM__UNUSED_ARGS
 #else
-#if WASM__DISPATCH_MODE == WASM__DISPATCH_SWITCH
-WASM__END_LOOP(wasm__run_no_loop)
-
-static void wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf, const uint64_t* pc) {
-    wasm__slot_t* fp = rt->exec->stack + cf->base;
-    wasm__run_regs_t regs;
-    uint8_t* mem;
-    uint64_t msize;
-    uint64_t a;
-    double fa;
-    float sa;
-
-    WASM__LOAD_MEMORY();
-    WASM__LOAD_RESULT();
-    WASM__SAVE_REGS(&regs);
-    (void)wasm__run_loop_1(rt, &regs);
-}
-#undef WASM__END_LOOP
-#undef WASM__BEGIN_LOOP
-#undef WASM__RESTORE_REGS
-#undef WASM__SAVE_REGS
-#else
+#if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
 stop:
     WASM__STOP_BODY
 interrupted:
@@ -39792,16 +39877,22 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
 #elif defined(_MSC_VER)
+#pragma optimize("", on)
 #pragma warning(pop)
 #endif
 #endif
-#undef WASM__NEXT_LOOP
 
 #undef WASM__OP
 #undef WASM__HAND_TO
 #undef WASM__LEAVE
 #undef WASM__C_OP_STOPPED
 #undef WASM__FRAME_OP
+#undef WASM__ENTER_BODY
+#undef WASM__CALL_OUT_BODY
+#undef WASM__NEW_SLOW_BODY
+#undef WASM__FRAME_OP_BODY
+#undef WASM__C_OP_BODY
+#undef WASM__RUN_C_FN
 #undef WASM__C_OP
 #undef WASM__OUT_OF_BOUNDS
 #undef WASM__INTERRUPTED
@@ -39820,6 +39911,11 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__LOAD_MEMORY
 #undef WASM__TRAP_OP
 #undef WASM__POLL
+#undef WASM__SHARED_C_OP
+#undef WASM__SHARED_CALL
+#undef WASM__OWN_CODE
+#undef WASM__SAME_OP
+#undef WASM__SHARES_CODE
 #undef WASM__JUMP
 #undef WASM__NEXT
 #undef WASM__TRUNC
@@ -39840,6 +39936,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__W2
 #undef WASM__W1
 #undef WASM__W0
+#undef WASM__UNREACHABLE
 #undef WASM__KEEP_LOOP
 #undef WASM__UNLIKELY
 

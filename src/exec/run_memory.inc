@@ -90,8 +90,9 @@ WASM__R_LOADS(WASM__LOADX)
     }
 #define WASM__IMM16(field) ((uint64_t)(int64_t)(int16_t)(field))
 #define WASM__STORE3(name, b, mode, len, n, stmt)                              \
+    WASM__SAME_OP(name##_a)                                                    \
     WASM__STORE_OP(name##_s, b, mode, len, n, WASM__U(WASM__W1), stmt)         \
-    WASM__STORE_OP(name##_a, b, mode, len, n, a, stmt)                         \
+    WASM__OWN_CODE(WASM__STORE_OP(name##_a, b, mode, len, n, a, stmt))         \
     WASM__STORE_OP(name##_i, b, mode, len, n, WASM__IMM16(WASM__W1), stmt)
 #define WASM__STORE(name, n, stmt)                                       \
     WASM__STORE3(name##_m32_s, WASM__U(WASM__W0), m32, 2, n, stmt)       \
@@ -146,8 +147,9 @@ WASM__STOREF(st_f64, 8u, uint64_t, fa, wasm__op_put64)
         WASM__NEXT(3);                                \
     }
 #define WASM__STOREX3(name, B, I, mode, n, stmt)                             \
+    WASM__SAME_OP(name##_a)                                                  \
     WASM__STOREX_OP(name##_s, B, I, mode, n, WASM__U(WASM__W0), stmt)        \
-    WASM__STOREX_OP(name##_a, B, I, mode, n, a, stmt)                        \
+    WASM__OWN_CODE(WASM__STOREX_OP(name##_a, B, I, mode, n, a, stmt))        \
     WASM__STOREX_OP(name##_i, B, I, mode, n, WASM__IMM16(WASM__W0), stmt)
 #define WASM__STOREX(name, n, stmt)                                                     \
     WASM__STOREX3(name##_x32_ss, WASM__U(WASM__W1), WASM__U(WASM__W2), x32, n, stmt)    \

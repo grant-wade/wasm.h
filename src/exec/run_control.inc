@@ -8,84 +8,72 @@ WASM__OP(unreachable) { WASM__TRAP_OP(WASM_ERR_UNREACHABLE); }
 
 WASM__OP(br) { const uint64_t w = pc[1]; WASM__JUMP(0); }
 WASM__OP(brl) { const uint64_t w = pc[1]; WASM__JUMP(1); }
-#define WASM__BR_IF(name, cond, poll) \
-    WASM__OP(name) {                  \
-        const uint64_t w = pc[1];     \
-        if (cond) WASM__JUMP(poll);   \
-        WASM__NEXT(2);                \
+/* A branch of len words, if test sets taken, and with name followed by l the one that polls for interrupts. */
+#define WASM__BRANCH_OP(ops, len, poll, test) \
+    ops {                                     \
+        const uint64_t w = pc[1];             \
+        int taken;                            \
+        test;                                 \
+        if (taken) WASM__JUMP(poll);          \
+        WASM__NEXT(len);                      \
     }
-WASM__BR_IF(br_nz_s, (uint32_t)WASM__U(WASM__W0) != 0, 0)
-WASM__BR_IF(br_nz_a, (uint32_t)a != 0, 0)
-WASM__BR_IF(br_nz_sl, (uint32_t)WASM__U(WASM__W0) != 0, 1)
-WASM__BR_IF(br_nz_al, (uint32_t)a != 0, 1)
-WASM__BR_IF(br_z_s, (uint32_t)WASM__U(WASM__W0) == 0, 0)
-WASM__BR_IF(br_z_a, (uint32_t)a == 0, 0)
-WASM__BR_IF(br_z_sl, (uint32_t)WASM__U(WASM__W0) == 0, 1)
-WASM__BR_IF(br_z_al, (uint32_t)a == 0, 1)
-WASM__BR_IF(b_tst_nz_s, (WASM__U(WASM__W0) & WASM__W1) != 0, 0)
-WASM__BR_IF(b_tst_nz_a, (a & WASM__W1) != 0, 0)
-WASM__BR_IF(b_tst_nz_sl, (WASM__U(WASM__W0) & WASM__W1) != 0, 1)
-WASM__BR_IF(b_tst_nz_al, (a & WASM__W1) != 0, 1)
-WASM__BR_IF(b_tst_z_s, (WASM__U(WASM__W0) & WASM__W1) == 0, 0)
-WASM__BR_IF(b_tst_z_a, (a & WASM__W1) == 0, 0)
-WASM__BR_IF(b_tst_z_sl, (WASM__U(WASM__W0) & WASM__W1) == 0, 1)
-WASM__BR_IF(b_tst_z_al, (a & WASM__W1) == 0, 1)
-#undef WASM__BR_IF
+#if WASM__SHARES_CODE
+#define WASM__SAME_BRANCH(name) WASM__OP(name) WASM__OP(name##l)
+#define WASM__BRANCH(name, len, test) WASM__BRANCH_OP(WASM__SAME_BRANCH(name), len, 1, test)
+#else
+#define WASM__SAME_BRANCH(name)
+#define WASM__BRANCH(name, len, test)               \
+    WASM__BRANCH_OP(WASM__OP(name), len, 0, test)   \
+    WASM__BRANCH_OP(WASM__OP(name##l), len, 1, test)
+#endif
+WASM__BRANCH(br_nz_s, 2, taken = (uint32_t)WASM__U(WASM__W0) != 0)
+WASM__BRANCH(br_nz_a, 2, taken = (uint32_t)a != 0)
+WASM__BRANCH(br_z_s, 2, taken = (uint32_t)WASM__U(WASM__W0) == 0)
+WASM__BRANCH(br_z_a, 2, taken = (uint32_t)a == 0)
+WASM__BRANCH(b_tst_nz_s, 2, taken = (WASM__U(WASM__W0) & WASM__W1) != 0)
+WASM__BRANCH(b_tst_nz_a, 2, taken = (a & WASM__W1) != 0)
+WASM__BRANCH(b_tst_z_s, 2, taken = (WASM__U(WASM__W0) & WASM__W1) == 0)
+WASM__BRANCH(b_tst_z_a, 2, taken = (a & WASM__W1) == 0)
 
-#define WASM__BR_CMP(name, T, S, X, Y, e, len, poll) \
-    WASM__OP(name) {                                 \
-        typedef T ut;                                \
-        typedef S st;                                \
-        const uint64_t w = pc[1];                    \
-        ut x = (ut)(X), y = (ut)(Y);                 \
-        (void)sizeof(st);                            \
-        if (e) WASM__JUMP(poll);                     \
-        WASM__NEXT(len);                             \
-    }
+#define WASM__BR_CMP(name, T, S, X, Y, e, len)       \
+    WASM__BRANCH(name, len, typedef T ut; typedef S st; \
+                 const ut x = (ut)(X); const ut y = (ut)(Y); (void)sizeof(st); taken = (e))
 #define WASM__IMM16 (int16_t)WASM__W1
-#define WASM__INT_BR(n, e, p, T, S)                                                   \
-    WASM__BR_CMP(p##n##_ss, T, S, WASM__U(WASM__W0), WASM__U(WASM__W1), e, 2, 0)      \
-    WASM__BR_CMP(p##n##_as, T, S, a, WASM__U(WASM__W1), e, 2, 0)                      \
-    WASM__BR_CMP(p##n##_sa, T, S, WASM__U(WASM__W0), a, e, 2, 0)                      \
-    WASM__BR_CMP(p##n##_si, T, S, WASM__U(WASM__W0), WASM__IMM16, e, 2, 0)            \
-    WASM__BR_CMP(p##n##_ai, T, S, a, WASM__IMM16, e, 2, 0)                            \
-    WASM__BR_CMP(p##n##_ssl, T, S, WASM__U(WASM__W0), WASM__U(WASM__W1), e, 2, 1)     \
-    WASM__BR_CMP(p##n##_asl, T, S, a, WASM__U(WASM__W1), e, 2, 1)                     \
-    WASM__BR_CMP(p##n##_sal, T, S, WASM__U(WASM__W0), a, e, 2, 1)                     \
-    WASM__BR_CMP(p##n##_sil, T, S, WASM__U(WASM__W0), WASM__IMM16, e, 2, 1)           \
-    WASM__BR_CMP(p##n##_ail, T, S, a, WASM__IMM16, e, 2, 1)                           \
-    WASM__BR_CMP(p##n##_sw, T, S, WASM__U(WASM__W0), pc[2], e, 3, 0)                  \
-    WASM__BR_CMP(p##n##_aw, T, S, a, pc[2], e, 3, 0)                                  \
-    WASM__BR_CMP(p##n##_swl, T, S, WASM__U(WASM__W0), pc[2], e, 3, 1)                 \
-    WASM__BR_CMP(p##n##_awl, T, S, a, pc[2], e, 3, 1)
+#define WASM__INT_BR(n, e, p, T, S)                                                       \
+    WASM__SAME_BRANCH(p##n##_as)                                                          \
+    WASM__SAME_BRANCH(p##n##_sa)                                                          \
+    WASM__BR_CMP(p##n##_ss, T, S, WASM__U(WASM__W0), WASM__U(WASM__W1), e, 2)             \
+    WASM__SAME_BRANCH(p##n##_ai)                                                          \
+    WASM__BR_CMP(p##n##_si, T, S, WASM__U(WASM__W0), WASM__IMM16, e, 2)                   \
+    WASM__SAME_BRANCH(p##n##_aw)                                                          \
+    WASM__BR_CMP(p##n##_sw, T, S, WASM__U(WASM__W0), pc[2], e, 3)                         \
+    WASM__OWN_CODE(WASM__BR_CMP(p##n##_as, T, S, a, WASM__U(WASM__W1), e, 2)              \
+                   WASM__BR_CMP(p##n##_sa, T, S, WASM__U(WASM__W0), a, e, 2)              \
+                   WASM__BR_CMP(p##n##_ai, T, S, a, WASM__IMM16, e, 2)                    \
+                   WASM__BR_CMP(p##n##_aw, T, S, a, pc[2], e, 3))
 WASM__R_INT_CMPS(WASM__INT_BR, b_i32_, uint32_t, int32_t)
 WASM__R_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
 #undef WASM__INT_BR
 #undef WASM__IMM16
 #undef WASM__BR_CMP
 
-#define WASM__FLT_BR_OP(name, c, X, xi, Y, yi, e, poll) \
-    WASM__OP(name) {                                    \
-        const uint64_t w = pc[1];                       \
-        WASM__TYPE_##c x, y;                            \
-        X##c(x, xi);                                    \
-        Y##c(y, yi);                                    \
-        if (e) WASM__JUMP(poll);                        \
-        WASM__NEXT(2);                                  \
-    }
-#define WASM__FLT_BR6(n, c, e)                                                              \
-    WASM__FLT_BR_OP(n##_ss, c, WASM__SLOT_, WASM__W0, WASM__SLOT_, WASM__W1, e, 0)          \
-    WASM__FLT_BR_OP(n##_as, c, WASM__ACC_, 0, WASM__SLOT_, WASM__W1, e, 0)                  \
-    WASM__FLT_BR_OP(n##_sa, c, WASM__SLOT_, WASM__W0, WASM__ACC_, 0, e, 0)                  \
-    WASM__FLT_BR_OP(n##_ssl, c, WASM__SLOT_, WASM__W0, WASM__SLOT_, WASM__W1, e, 1)         \
-    WASM__FLT_BR_OP(n##_asl, c, WASM__ACC_, 0, WASM__SLOT_, WASM__W1, e, 1)                 \
-    WASM__FLT_BR_OP(n##_sal, c, WASM__SLOT_, WASM__W0, WASM__ACC_, 0, e, 1)
-#define WASM__FLT_BR(n, e, c) WASM__FLT_BR6(b_##c##_##n##_nz, c, (e)) WASM__FLT_BR6(b_##c##_##n##_z, c, !(e))
+#define WASM__FLT_BR_OP(name, c, X, xi, Y, yi, e) \
+    WASM__BRANCH(name, 2, WASM__TYPE_##c x; WASM__TYPE_##c y; X##c(x, xi); Y##c(y, yi); taken = (e))
+#define WASM__FLT_BR3(n, c, e)                                                            \
+    WASM__SAME_BRANCH(n##_as)                                                             \
+    WASM__SAME_BRANCH(n##_sa)                                                             \
+    WASM__FLT_BR_OP(n##_ss, c, WASM__SLOT_, WASM__W0, WASM__SLOT_, WASM__W1, e)           \
+    WASM__OWN_CODE(WASM__FLT_BR_OP(n##_as, c, WASM__ACC_, 0, WASM__SLOT_, WASM__W1, e)    \
+                   WASM__FLT_BR_OP(n##_sa, c, WASM__SLOT_, WASM__W0, WASM__ACC_, 0, e))
+#define WASM__FLT_BR(n, e, c) WASM__FLT_BR3(b_##c##_##n##_nz, c, e) WASM__FLT_BR3(b_##c##_##n##_z, c, !(e))
 WASM__R_FLT_CMPS(WASM__FLT_BR, f32)
 WASM__R_FLT_CMPS(WASM__FLT_BR, f64)
 #undef WASM__FLT_BR
-#undef WASM__FLT_BR6
+#undef WASM__FLT_BR3
 #undef WASM__FLT_BR_OP
+#undef WASM__SAME_BRANCH
+#undef WASM__BRANCH
+#undef WASM__BRANCH_OP
 
 /* A jump with the addition, move, or constant before it. */
 WASM__OP(add32_brl) {
@@ -162,35 +150,17 @@ WASM__OP(reload) {
     WASM__DISPATCH();
 }
 
-/* Calls callee through wasm__run_call, up slots above fp, to return to next. */
-#define WASM__CALL_OUT(up, next)                                       \
-    do {                                                               \
-        wasm_error_t err_ = callee->is_scalar_host                     \
-                                ? wasm__run_call_scalar_host(rt, cf, callee, (up), (next)) \
-                                : wasm__run_call(rt, cf, callee, (up), (next)); \
-        cf = WASM__TOP_FRAME();                                        \
-        if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();         \
-        if (WASM__UNLIKELY(err_ != WASM_OK)) WASM__TRAP_OP(err_);      \
-        WASM__LOAD_FRAME();                                            \
-        WASM__LOAD_RESULT();                                           \
-        WASM__DISPATCH();                                              \
-    } while (0)
+/* Calls callee, any function, up slots above fp, to return to next. */
+#define WASM__CALL_OUT(up, next) WASM__SHARED_CALL(call_out, WASM__CALL_OUT_BODY, up, next)
 /* Pushes a frame for callee, a function of the running module, up slots above fp, to return to next, or hands
  * the op to the handler of slow if the frame needs more than that. */
 #define WASM__ENTER(up, next, slow)                                                                      \
     do {                                                                                                 \
-        wasm__slot_t* base_ = fp + (up);                                                                 \
+        wasm__slot_t* const base_ = fp + (up);                                                           \
         if (WASM__UNLIKELY(WASM__STACK_STRESS || (size_t)(rt->slots_end - base_) < callee->frame_slots || \
                            cf == rt->last_frame))                                                        \
             WASM__HAND_TO(slow);                                                                         \
-        cf->pc = (next);                                                                                 \
-        cf[1].ret = (next);                                                                              \
-        cf[1].func = callee;                                                                             \
-        cf[1].base = cf->base + (up);                                                                    \
-        cf[1].delta = (up);                                                                              \
-        cf++;                                                                                            \
-        fp = base_;                                                                                      \
-        WASM__START();                                                                                   \
+        WASM__SHARED_CALL(enter, WASM__ENTER_BODY, up, next);                                            \
     } while (0)
 
 #define WASM__CALL_IMPORT(name, up)                      \

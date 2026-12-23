@@ -318,6 +318,51 @@ TEST(test_run_interrupts_a_branch_to_itself) {
     wasm_module_free(m);
     wasm_destroy(&rt);
 }
+
+TEST(test_run_interrupts_a_reference_test_that_repeats) {
+    /* (module
+     *   (func (export "test") (param i32) (local $r anyref)
+     *     (if (local.get 0) (then (local.set $r (ref.i31 (local.get 0)))))
+     *     (loop (br_if 0 (ref.test (ref i31) (local.get $r)))))
+     *   (func (export "cast") (param i32) (local $r anyref)
+     *     (if (local.get 0) (then (local.set $r (ref.i31 (local.get 0)))))
+     *     (loop $l
+     *       (block $b (result (ref i31)) (drop (br_on_cast $b anyref (ref i31) (local.get $r))) (return))
+     *       (drop) (br $l)))) */
+    static const uint8_t bytes[] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x01, 0x7f, 0x00, 0x03, 0x03, 0x02,
+        0x00, 0x00, 0x07, 0x0f, 0x02, 0x04, 0x74, 0x65, 0x73, 0x74, 0x00, 0x00, 0x04, 0x63, 0x61, 0x73, 0x74, 0x00,
+        0x01, 0x0a, 0x3f, 0x02, 0x19, 0x01, 0x01, 0x6e, 0x20, 0x00, 0x04, 0x40, 0x20, 0x00, 0xfb, 0x1c, 0x21, 0x01,
+        0x0b, 0x03, 0x40, 0x20, 0x01, 0xfb, 0x14, 0x6c, 0x0d, 0x00, 0x0b, 0x0b, 0x23, 0x01, 0x01, 0x6e, 0x20, 0x00,
+        0x04, 0x40, 0x20, 0x00, 0xfb, 0x1c, 0x21, 0x01, 0x0b, 0x03, 0x40, 0x02, 0x64, 0x6c, 0x20, 0x01, 0xfb, 0x18,
+        0x01, 0x00, 0x6e, 0x6c, 0x1a, 0x0f, 0x0b, 0x1a, 0x0c, 0x00, 0x0b, 0x0b,
+    };
+    static const char* const names[] = { "test", "cast" };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    size_t i;
+
+    wasm_init(&rt);
+    m = wasm_load(&rt, bytes, sizeof(bytes));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    for (i = 0; m && i < COUNTOF(names); i++) {
+        wasm_test_thread_t thread;
+        wasm_test_thread_start_t start;
+        wasm_value_t arg = wasm_i32(1);
+
+        start.fn = wasm_test_interrupt_later;
+        start.arg = &rt;
+        if (wasm_test_thread_spawn(&thread, &start)) {
+            CHECK(t, wasm_call(m, names[i], &arg, 1, NULL, 0) == WASM_ERR_INTERRUPTED);
+            wasm_test_thread_join(thread);
+            wasm_runtime_cancel(&rt);
+        }
+        arg = wasm_i32(0);
+        WASM_CHECK_OK(t, wasm_call(m, names[i], &arg, 1, NULL, 0));
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
 #endif
 
 /* (module
@@ -1431,6 +1476,7 @@ static const test_case exec_run_cases[] = {
     { "allocator: failing allocations in translation and calls unwind without leaks", test_run_allocation_failures_unwind },
 #if defined(WASM_TEST_THREADS)
     { "interrupt: stops a br_table that branches to itself", test_run_interrupts_a_branch_to_itself },
+    { "interrupt: stops a test of a reference that repeats", test_run_interrupts_a_reference_test_that_repeats },
 #endif
     { "calls: other modules run on their own memory, also through tail calls and tables", test_run_calls_across_modules_switch_memories },
     { "gc: collections find and move the references locals and operands of running frames hold", test_run_collections_find_references_in_frames },

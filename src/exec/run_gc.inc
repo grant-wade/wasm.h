@@ -189,7 +189,7 @@ WASM__OP(get_desc) {
     WASM__OP(name) {                                                                      \
         const uint64_t w = pc[1], ref = (operand);                                        \
         const uint32_t spec = WASM__W1;                                                   \
-        if (WASM__PASSES(kind, spec) != (int)(spec >> 15)) WASM__JUMP(WASM__WI < 0);      \
+        if (WASM__PASSES(kind, spec) != (int)(spec >> 15)) WASM__JUMP(WASM__WI <= 0);      \
         WASM__NEXT(3);                                                                    \
     }
 #define WASM__REF_TESTS(kind)                                                             \
@@ -241,7 +241,7 @@ WASM__OP(b_ref_other) {
     fa = 0;
     sa = 0;
     WASM__CLEAR_VEC();
-    if (passes != (int)(WASM__W1 >> 15)) WASM__JUMP(WASM__WI < 0);
+    if (passes != (int)(WASM__W1 >> 15)) WASM__JUMP(WASM__WI <= 0);
     WASM__NEXT(3);
 }
 #undef WASM__PASSES_OTHER
@@ -277,25 +277,14 @@ WASM__OP(b_desc) {
     fa = 0;
     sa = 0;
     WASM__CLEAR_VEC();
-    if (passes != ((pc[2] & WASM__TEST_INVERT) != 0)) WASM__JUMP(WASM__WI < 0);
+    if (passes != ((pc[2] & WASM__TEST_INVERT) != 0)) WASM__JUMP(WASM__WI <= 0);
     WASM__NEXT(3);
 }
 #undef WASM__TEST_DESCRIPTOR
 
 /* Handles name, an allocation of len words, by calling fn, a wasm__c_op_t that may collect. */
-#define WASM__NEW_SLOW(name, fn, len)                                            \
-    WASM__OP(name) {                                                             \
-        cf->pc = pc + 1;                                                         \
-        rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
-        rt->exec->sp = cf->base + cf->func->num_slots;                           \
-        rt->run_error = fn(rt, fp, pc);                                          \
-        if (WASM__UNLIKELY(rt->run_error != WASM_OK)) WASM__C_OP_STOPPED();      \
-        a = WASM__U((uint16_t)pc[1]);                                            \
-        fa = 0;                                                                  \
-        sa = 0;                                                                  \
-        WASM__CLEAR_VEC();                                                       \
-        WASM__NEXT(len);                                                         \
-    }
+#define WASM__NEW_SLOW(name, fn, len) \
+    WASM__OP(name) { WASM__SHARED_C_OP(new_slow, WASM__NEW_SLOW_BODY, fn, len); }
 #define WASM__FIELD_WORDS (((size_t)(pc[1] >> 48) + 1u) / 2u)
 WASM__NEW_SLOW(new_2_slow, wasm__run_new_slow, 5)
 WASM__NEW_SLOW(new_4_slow, wasm__run_new_slow, 6)
