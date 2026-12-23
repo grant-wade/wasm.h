@@ -611,9 +611,73 @@ TEST(test_calls_keep_references_in_locals_through_collections_and_throws) {
     wasm_destroy(&rt);
 }
 
+static wasm_error_t wasm_test_collect_and_double(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                                 wasm_value_t* results, uint32_t num_results, void* userdata) {
+    (void)num_args;
+    (void)num_results;
+    (void)userdata;
+    wasm_gc_collect(wasm_module_runtime(mod));
+    results[0] = wasm_i32(args[0].of.i32 * 2);
+    return WASM_OK;
+}
+
+/* (import "h" "f" (func $f (param i32) (result i32)))
+ * (func (export "tail") (param anyref) (result i32) (local i64 x num_locals) (return_call $f (i32.const 1234))) */
+TEST(test_tail_call_arguments_leave_references_alone) {
+    static const uint8_t sections[] = {
+        0x01, 0x0B, 0x02, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x6E, 0x01, 0x7F, 0x02, 0x07, 0x01, 0x01, 0x68,
+        0x01, 0x66, 0x00, 0x00, 0x03, 0x02, 0x01, 0x01, 0x07, 0x08, 0x01, 0x04, 0x74, 0x61, 0x69, 0x6C, 0x00, 0x01,
+    };
+    static const uint32_t num_locals[] = { 1, 70000 };
+    size_t i;
+
+    for (i = 0; i < COUNTOF(num_locals); i++) {
+        wasm_builder_t mod = { 0 };
+        wasm_builder_t body = { 0 };
+        wasm_builder_t code = { 0 };
+        wasm_config_t config;
+        wasm_runtime_t rt;
+        wasm_module_t* m;
+
+        emit_leb128_u32(&body, 1);
+        emit_leb128_u32(&body, num_locals[i]);
+        emit(&body, 0x7E);
+        emit(&body, 0x41);
+        emit_leb128_i32(&body, 1234);
+        emit(&body, 0x12);
+        emit(&body, 0x00);
+        emit(&body, 0x0B);
+        emit_leb128_u32(&code, 1);
+        emit_leb128_u32(&code, body.len);
+        emit_bytes(&code, body.buf, body.len);
+        emit_header(&mod);
+        emit_bytes(&mod, sections, sizeof(sections));
+        emit_section(&mod, 10, code.buf, code.len);
+
+        wasm_config_default(&config);
+        config.max_function_locals = 0;
+        config.max_stack_values = 1u << 20;
+        wasm_init_config(&rt, &config);
+        WASM_CHECK_OK(t, wasm_bind_host_func(&rt, "h", "f", "i(i)", wasm_test_collect_and_double, NULL));
+        m = wasm_load(&rt, mod.buf, mod.len);
+        CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+        if (m) {
+            wasm_value_t arg = wasm_ref_null(WASM_TYPE_ANYREF);
+            wasm_value_t result = wasm_i32(0);
+
+            WASM_CHECK_OK(t, wasm_call(m, "tail", &arg, 1, &result, 1));
+            WASM_CHECK_I32(t, result.of.i32, 2468);
+        }
+        wasm_module_free(m);
+        wasm_destroy(&rt);
+    }
+}
+
 static const test_case exec_calls_cases[] = {
     { "tail call: self-recursive return_call reuses the frame", test_tail_call_self_recursion },
     { "tail call: return_call_indirect dispatches through a table", test_tail_call_indirect },
+    { "tail call: arguments of a host function leave the caller's references alone",
+      test_tail_call_arguments_leave_references_alone },
     { "memory: growth by a callee or host is visible to the caller", test_memory_grown_by_callee_or_host_is_visible_to_caller },
     { "calls: recursion reaches the depth limit with fresh locals in every frame", test_calls_reach_the_depth_limit_with_fresh_locals_per_frame },
     { "calls: call_indirect traps on mismatched, null, and out-of-range entries", test_call_indirect_traps_on_mismatched_null_and_out_of_range_entries },

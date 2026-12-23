@@ -194,7 +194,8 @@
 #define WASM__R_CALLS(X)                                                                                  \
     X(call) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
     X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
-/* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
+/* Tail calls with WU slots of arguments from the slot in the lower half; the accumulator holds the operand of the last
+ * two. */
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 /* 128-bit results in W0, low, and the slot after it, from the i64s in W1 and up, the last of four in the next word. */
 #define WASM__R_WIDE_ARITHMETIC(X) X(add128) X(sub128) X(mul_wide_s) X(mul_wide_u)

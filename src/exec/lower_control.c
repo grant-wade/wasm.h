@@ -384,12 +384,7 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     if (is_tail) {
         uint32_t slots = wasm__valtypes_slots(type->params, type->num_params);
 
-        if (is_wide && slots > 0) {
-            wasm__lower_op(t, WASM__R_movn, (uint64_t)base << 32);
-            wasm__lower_word(t, slots);
-            base = 0;
-        }
-        wasm__lower_trap_op(t, tail_ops[kind], wasm__lower_pack(base, 0, slots));
+        wasm__lower_trap_op(t, tail_ops[kind], (uint64_t)base | ((uint64_t)slots << 32));
     } else if (is_wide) {
         wasm__lower_trap_op(t, wide_ops[kind], (uint64_t)base | ((uint64_t)type_idx << 32));
     } else {
