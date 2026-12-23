@@ -54,8 +54,8 @@ static void wasm__lower_free(wasm__lower_t* t) {
     wasm__free(t->allocator, t->catches);
     wasm__free(t->allocator, t->local_slots);
     wasm__free(t->allocator, t->local_uses);
-    wasm__free(t->allocator, t->local_sets);
-    wasm__free(t->allocator, t->loop_ends);
+    wasm__free(t->allocator, t->local_events);
+    wasm__free(t->allocator, t->arms);
     wasm__free(t->allocator, t->init);
     wasm__free(t->allocator, t->init_log);
 }

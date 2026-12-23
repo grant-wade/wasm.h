@@ -17,7 +17,7 @@ enum {
     WASM__E_LOCAL,  /* the local at slot */
     WASM__E_CONST,  /* imm */
     WASM__E_OFFSET, /* slot + imm */
-    WASM__E_SCALED, /* index * scale */
+    WASM__E_SCALED, /* index * scale + imm */
     WASM__E_INDEXED /* slot + index * scale + imm */
 };
 
@@ -103,11 +103,22 @@ typedef struct wasm__ref_test_t {
 
 typedef struct wasm__local_use_t wasm__local_use_t;
 
-/* A local.set or local.tee. */
-typedef struct wasm__local_set_t {
+/* A set or get of a local. */
+typedef struct wasm__local_event_t {
     uint32_t at;
-    uint32_t next; /* index + 1 of the next one of the same local, or 0 */
-} wasm__local_set_t;
+    uint32_t next;    /* index + 1 of the next one of its kind and local, or 0 */
+    uint32_t arm;     /* the innermost arm it is in */
+    uint32_t reach;   /* of a set: the outermost arm whose rest runs after it only */
+    uint32_t step_of; /* of a set to a local plus a small constant: the slot of that local, else WASM__NO_SLOT */
+} wasm__local_event_t;
+
+/* The body, a block, or one of the parts else and catch split a block into. */
+typedef struct wasm__arm_t {
+    uint64_t exits; /* bit n: control may go on from it at the label of the block at depth n, or run off the end of that */
+    uint32_t depth;
+    uint32_t end;  /* offset of the instruction that ends it */
+    int is_block; /* it is all of a block or the body */
+} wasm__arm_t;
 
 /* The op just emitted, while no label follows it, for a later one to absorb. */
 typedef struct wasm__last_op_t {
@@ -159,12 +170,12 @@ typedef struct wasm__lower_t {
     uint32_t* local_slots; /* slot of each local, or NULL if they are the same */
     uint32_t num_local_slots;
     wasm__local_use_t* local_uses; /* by slot, or NULL if no local is forwarded */
-    wasm__local_set_t* local_sets; /* by offset */
-    uint32_t num_local_sets;
-    uint32_t local_sets_cap;
-    uint32_t* loop_ends; /* offset of the end of each loop */
-    uint32_t num_loops;
-    uint32_t loop_ends_cap;
+    wasm__local_event_t* local_events; /* by offset */
+    uint32_t num_local_events;
+    uint32_t local_events_cap;
+    wasm__arm_t* arms; /* by offset */
+    uint32_t num_arms;
+    uint32_t arms_cap;
     uint8_t* init;      /* whether each local has been set on every path to here */
     uint32_t* init_log; /* locals in the order they were set */
     uint32_t num_init;

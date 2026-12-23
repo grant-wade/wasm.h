@@ -105,6 +105,7 @@ typedef struct local_t {
     uint8_t role;
     uint8_t is_pointer; /* of ROLE_NAMED: an address little above a pointer */
     uint32_t depth;     /* of ROLE_NAMED: the labels at its set */
+    uint32_t source;    /* of ROLE_NAMED: the local it was made from, or MAX_LOCALS */
 } local_t;
 
 enum {
@@ -584,6 +585,7 @@ static uint32_t add_local(gen_t* g, uint32_t type, uint8_t role) {
     g->locals[g->num_locals].role = role;
     g->locals[g->num_locals].is_pointer = 0;
     g->locals[g->num_locals].depth = g->num_labels;
+    g->locals[g->num_locals].source = MAX_LOCALS;
     return g->num_locals++;
 }
 
@@ -2150,6 +2152,7 @@ static void name_value(gen_t* g, int depth) {
     }
     local = add_local(g, t, ROLE_NAMED);
     g->locals[local].is_pointer = (uint8_t)is_pointer;
+    g->locals[local].source = is_pointer ? g->pointers[t] : from;
     if (chance(g, 30)) {
         local_op(g, 0x22, local);
         sink(g, t);
@@ -2160,11 +2163,55 @@ static void name_value(gen_t* g, int depth) {
 }
 
 /* Mixes a local into GLOBAL_HASH. */
+static void mix_local(gen_t* g, uint32_t local);
+
+/* Sets the local a named one was made from to a value near it, and reads the named one. */
+static void step(gen_t* g, int depth) {
+    uint32_t found[MAX_LOCALS];
+    uint32_t count = 0;
+    uint32_t local;
+    uint32_t i;
+
+    for (i = 0; i < g->num_locals; i++) {
+        uint32_t source = g->locals[i].source;
+
+        if (g->locals[i].role == ROLE_NAMED && g->locals[i].type <= I64 && source < MAX_LOCALS &&
+            (g->locals[source].role == ROLE_VALUE || g->locals[source].role == ROLE_POINTER))
+            found[count++] = i;
+    }
+    if (count == 0) return;
+    local = found[pick(g, count)];
+    if (g->locals[local].is_pointer) {
+        if (chance(g, 60)) return;
+        local_op(g, 0x20, local);
+        int_const(g, g->locals[local].type, (int64_t)pick(g, 3));
+        int_op(g, g->locals[local].type, 0x6A);
+        local_op(g, 0x21, g->locals[local].source);
+        if (g->memories[0].is_64 != (g->locals[local].type == I64)) return;
+        local_op(g, 0x20, local);
+        op(g, 0x2D);
+        put_memarg(g, 0, 0, pick(g, 20));
+        sink(g, I32);
+        return;
+    }
+    if (chance(g, 30)) mix_local(g, local);
+    local_op(g, 0x20, local);
+    int_const(g, g->locals[local].type, (int64_t)pick(g, 10) - 4);
+    int_op(g, g->locals[local].type, 0x6A + pick(g, 2));
+    local_op(g, 0x21, g->locals[local].source);
+    interrupt(g, depth);
+    if (chance(g, 80)) mix_local(g, local);
+}
+
 static void observe(gen_t* g, int depth) {
     uint32_t local = pick(g, g->num_locals);
 
     (void)depth;
     if (g->locals[local].role == ROLE_HIDDEN || (g->locals[local].role == ROLE_CLOSED && !chance(g, 15))) return;
+    mix_local(g, local);
+}
+
+static void mix_local(gen_t* g, uint32_t local) {
     op_u(g, 0x23, GLOBAL_HASH);
     int_const(g, I64, 5);
     op(g, 0x89);
@@ -3049,6 +3096,7 @@ static const struct {
 } kinds_of_statement[] = {
     { 14, USE_ALL, set_local },
     { 16, USE_ALL, name_value },
+    { 10, USE_ALL, step },
     { 6, USE_ALL, observe },
     { 10, USE_ALL, memory_store },
     { 5, USE_ALL, set_global },

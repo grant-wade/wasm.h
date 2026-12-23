@@ -221,3 +221,32 @@ WASM__MADD(maddd32, uint32_t, 3, pc[2])
 WASM__MADD(maddd64, uint64_t, 3, pc[2])
 #undef WASM__MADD
 #undef WASM__MADD_OP
+
+/* W0 = W1 times the next word + WI. */
+#define WASM__MUL_ADD(name, T, I)                                                 \
+    WASM__OP(name) {                                                              \
+        const uint64_t w = pc[1];                                                 \
+        WASM__U(WASM__W0) = a = (T)((T)(I) * (T)pc[2] + (T)(uint64_t)WASM__WI);   \
+        WASM__NEXT(3);                                                            \
+    }
+WASM__MUL_ADD(mul_add32_s, uint32_t, WASM__U(WASM__W1))
+WASM__MUL_ADD(mul_add32_a, uint32_t, a)
+WASM__MUL_ADD(mul_add64_s, uint64_t, WASM__U(WASM__W1))
+WASM__MUL_ADD(mul_add64_a, uint64_t, a)
+#undef WASM__MUL_ADD
+
+/* W0 = W1, which WI is then added to. */
+WASM__OP(step32) {
+    const uint64_t w = pc[1];
+    const uint64_t x = WASM__U(WASM__W1);
+    WASM__U(WASM__W0) = x;
+    WASM__U(WASM__W1) = a = (uint32_t)(x + (uint64_t)WASM__WI);
+    WASM__NEXT(2);
+}
+WASM__OP(step64) {
+    const uint64_t w = pc[1];
+    const uint64_t x = WASM__U(WASM__W1);
+    WASM__U(WASM__W0) = x;
+    WASM__U(WASM__W1) = a = x + (uint64_t)WASM__WI;
+    WASM__NEXT(2);
+}

@@ -37,7 +37,7 @@ static void wasm__lower_get_local(wasm__lower_t* t, uint32_t slot, uint32_t inde
         wasm__lower_push(t, t->local_uses[slot].value);
         return;
     }
-    if (!t->init[index]) {
+    if (!t->init[index] && !wasm__lower_is_set_once(t, slot)) {
         if (t->zero_start == WASM__NO_SLOT || slot < t->zero_start) t->zero_start = slot;
         if (slot + slots > t->zero_end) t->zero_end = slot + slots;
     }
@@ -69,7 +69,8 @@ static void wasm__lower_set_local(wasm__lower_t* t, uint32_t slot, uint32_t inde
             if (t->stack[i].kind != WASM__E_TEMP && wasm__lower_reads(&t->stack[i], slot))
                 wasm__lower_settle(t, &t->stack[i]);
         }
-        if (v.kind == WASM__E_TEMP && !v.dirty && t->last.kind != WASM__LAST_NONE && t->last.dst == v.slot) {
+        if (wasm__lower_end_copies(t, slot, &v)) {
+        } else if (v.kind == WASM__E_TEMP && !v.dirty && t->last.kind != WASM__LAST_NONE && t->last.dst == v.slot) {
             uint32_t kind = t->last.kind;
             uint64_t* operands = &t->code[t->last.at + 1u];
 
@@ -171,50 +172,70 @@ static void wasm__lower_select(wasm__lower_t* t) {
     wasm__lower_push_temp(t);
 }
 
-/* Tries to leave x op y, for a width of 64 or 32 bits, as an operand no op computes yet; returns 0 if it cannot. */
+/* Adds more to the addend *imm of an operand of 64 or 32 bits; returns 0 if the sum is not a sign-extended 32-bit one. */
+static int wasm__lower_add_imm(int is_64, uint64_t* imm, uint64_t more) {
+    uint64_t sum = *imm + more;
+
+    if (!is_64) sum = (uint64_t)(int64_t)(int32_t)(uint32_t)sum;
+    if (!wasm__lower_fits32(sum)) return 0;
+    *imm = sum;
+    return 1;
+}
+
+/* As wasm__lower_pending_bin, for a sum. */
+static int wasm__lower_pending_sum(wasm__lower_t* t, int is_64, wasm__operand_t base, wasm__operand_t index) {
+    int is_scaled;
+
+    if (base.kind == WASM__E_SCALED && index.kind != WASM__E_SCALED) {
+        wasm__operand_t swap = base;
+
+        base = index;
+        index = swap;
+    }
+    is_scaled = index.kind == WASM__E_SCALED && index.is_64 == is_64;
+    if (!is_scaled && is_64 != t->mem_64) return 0;
+    if (!is_scaled) {
+        if (index.kind != WASM__E_OFFSET || index.is_64 != is_64) {
+            (void)wasm__lower_slot(t, &index);
+            index.imm = 0;
+        }
+        index.index = index.slot;
+        index.scale = 1;
+    }
+    if (base.kind > WASM__E_OFFSET || (base.kind == WASM__E_OFFSET &&
+                                       (base.is_64 != is_64 || !wasm__lower_add_imm(is_64, &index.imm, base.imm))))
+        wasm__lower_settle(t, &base);
+    index.kind = WASM__E_INDEXED;
+    index.slot = base.slot;
+    index.is_64 = (uint8_t)is_64;
+    index.dirty = 0;
+    index.bits = 0;
+    wasm__lower_push(t, index);
+    return 1;
+}
+
+/* Tries to leave x op y, for a width of 64 or 32 bits, as an operand no op computes yet; returns 0, having done nothing,
+ * if it cannot. */
 static int wasm__lower_pending_bin(wasm__lower_t* t, uint32_t bin, int is_64, wasm__operand_t x, wasm__operand_t y) {
     uint64_t imm = y.imm;
 
-    if (y.kind != WASM__E_CONST) {
-        wasm__operand_t base = x;
-        wasm__operand_t index = y;
-        int is_scaled;
-
-        if (bin != WASM__BIN_ADD) return 0;
-        if (base.kind == WASM__E_SCALED && index.kind != WASM__E_SCALED) {
-            base = y;
-            index = x;
-        }
-        is_scaled = index.kind == WASM__E_SCALED && index.is_64 == is_64;
-        if (!is_scaled && is_64 != t->mem_64) return 0;
-        if (base.kind == WASM__E_SCALED || base.kind == WASM__E_INDEXED ||
-            (base.kind == WASM__E_OFFSET && base.is_64 != is_64))
-            wasm__lower_settle(t, &base);
-        if (!is_scaled) {
-            index.index = wasm__lower_slot(t, &index);
-            index.scale = 1;
-        }
-        index.imm = base.kind == WASM__E_OFFSET ? base.imm : 0u;
-        index.kind = WASM__E_INDEXED;
-        index.slot = base.slot;
-        index.is_64 = (uint8_t)is_64;
-        index.dirty = 0;
-        index.bits = 0;
-        wasm__lower_push(t, index);
-        return 1;
-    }
+    if (y.kind != WASM__E_CONST) return bin == WASM__BIN_ADD && wasm__lower_pending_sum(t, is_64, x, y);
     if (bin == WASM__BIN_AND && x.bits > 0 && x.kind <= WASM__E_LOCAL && !x.dirty &&
         (~imm & ((UINT64_C(1) << x.bits) - 1u)) == 0 && (x.kind == WASM__E_LOCAL || x.home == wasm__lower_next_home(t))) {
         wasm__lower_push(t, x);
         return 1;
     }
-    if ((bin == WASM__BIN_MUL || bin == WASM__BIN_SHL) && x.kind <= WASM__E_LOCAL) {
+    if ((bin == WASM__BIN_MUL || bin == WASM__BIN_SHL) &&
+        (x.kind <= WASM__E_LOCAL || (x.kind == WASM__E_OFFSET && x.is_64 == is_64))) {
         uint32_t shift = (uint32_t)imm & (is_64 ? 63u : 31u);
         uint64_t scale = bin == WASM__BIN_MUL ? imm : shift < 16u ? UINT64_C(1) << shift : 0u;
+        uint64_t addend = 0;
 
         if (scale == 0 || scale > 0xFFFFu) return 0;
+        if (x.kind == WASM__E_OFFSET && !wasm__lower_add_imm(is_64, &addend, x.imm * scale)) return 0;
         x.index = x.slot;
         x.scale = (uint16_t)scale;
+        x.imm = addend;
         x.kind = WASM__E_SCALED;
         x.is_64 = (uint8_t)is_64;
         x.dirty = 0;
@@ -224,15 +245,12 @@ static int wasm__lower_pending_bin(wasm__lower_t* t, uint32_t bin, int is_64, wa
     }
     if (bin == WASM__BIN_ADD || bin == WASM__BIN_SUB) {
         if (bin == WASM__BIN_SUB) imm = 0u - imm;
-        if (!wasm__lower_fits32(imm)) return 0;
-        if (x.kind == WASM__E_OFFSET || x.kind == WASM__E_INDEXED) {
-            if (x.is_64 != is_64 || !wasm__lower_fits32(x.imm + imm)) return 0;
-            x.imm += imm;
+        if (x.kind > WASM__E_CONST && x.is_64 == is_64) {
+            if (!wasm__lower_add_imm(is_64, &x.imm, imm)) return 0;
             wasm__lower_push(t, x);
             return 1;
         }
-        if (x.kind == WASM__E_CONST) return 0;
-        if (x.kind == WASM__E_SCALED) wasm__lower_settle(t, &x);
+        if (!wasm__lower_fits32(imm) || x.kind >= WASM__E_CONST) return 0;
         x.kind = WASM__E_OFFSET;
         x.bits = 0;
         x.imm = imm;
