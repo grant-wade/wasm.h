@@ -281,6 +281,9 @@ WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_cla
 /* Sets what a later op may absorb the op wasm__lower_def recorded as; returns 0 if nothing may. */
 WASM_PRIVATE int wasm__lower_set_last(wasm__lower_t* t, uint32_t kind);
 
+/* Returns whether t->load is the last op and gives the base of e, a WASM__E_INDEXED with addresses' width, and no more. */
+WASM_PRIVATE int wasm__lower_loads_base(const wasm__lower_t* t, const wasm__operand_t* e);
+
 /* Drops t->load, which must be the last op, and emits op with operands and the address of the load in the next word, as
  * the instruction that loaded. */
 WASM_PRIVATE void wasm__lower_replace_load(wasm__lower_t* t, uint32_t op, uint64_t operands);

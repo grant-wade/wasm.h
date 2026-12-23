@@ -135,6 +135,29 @@ WASM__LOAD_MADD(ld_madd32, uint32_t, x32, 4u, wasm__load_le32(p))
 WASM__LOAD_MADD(ld_madd64, uint64_t, x64, 8u, wasm__load_le64(p))
 #undef WASM__LOAD_MADD
 
+#define WASM__POINTER_LOAD(name, n, v, T, mode, width, get)                          \
+    WASM__OP(name) {                                                                 \
+        const uint64_t w = pc[1];                                                    \
+        const uint8_t* p;                                                            \
+        T base;                                                                      \
+        uint64_t at;                                                                 \
+        {                                                                            \
+            WASM__EA_##mode(WASM__U(WASM__W1), 0u, 0u, width);                       \
+        }                                                                            \
+        base = (T)get(p);                                                            \
+        at = (T)(base + (T)WASM__U(WASM__W2) * (T)WASM__W3 + (T)(uint64_t)(int64_t)(int32_t)(uint32_t)pc[3]); \
+        if (WASM__UNLIKELY(at > msize - ((pc[3] >> 32) + (n)))) WASM__OUT_OF_BOUNDS_NEXT(); \
+        p = mem + at + (pc[3] >> 32);                                                \
+        WASM__SET_i(WASM__W0, v);                                                    \
+        WASM__NEXT(4);                                                               \
+    }
+#define WASM__POINTER_LOADS(name, n, v)                                              \
+    WASM__POINTER_LOAD(name##_32, n, v, uint32_t, x32, 4u, wasm__load_le32)          \
+    WASM__POINTER_LOAD(name##_64, n, v, uint64_t, x64, 8u, wasm__load_le64)
+WASM__OP_POINTER_LOADS(WASM__POINTER_LOADS)
+#undef WASM__POINTER_LOADS
+#undef WASM__POINTER_LOAD
+
 #define WASM__STORE_OP(name, b, mode, len, n, V, stmt) \
     WASM__OP(name) {                                   \
         const uint64_t w = pc[1];                      \

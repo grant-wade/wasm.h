@@ -24308,6 +24308,11 @@ enum {
     WASM__OP_INT_CMPS(X, u8, 1u, *p) WASM__OP_INT_CMPS(X, u32, 4u, wasm__load_le32(p))                  \
     X(eq, x == y, u64, 8u, wasm__load_le64(p)) X(ne, x != y, u64, 8u, wasm__load_le64(p))
 
+/* Loads at a pointer that a load of an address's width gives from W1 + the next word as above, + W2 * W3 + the signed lower
+ * half of the last word, wrapping, + its upper half. The word after the first is marked with the second load. */
+#define WASM__OP_POINTER_LOADS(X)                                                                          \
+    X(ld_ptr_u8, 1u, *p) X(ld_ptr_u32, 4u, wasm__load_le32(p)) X(ld_ptr_u64, 8u, wasm__load_le64(p))
+
 /* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
  * of a loop's body, which that word's upper half is past where the loop starts. */
 #define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
@@ -24461,6 +24466,7 @@ enum {
 #define WASM__OP_N_V6(n, e, p, T, S) WASM__OP_V6(WASM__OP_NAME, p##n)
 #define WASM__OP_N_BR(n, e, p, T, S) WASM__OP_VBR(WASM__OP_NAME, p##n)
 #define WASM__OP_N_LTEST(n, e, w, b, v) WASM__OP_NAME(b_ld_##w##_##n##_32) WASM__OP_NAME(b_ld_##w##_##n##_64)
+#define WASM__OP_N_LDPTR(n, b, v) WASM__OP_NAME(n##_32) WASM__OP_NAME(n##_64)
 #define WASM__OP_N_COUNT(n, e, p, T, S) WASM__OP_VCOUNT(WASM__OP_NAME, p##n)
 #define WASM__OP_N_FCMP(n, e, c) WASM__OP_V6(WASM__OP_NAME, c##_##n)
 #define WASM__OP_N_FBR(n, e, c) WASM__OP_VFBR(WASM__OP_NAME, b_##c##_##n)
@@ -24484,6 +24490,7 @@ enum {
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i32_, 0, 0)                                \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
     WASM__OP_LOAD_TESTS(WASM__OP_N_LTEST)                                         \
+    WASM__OP_POINTER_LOADS(WASM__OP_N_LDPTR)                                      \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \
@@ -24819,6 +24826,9 @@ WASM_PRIVATE void wasm__lower_def(wasm__lower_t* t, uint32_t slot, wasm__acc_cla
 
 /* Sets what a later op may absorb the op wasm__lower_def recorded as; returns 0 if nothing may. */
 WASM_PRIVATE int wasm__lower_set_last(wasm__lower_t* t, uint32_t kind);
+
+/* Returns whether t->load is the last op and gives the base of e, a WASM__E_INDEXED with addresses' width, and no more. */
+WASM_PRIVATE int wasm__lower_loads_base(const wasm__lower_t* t, const wasm__operand_t* e);
 
 /* Drops t->load, which must be the last op, and emits op with operands and the address of the load in the next word, as
  * the instruction that loaded. */
@@ -25742,6 +25752,12 @@ WASM_PRIVATE void wasm__lower_undo(wasm__lower_t* t) {
     while (t->num_relocs > 0 && t->relocs[t->num_relocs - 1u].word >= t->len) t->num_relocs--;
 }
 
+WASM_PRIVATE int wasm__lower_loads_base(const wasm__lower_t* t, const wasm__operand_t* e) {
+    return t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len && t->load.op.dst == e->slot &&
+           e->slot >= t->num_local_slots && e->index != e->slot && t->load.load == (e->is_64 ? 1u : 0u) &&
+           e->is_64 == t->mem_64;
+}
+
 WASM_PRIVATE void wasm__lower_replace_load(wasm__lower_t* t, uint32_t op, uint64_t operands) {
     uint32_t at = t->at;
 
@@ -25931,9 +25947,7 @@ WASM_PRIVATE void wasm__lower_put(wasm__lower_t* t, const wasm__operand_t* e, ui
         case WASM__E_INDEXED: {
             uint32_t v = (e->is_64 ? 3u : 0u) + wasm__lower_variant(t->acc.i, e->slot, e->index);
 
-            if (t->load.op.kind != WASM__LAST_NONE && t->load.op.at + 2u == t->len && t->load.op.dst == e->slot &&
-                e->slot >= t->num_local_slots && e->index != e->slot && t->load.load == (e->is_64 ? 1u : 0u) &&
-                e->is_64 == t->mem_64) {
+            if (wasm__lower_loads_base(t, e)) {
                 wasm__lower_replace_load(t, e->is_64 ? WASM__OP_ld_madd64 : WASM__OP_ld_madd32,
                                          wasm__lower_pack4(dst, t->load.slot, e->index, e->scale));
                 wasm__lower_word(t, e->imm);
@@ -27844,6 +27858,14 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint
 
         wasm__lower_address_op(t, memory, wasm__lower_use(t, slot, 0), offset, width, 0);
         wasm__lower_op(t, WASM__OP_ld_u32_p + load, wasm__lower_dst(t, e.home));
+    } else if (wasm__lower_is_indexed(t, &e, offset, width) && (load <= 1u || load == 5u) &&
+               wasm__lower_loads_base(t, &e)) {
+        uint32_t to = load == 5u ? WASM__OP_ld_ptr_u8_32 : load == 0 ? WASM__OP_ld_ptr_u32_32 : WASM__OP_ld_ptr_u64_32;
+
+        wasm__lower_replace_load(t, to + (t->mem_64 != 0), wasm__lower_pack4(e.home, t->load.slot, e.index, e.scale));
+        wasm__lower_word(t, (uint32_t)e.imm | (offset << 32));
+        wasm__lower_mark(t, t->at);
+        if (!t->failed) t->offsets[t->num_offsets * 2u - 2u] = t->last.at + 1u;
     } else if (wasm__lower_is_indexed(t, &e, offset, width)) {
         uint32_t to = WASM__OP_ld_u32_x32_ss + load * 6u + (t->mem_64 ? 3u : 0u) +
                       wasm__lower_variant(t->acc.i, e.slot, e.index);
@@ -27856,7 +27878,6 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint
         uint32_t slot;
         uint32_t upper;
         uint32_t mode = wasm__lower_address(t, &e, offset, width, &slot, &upper);
-
         uint32_t base = slot;
 
         slot = slot == WASM__NO_SLOT ? 0u : wasm__lower_use(t, slot, 0);
@@ -32289,6 +32310,14 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
     if (!rt->resume_pc && (rt->run_error == WASM_ERR_OUT_OF_FUEL || rt->run_error == WASM_ERR_INTERRUPTED))  \
         rt->resume_pc = pc;                                                      \
     WASM__LEAVE();
+/* As WASM__OUT_OF_BOUNDS_BODY, for an access marked at the word after the op's first. */
+#define WASM__OUT_OF_BOUNDS_NEXT_BODY                                            \
+    if (mem != rt->memory0->data || msize != wasm__memory_byte_size(rt->memory0)) { \
+        WASM__LOAD_MEMORY();                                                     \
+        WASM__DISPATCH();                                                        \
+    }                                                                            \
+    pc++;                                                                        \
+    WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);
 #define WASM__OUT_OF_BOUNDS_BODY                                                 \
     if (mem != rt->memory0->data || msize != wasm__memory_byte_size(rt->memory0)) { \
         WASM__LOAD_MEMORY();                                                     \
@@ -32308,6 +32337,7 @@ typedef WASM__RUN_CC void (*wasm__handler_t)(WASM__RUN_PARAMS);
 #define WASM__STOP() __attribute__((musttail)) return wasm__run_stop(WASM__RUN_ARGS)
 #define WASM__INTERRUPTED() __attribute__((musttail)) return wasm__run_stop_interrupted(WASM__RUN_ARGS)
 #define WASM__OUT_OF_BOUNDS() __attribute__((musttail)) return wasm__run_out_of_bounds(WASM__RUN_ARGS)
+#define WASM__OUT_OF_BOUNDS_NEXT() __attribute__((musttail)) return wasm__run_out_of_bounds_next(WASM__RUN_ARGS)
 #define WASM__C_OP_STOPPED() __attribute__((musttail)) return wasm__run_c_op_stopped(WASM__RUN_ARGS)
 /* Runs the op at pc with the handler of name, which must come before in the source. */
 #define WASM__HAND_TO(name) __attribute__((musttail)) return wasm__op_##name(WASM__RUN_ARGS)
@@ -32336,6 +32366,10 @@ static WASM__COLD WASM__RUN_CC void wasm__run_out_of_bounds(WASM__RUN_PARAMS) {
     WASM__OUT_OF_BOUNDS_BODY
 }
 
+static WASM__COLD WASM__RUN_CC void wasm__run_out_of_bounds_next(WASM__RUN_PARAMS) {
+    WASM__OUT_OF_BOUNDS_NEXT_BODY
+}
+
 static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
     WASM__C_OP_STOPPED_BODY
 }
@@ -32344,6 +32378,7 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
 #define WASM__STOP() goto stop
 #define WASM__INTERRUPTED() goto interrupted
 #define WASM__OUT_OF_BOUNDS() goto out_of_bounds
+#define WASM__OUT_OF_BOUNDS_NEXT() goto out_of_bounds_next
 #define WASM__C_OP_STOPPED() goto c_op_stopped
 #define WASM__LEAVE() return 0
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
@@ -32461,6 +32496,8 @@ interrupted:                                            \
     WASM__INTERRUPTED_BODY                              \
 out_of_bounds:                                          \
     WASM__OUT_OF_BOUNDS_BODY                            \
+out_of_bounds_next:                                     \
+    WASM__OUT_OF_BOUNDS_NEXT_BODY                       \
 c_op_stopped:                                           \
     WASM__C_OP_STOPPED_BODY
 
@@ -33251,6 +33288,29 @@ WASM__OP_LOAD_TESTS(WASM__LOAD_TESTS)
 WASM__LOAD_MADD(ld_madd32, uint32_t, x32, 4u, wasm__load_le32(p))
 WASM__LOAD_MADD(ld_madd64, uint64_t, x64, 8u, wasm__load_le64(p))
 #undef WASM__LOAD_MADD
+
+#define WASM__POINTER_LOAD(name, n, v, T, mode, width, get)                          \
+    WASM__OP(name) {                                                                 \
+        const uint64_t w = pc[1];                                                    \
+        const uint8_t* p;                                                            \
+        T base;                                                                      \
+        uint64_t at;                                                                 \
+        {                                                                            \
+            WASM__EA_##mode(WASM__U(WASM__W1), 0u, 0u, width);                       \
+        }                                                                            \
+        base = (T)get(p);                                                            \
+        at = (T)(base + (T)WASM__U(WASM__W2) * (T)WASM__W3 + (T)(uint64_t)(int64_t)(int32_t)(uint32_t)pc[3]); \
+        if (WASM__UNLIKELY(at > msize - ((pc[3] >> 32) + (n)))) WASM__OUT_OF_BOUNDS_NEXT(); \
+        p = mem + at + (pc[3] >> 32);                                                \
+        WASM__SET_i(WASM__W0, v);                                                    \
+        WASM__NEXT(4);                                                               \
+    }
+#define WASM__POINTER_LOADS(name, n, v)                                              \
+    WASM__POINTER_LOAD(name##_32, n, v, uint32_t, x32, 4u, wasm__load_le32)          \
+    WASM__POINTER_LOAD(name##_64, n, v, uint64_t, x64, 8u, wasm__load_le64)
+WASM__OP_POINTER_LOADS(WASM__POINTER_LOADS)
+#undef WASM__POINTER_LOADS
+#undef WASM__POINTER_LOAD
 
 #define WASM__STORE_OP(name, b, mode, len, n, V, stmt) \
     WASM__OP(name) {                                   \
@@ -34503,6 +34563,8 @@ interrupted:
     WASM__INTERRUPTED_BODY
 out_of_bounds:
     WASM__OUT_OF_BOUNDS_BODY
+out_of_bounds_next:
+    WASM__OUT_OF_BOUNDS_NEXT_BODY
 c_op_stopped:
     WASM__C_OP_STOPPED_BODY
 }
@@ -34538,11 +34600,13 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__RUN_C_FN
 #undef WASM__C_OP
 #undef WASM__OUT_OF_BOUNDS
+#undef WASM__OUT_OF_BOUNDS_NEXT
 #undef WASM__INTERRUPTED
 #undef WASM__STOP
 #undef WASM__DISPATCH
 #undef WASM__C_OP_STOPPED_BODY
 #undef WASM__OUT_OF_BOUNDS_BODY
+#undef WASM__OUT_OF_BOUNDS_NEXT_BODY
 #undef WASM__INTERRUPTED_BODY
 #undef WASM__STOP_BODY
 #undef WASM__RETURN

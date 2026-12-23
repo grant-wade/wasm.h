@@ -770,6 +770,14 @@ static wasm_error_t wasm__run_grow_n(wasm_runtime_t* rt, wasm__slot_t* fp, const
     if (!rt->resume_pc && (rt->run_error == WASM_ERR_OUT_OF_FUEL || rt->run_error == WASM_ERR_INTERRUPTED))  \
         rt->resume_pc = pc;                                                      \
     WASM__LEAVE();
+/* As WASM__OUT_OF_BOUNDS_BODY, for an access marked at the word after the op's first. */
+#define WASM__OUT_OF_BOUNDS_NEXT_BODY                                            \
+    if (mem != rt->memory0->data || msize != wasm__memory_byte_size(rt->memory0)) { \
+        WASM__LOAD_MEMORY();                                                     \
+        WASM__DISPATCH();                                                        \
+    }                                                                            \
+    pc++;                                                                        \
+    WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);
 #define WASM__OUT_OF_BOUNDS_BODY                                                 \
     if (mem != rt->memory0->data || msize != wasm__memory_byte_size(rt->memory0)) { \
         WASM__LOAD_MEMORY();                                                     \
@@ -789,6 +797,7 @@ typedef WASM__RUN_CC void (*wasm__handler_t)(WASM__RUN_PARAMS);
 #define WASM__STOP() __attribute__((musttail)) return wasm__run_stop(WASM__RUN_ARGS)
 #define WASM__INTERRUPTED() __attribute__((musttail)) return wasm__run_stop_interrupted(WASM__RUN_ARGS)
 #define WASM__OUT_OF_BOUNDS() __attribute__((musttail)) return wasm__run_out_of_bounds(WASM__RUN_ARGS)
+#define WASM__OUT_OF_BOUNDS_NEXT() __attribute__((musttail)) return wasm__run_out_of_bounds_next(WASM__RUN_ARGS)
 #define WASM__C_OP_STOPPED() __attribute__((musttail)) return wasm__run_c_op_stopped(WASM__RUN_ARGS)
 /* Runs the op at pc with the handler of name, which must come before in the source. */
 #define WASM__HAND_TO(name) __attribute__((musttail)) return wasm__op_##name(WASM__RUN_ARGS)
@@ -817,6 +826,10 @@ static WASM__COLD WASM__RUN_CC void wasm__run_out_of_bounds(WASM__RUN_PARAMS) {
     WASM__OUT_OF_BOUNDS_BODY
 }
 
+static WASM__COLD WASM__RUN_CC void wasm__run_out_of_bounds_next(WASM__RUN_PARAMS) {
+    WASM__OUT_OF_BOUNDS_NEXT_BODY
+}
+
 static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
     WASM__C_OP_STOPPED_BODY
 }
@@ -825,6 +838,7 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
 #define WASM__STOP() goto stop
 #define WASM__INTERRUPTED() goto interrupted
 #define WASM__OUT_OF_BOUNDS() goto out_of_bounds
+#define WASM__OUT_OF_BOUNDS_NEXT() goto out_of_bounds_next
 #define WASM__C_OP_STOPPED() goto c_op_stopped
 #define WASM__LEAVE() return 0
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_GOTO
@@ -942,6 +956,8 @@ interrupted:                                            \
     WASM__INTERRUPTED_BODY                              \
 out_of_bounds:                                          \
     WASM__OUT_OF_BOUNDS_BODY                            \
+out_of_bounds_next:                                     \
+    WASM__OUT_OF_BOUNDS_NEXT_BODY                       \
 c_op_stopped:                                           \
     WASM__C_OP_STOPPED_BODY
 
@@ -1057,6 +1073,8 @@ interrupted:
     WASM__INTERRUPTED_BODY
 out_of_bounds:
     WASM__OUT_OF_BOUNDS_BODY
+out_of_bounds_next:
+    WASM__OUT_OF_BOUNDS_NEXT_BODY
 c_op_stopped:
     WASM__C_OP_STOPPED_BODY
 }
@@ -1092,11 +1110,13 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__RUN_C_FN
 #undef WASM__C_OP
 #undef WASM__OUT_OF_BOUNDS
+#undef WASM__OUT_OF_BOUNDS_NEXT
 #undef WASM__INTERRUPTED
 #undef WASM__STOP
 #undef WASM__DISPATCH
 #undef WASM__C_OP_STOPPED_BODY
 #undef WASM__OUT_OF_BOUNDS_BODY
+#undef WASM__OUT_OF_BOUNDS_NEXT_BODY
 #undef WASM__INTERRUPTED_BODY
 #undef WASM__STOP_BODY
 #undef WASM__RETURN

@@ -82,6 +82,11 @@
     WASM__OP_INT_CMPS(X, u8, 1u, *p) WASM__OP_INT_CMPS(X, u32, 4u, wasm__load_le32(p))                  \
     X(eq, x == y, u64, 8u, wasm__load_le64(p)) X(ne, x != y, u64, 8u, wasm__load_le64(p))
 
+/* Loads at a pointer that a load of an address's width gives from W1 + the next word as above, + W2 * W3 + the signed lower
+ * half of the last word, wrapping, + its upper half. The word after the first is marked with the second load. */
+#define WASM__OP_POINTER_LOADS(X)                                                                          \
+    X(ld_ptr_u8, 1u, *p) X(ld_ptr_u32, 4u, wasm__load_le32(p)) X(ld_ptr_u64, 8u, wasm__load_le64(p))
+
 /* count: W0 += the signed lower half of the next word; if W0 then compares to W1, a slot or immediate, goes to the start
  * of a loop's body, which that word's upper half is past where the loop starts. */
 #define WASM__OP_VCOUNT(X, n) X(n##_s) X(n##_i)
@@ -235,6 +240,7 @@
 #define WASM__OP_N_V6(n, e, p, T, S) WASM__OP_V6(WASM__OP_NAME, p##n)
 #define WASM__OP_N_BR(n, e, p, T, S) WASM__OP_VBR(WASM__OP_NAME, p##n)
 #define WASM__OP_N_LTEST(n, e, w, b, v) WASM__OP_NAME(b_ld_##w##_##n##_32) WASM__OP_NAME(b_ld_##w##_##n##_64)
+#define WASM__OP_N_LDPTR(n, b, v) WASM__OP_NAME(n##_32) WASM__OP_NAME(n##_64)
 #define WASM__OP_N_COUNT(n, e, p, T, S) WASM__OP_VCOUNT(WASM__OP_NAME, p##n)
 #define WASM__OP_N_FCMP(n, e, c) WASM__OP_V6(WASM__OP_NAME, c##_##n)
 #define WASM__OP_N_FBR(n, e, c) WASM__OP_VFBR(WASM__OP_NAME, b_##c##_##n)
@@ -258,6 +264,7 @@
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i32_, 0, 0)                                \
     WASM__OP_INT_CMPS(WASM__OP_N_BR, b_i64_, 0, 0)                                \
     WASM__OP_LOAD_TESTS(WASM__OP_N_LTEST)                                         \
+    WASM__OP_POINTER_LOADS(WASM__OP_N_LDPTR)                                      \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count32_, 0, 0)                           \
     WASM__OP_INT_CMPS(WASM__OP_N_COUNT, count64_, 0, 0)                           \
     WASM__OP_FLT_CMPS(WASM__OP_N_FCMP, f32)                                       \

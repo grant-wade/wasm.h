@@ -2236,6 +2236,89 @@ TEST(test_lowering_keeps_traps_of_loads_other_ops_do) {
     }
 }
 
+/* (module (memory 1)
+     (data (i32.const 16) "\00\01\00\00\00\00\00\00\f8\ff\ff\ff\ff\ff\ff\ff\e0\ff\00\00")
+     (data (i32.const 260) "\01\02\03\04\05\06\07\08\09")
+     (func (export "byte") (param $p i32) (param $i i32) (result i32)
+       (i32.load8_u offset=4 (i32.add (i32.load (local.get $p)) (local.get $i))))
+     (func (export "word") (param $p i32) (param $i i32) (result i32)
+       (i32.load offset=4 (i32.add (i32.load offset=8 (local.get $p)) (i32.mul (local.get $i) (i32.const 4)))))
+     (func (export "long") (param $p i32) (param $i i32) (result i32)
+       (i32.wrap_i64 (i64.load (i32.add (i32.add (i32.load (local.get $p)) (i32.const -12)) (i32.mul (local.get $i) (i32.const 8))))))) */
+static const uint8_t wasm_test_pointer_sections[] = {
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F, 0x03, 0x04, 0x03, 0x00, 0x00, 0x00, 0x05, 0x03,
+    0x01, 0x00, 0x01, 0x07, 0x16, 0x03, 0x04, 0x62, 0x79, 0x74, 0x65, 0x00, 0x00, 0x04, 0x77, 0x6F, 0x72,
+    0x64, 0x00, 0x01, 0x04, 0x6C, 0x6F, 0x6E, 0x67, 0x00, 0x02, 0x0A, 0x35, 0x03, 0x0D, 0x00, 0x20, 0x00,
+    0x28, 0x02, 0x00, 0x20, 0x01, 0x6A, 0x2D, 0x00, 0x04, 0x0B, 0x10, 0x00, 0x20, 0x00, 0x28, 0x02, 0x08,
+    0x20, 0x01, 0x41, 0x04, 0x6C, 0x6A, 0x28, 0x02, 0x04, 0x0B, 0x14, 0x00, 0x20, 0x00, 0x28, 0x02, 0x00,
+    0x41, 0x74, 0x6A, 0x20, 0x01, 0x41, 0x08, 0x6C, 0x6A, 0x29, 0x03, 0x00, 0xA7, 0x0B, 0x0B, 0x29, 0x02,
+    0x00, 0x41, 0x10, 0x0B, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xE0, 0xFF, 0x00, 0x00, 0x00, 0x41, 0x84, 0x02, 0x0B, 0x09, 0x01, 0x02, 0x03,
+    0x04, 0x05, 0x06, 0x07, 0x08, 0x09
+};
+/* The same with i64 for the addresses and results. */
+static const uint8_t wasm_test_pointer64_sections[] = {
+    0x01, 0x07, 0x01, 0x60, 0x02, 0x7E, 0x7E, 0x01, 0x7E, 0x03, 0x04, 0x03, 0x00, 0x00, 0x00, 0x05, 0x03,
+    0x01, 0x04, 0x01, 0x07, 0x16, 0x03, 0x04, 0x62, 0x79, 0x74, 0x65, 0x00, 0x00, 0x04, 0x77, 0x6F, 0x72,
+    0x64, 0x00, 0x01, 0x04, 0x6C, 0x6F, 0x6E, 0x67, 0x00, 0x02, 0x0A, 0x35, 0x03, 0x0D, 0x00, 0x20, 0x00,
+    0x29, 0x03, 0x00, 0x20, 0x01, 0x7C, 0x31, 0x00, 0x04, 0x0B, 0x11, 0x00, 0x20, 0x00, 0x29, 0x03, 0x08,
+    0x20, 0x01, 0x42, 0x04, 0x7E, 0x7C, 0x28, 0x02, 0x04, 0xAD, 0x0B, 0x13, 0x00, 0x20, 0x00, 0x29, 0x03,
+    0x00, 0x42, 0x74, 0x7C, 0x20, 0x01, 0x42, 0x08, 0x7E, 0x7C, 0x29, 0x03, 0x00, 0x0B, 0x0B, 0x29, 0x02,
+    0x00, 0x42, 0x10, 0x0B, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xE0, 0xFF, 0x00, 0x00, 0x00, 0x42, 0x84, 0x02, 0x0B, 0x09, 0x01, 0x02, 0x03,
+    0x04, 0x05, 0x06, 0x07, 0x08, 0x09
+};
+
+/* A load through a pointer just loaded traps at the one of the two that is out of bounds. */
+TEST(test_lowering_keeps_traps_of_loads_through_pointers) {
+    static const struct {
+        const char* name;
+        int32_t address;
+        int32_t index;
+        int32_t result;
+        uint32_t trap_at; /* offset of the load that traps, or 0 */
+    } cases[] = {
+        { "byte", 16, 1, 2, 0 },     { "byte", 16, 0, 1, 0 },  { "byte", 65529, 1, 0, 0 }, { "byte", 65536, 0, 0, 2 },
+        { "byte", -8, 0, 0, 2 },     { "byte", 0, -1, 0, 8 },  { "word", 8, 0, 0x04030201, 0 },
+        { "word", 65532, 0, 0, 2 },  { "word", 16, 0, 0, 11 }, { "word", 24, 6, 0, 0 },
+        { "word", 24, 7, 0, 11 },    { "long", 65536, 0, 0, 2 }, { "long", 0, 0, 0, 14 },
+    };
+    size_t i;
+    int k;
+
+    for (k = 0; k < 2; k++) {
+        wasm_runtime_t rt;
+        wasm_module_t* m;
+
+        wasm_init(&rt);
+        m = k ? wasm_test_load_sections(&rt, wasm_test_pointer64_sections, sizeof(wasm_test_pointer64_sections))
+              : wasm_test_load_sections(&rt, wasm_test_pointer_sections, sizeof(wasm_test_pointer_sections));
+        CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+        for (i = 0; m && i < COUNTOF(cases); i++) {
+            /* Near the end of memory a pointer of 64 bits does not fit where one of 32 does. */
+            int32_t address = k && cases[i].address == 65529 ? 65528 : cases[i].address;
+            wasm_value_t args[2];
+            wasm_value_t result = wasm_i32(0);
+            uint32_t offset = 0;
+            wasm_error_t err;
+
+            args[0] = k ? wasm_i64(address) : wasm_i32(address);
+            args[1] = k ? wasm_i64(cases[i].index) : wasm_i32(cases[i].index);
+            err = wasm_call(m, cases[i].name, args, 2, &result, 1);
+            if (cases[i].trap_at == 0) {
+                WASM_CHECK_OK(t, err);
+                WASM_CHECK_I64(t, k ? result.of.i64 : result.of.i32, cases[i].result);
+                continue;
+            }
+            CHECK_MSG(t, err == WASM_ERR_OUT_OF_BOUNDS, "case %u: %s", (unsigned)i, wasm_error_string(err));
+            WASM_CHECK_OK(t, wasm_runtime_call_frame(&rt, 0, NULL, NULL, &offset));
+            WASM_CHECK_I32(t, offset, cases[i].trap_at);
+        }
+        wasm_module_free(m);
+        wasm_destroy(&rt);
+    }
+}
+
 static const test_case exec_translate_cases[] = {
     { "0xFC immediates are skipped while scanning dead branches", test_prefixed_opcode_in_dead_branch },
     { "loader: control-target scan accepts signed i32.const encodings", test_control_target_scan_accepts_signed_i32_const_leb },
@@ -2252,6 +2335,7 @@ static const test_case exec_translate_cases[] = {
     { "translation: counting loops stop where they start", test_counting_loops_stop_where_they_start },
     { "translation: counting loops keep what they compare", test_counting_loops_keep_what_they_compare },
     { "translation: loads that branches and sums do trap as others", test_lowering_keeps_traps_of_loads_other_ops_do },
+    { "translation: loads through loaded pointers trap at the right one", test_lowering_keeps_traps_of_loads_through_pointers },
     { "translation: a local set below hundreds of pending reads leaves them alone", test_lowering_keeps_pending_operands_of_deep_stacks },
     { "translation: frames of more than 65536 slots run every kind of instruction", test_lowering_runs_wide_frames },
 };

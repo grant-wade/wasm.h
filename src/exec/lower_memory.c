@@ -70,6 +70,14 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint
 
         wasm__lower_address_op(t, memory, wasm__lower_use(t, slot, 0), offset, width, 0);
         wasm__lower_op(t, WASM__OP_ld_u32_p + load, wasm__lower_dst(t, e.home));
+    } else if (wasm__lower_is_indexed(t, &e, offset, width) && (load <= 1u || load == 5u) &&
+               wasm__lower_loads_base(t, &e)) {
+        uint32_t to = load == 5u ? WASM__OP_ld_ptr_u8_32 : load == 0 ? WASM__OP_ld_ptr_u32_32 : WASM__OP_ld_ptr_u64_32;
+
+        wasm__lower_replace_load(t, to + (t->mem_64 != 0), wasm__lower_pack4(e.home, t->load.slot, e.index, e.scale));
+        wasm__lower_word(t, (uint32_t)e.imm | (offset << 32));
+        wasm__lower_mark(t, t->at);
+        if (!t->failed) t->offsets[t->num_offsets * 2u - 2u] = t->last.at + 1u;
     } else if (wasm__lower_is_indexed(t, &e, offset, width)) {
         uint32_t to = WASM__OP_ld_u32_x32_ss + load * 6u + (t->mem_64 ? 3u : 0u) +
                       wasm__lower_variant(t->acc.i, e.slot, e.index);
@@ -82,7 +90,6 @@ static void wasm__lower_load(wasm__lower_t* t, uint8_t op, uint32_t memory, uint
         uint32_t slot;
         uint32_t upper;
         uint32_t mode = wasm__lower_address(t, &e, offset, width, &slot, &upper);
-
         uint32_t base = slot;
 
         slot = slot == WASM__NO_SLOT ? 0u : wasm__lower_use(t, slot, 0);
