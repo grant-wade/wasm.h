@@ -723,6 +723,7 @@ WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t 
     t.mem_64 = memory && memory->is_64;
     t.mem_bytes = memory ? memory->pages * (uint64_t)wasm__memory_page_size(memory) : 0u;
     err = wasm__lower_body(&t, type);
+    if (err == WASM_OK) wasm__lower_order_catches(&t);
     if (err == WASM_OK) wasm__lower_thread_jumps(&t);
     maps = (uint32_t*)wasm__lower_copy(t.allocator, info->maps, (size_t)info->num_maps * 2u, sizeof(uint32_t), &failed);
     map_refs = (uint32_t*)wasm__lower_copy(t.allocator, info->map_refs, (size_t)info->num_map_refs * 2u, sizeof(uint32_t),
@@ -876,13 +877,22 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const was
 
 WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const wasm__code_t* pc, uint32_t from) {
     uint32_t at = pc > func->ops ? (uint32_t)(pc - func->ops) - 1u : 0u;
+    uint32_t hi = func->num_catches;
     uint32_t i = from;
 
+    while (i < hi) {
+        uint32_t mid = i + (hi - i) / 2u;
+
+        if (func->catches[mid].end <= at)
+            i = mid + 1u;
+        else
+            hi = mid;
+    }
     while (i < func->num_catches) {
         const wasm__catch_t* clause = &func->catches[i];
 
-        if (at < clause->start || at >= clause->end)
-            i++;
+        if (at < clause->start)
+            i = clause->next;
         else if (clause->kind == WASM__CATCH_DELEGATE)
             i = clause->target;
         else

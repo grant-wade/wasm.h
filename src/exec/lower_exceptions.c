@@ -1,5 +1,6 @@
 #include "lower_exceptions.h"
 #include "lower_control.h"
+#include "../internal/alloc.h"
 #include "../module.h"
 #include "../types/canonical.h"
 
@@ -43,6 +44,7 @@ static wasm__catch_t* wasm__lower_add_catch(wasm__lower_t* t, uint32_t start, ui
     clause->tag = tag;
     clause->slot = 0;
     clause->target = 0;
+    clause->next = 0;
     return clause;
 }
 
@@ -102,6 +104,70 @@ WASM_PRIVATE void wasm__lower_end_covered(wasm__lower_t* t, wasm__block_t* block
         clause->target = target->delegates;
         target->delegates = t->num_catches;
     }
+}
+
+/* Sorts catches by end, keeping the order of equal ones, with their positions before that in next. Returns 0 if they
+ * were in order. */
+static int wasm__lower_sort_catches(wasm__lower_t* t) {
+    wasm__catch_t* from = t->catches;
+    wasm__catch_t* to;
+    uint32_t count = t->num_catches;
+    uint32_t width;
+    uint32_t i;
+
+    for (i = 1; i < count && from[i - 1u].end <= from[i].end; i++) {
+    }
+    if (i >= count) return 0;
+    to = (wasm__catch_t*)wasm__malloc_array(t->allocator, t->catches_cap, sizeof(*to));
+    if (!to) {
+        t->failed = 1;
+        return 0;
+    }
+    for (i = 0; i < count; i++) from[i].next = i;
+    for (width = 1; width < count; width *= 2u) {
+        wasm__catch_t* sorted = to;
+
+        for (i = 0; i < count; i += width * 2u) {
+            uint32_t mid = count - i < width ? count : i + width;
+            uint32_t end = count - i < width * 2u ? count : i + width * 2u;
+            uint32_t x = i;
+            uint32_t y = mid;
+            uint32_t k;
+
+            for (k = i; k < end; k++) to[k] = y >= end || (x < mid && from[x].end <= from[y].end) ? from[x++] : from[y++];
+        }
+        to = from;
+        from = sorted;
+    }
+    wasm__free(t->allocator, to);
+    t->catches = from;
+    return 1;
+}
+
+WASM_PRIVATE void wasm__lower_order_catches(wasm__lower_t* t) {
+    uint32_t count = t->num_catches;
+    uint32_t* before = NULL; /* position of each clause before sorting, if that moved any */
+    uint32_t i;
+
+    if (count > 1u && wasm__lower_sort_catches(t)) {
+        before = (uint32_t*)wasm__malloc_array(t->allocator, count, sizeof(*before));
+        if (!before) t->failed = 1;
+    }
+    if (t->failed) return;
+    for (i = count; i-- > 0;) {
+        wasm__catch_t* clause = &t->catches[i];
+        uint32_t next = i + 1u;
+
+        if (before) before[i] = clause->next;
+        while (next < count && (t->catches[next].start > clause->start || t->catches[next].end < clause->end))
+            next = t->catches[next].next;
+        clause->next = next;
+        if (before && clause->kind == WASM__CATCH_DELEGATE) {
+            while (next < count && before[next] < clause->target) next = t->catches[next].next;
+            clause->target = next;
+        }
+    }
+    wasm__free(t->allocator, before);
 }
 
 WASM_PRIVATE void wasm__lower_land(wasm__lower_t* t, wasm__block_t* block) {

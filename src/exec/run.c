@@ -546,6 +546,20 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
         WASM__NEXT(len);                                                         \
     }
 
+/* As WASM__C_OP, for an op after which another frame goes on, or this one at another op. */
+#define WASM__FRAME_OP(name, fn)                                                 \
+    WASM__OP(name) {                                                             \
+        cf->pc = pc + 1;                                                         \
+        rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
+        rt->exec->sp = cf->base + cf->func->num_slots;                           \
+        rt->run_error = fn(rt, fp, pc);                                          \
+        cf = WASM__TOP_FRAME();                                                  \
+        if (WASM__UNLIKELY(rt->run_error != WASM__ERR_RESUME_FRAME)) WASM__C_OP_STOPPED(); \
+        wasm__run_sync(rt);                                                      \
+        WASM__LOAD_FRAME();                                                      \
+        WASM__DISPATCH();                                                        \
+    }
+
 /* Bodies of the handlers that end or retry an op. */
 #define WASM__STOP_BODY                                                          \
     cf->pc = pc + 1;                                                             \
@@ -756,6 +770,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__HAND_TO
 #undef WASM__LEAVE
 #undef WASM__C_OP_STOPPED
+#undef WASM__FRAME_OP
 #undef WASM__C_OP
 #undef WASM__OUT_OF_BOUNDS
 #undef WASM__INTERRUPTED

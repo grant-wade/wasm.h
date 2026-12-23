@@ -1929,6 +1929,7 @@ typedef struct wasm__catch_t {
     uint32_t tag;    /* index of the tag it catches, if its kind names one */
     uint32_t slot;   /* slot of the frame where the values it passes on start */
     uint32_t target; /* word of ops that runs next, or for a delegate the position in catches to go on from */
+    uint32_t next;   /* position of the next clause that covers all it covers, or num_catches */
 } wasm__catch_t;
 #else
 typedef uint32_t wasm__code_t;
@@ -1956,7 +1957,7 @@ struct wasm_func_t {
     uint32_t num_op_offsets;
     wasm__reloc_t* relocs;
     uint32_t num_relocs;
-    wasm__catch_t* catches; /* clauses of its try blocks, inner blocks first */
+    wasm__catch_t* catches; /* clauses of its try blocks by the end of what they cover, inner blocks first */
     uint32_t num_catches;
     uint32_t num_held;  /* slots of its frame for exceptions that legacy catch clauses hold, by nesting: a
                            wasm__exception_object_t* or 0 */
@@ -25751,6 +25752,9 @@ WASM_PRIVATE void wasm__lower_end_covered(wasm__lower_t* t, wasm__block_t* block
 /* Makes the clauses that branch to the end of block land here. */
 WASM_PRIVATE void wasm__lower_land(wasm__lower_t* t, wasm__block_t* block);
 
+/* Puts the clauses of the translated body in the order wasm_func_t has them. */
+WASM_PRIVATE void wasm__lower_order_catches(wasm__lower_t* t);
+
 /* Returns whether a branch to block's label leaves legacy catch clauses that may hold their exceptions. */
 WASM_PRIVATE int wasm__lower_leaves_held(const wasm__lower_t* t, const wasm__block_t* block);
 
@@ -26540,6 +26544,7 @@ WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t 
     t.mem_64 = memory && memory->is_64;
     t.mem_bytes = memory ? memory->pages * (uint64_t)wasm__memory_page_size(memory) : 0u;
     err = wasm__lower_body(&t, type);
+    if (err == WASM_OK) wasm__lower_order_catches(&t);
     if (err == WASM_OK) wasm__lower_thread_jumps(&t);
     maps = (uint32_t*)wasm__lower_copy(t.allocator, info->maps, (size_t)info->num_maps * 2u, sizeof(uint32_t), &failed);
     map_refs = (uint32_t*)wasm__lower_copy(t.allocator, info->map_refs, (size_t)info->num_map_refs * 2u, sizeof(uint32_t),
@@ -26693,13 +26698,22 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const was
 
 WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const wasm__code_t* pc, uint32_t from) {
     uint32_t at = pc > func->ops ? (uint32_t)(pc - func->ops) - 1u : 0u;
+    uint32_t hi = func->num_catches;
     uint32_t i = from;
 
+    while (i < hi) {
+        uint32_t mid = i + (hi - i) / 2u;
+
+        if (func->catches[mid].end <= at)
+            i = mid + 1u;
+        else
+            hi = mid;
+    }
     while (i < func->num_catches) {
         const wasm__catch_t* clause = &func->catches[i];
 
-        if (at < clause->start || at >= clause->end)
-            i++;
+        if (at < clause->start)
+            i = clause->next;
         else if (clause->kind == WASM__CATCH_DELEGATE)
             i = clause->target;
         else
@@ -28136,6 +28150,7 @@ WASM_PRIVATE void wasm__lower_bulk(wasm__lower_t* t, uint8_t op, uint32_t subop)
 
 
 
+
 #if WASM_REGISTER_VM
 
 static uint32_t wasm__lower_held_slot(const wasm__lower_t* t, uint32_t depth) {
@@ -28176,6 +28191,7 @@ static wasm__catch_t* wasm__lower_add_catch(wasm__lower_t* t, uint32_t start, ui
     clause->tag = tag;
     clause->slot = 0;
     clause->target = 0;
+    clause->next = 0;
     return clause;
 }
 
@@ -28235,6 +28251,70 @@ WASM_PRIVATE void wasm__lower_end_covered(wasm__lower_t* t, wasm__block_t* block
         clause->target = target->delegates;
         target->delegates = t->num_catches;
     }
+}
+
+/* Sorts catches by end, keeping the order of equal ones, with their positions before that in next. Returns 0 if they
+ * were in order. */
+static int wasm__lower_sort_catches(wasm__lower_t* t) {
+    wasm__catch_t* from = t->catches;
+    wasm__catch_t* to;
+    uint32_t count = t->num_catches;
+    uint32_t width;
+    uint32_t i;
+
+    for (i = 1; i < count && from[i - 1u].end <= from[i].end; i++) {
+    }
+    if (i >= count) return 0;
+    to = (wasm__catch_t*)wasm__malloc_array(t->allocator, t->catches_cap, sizeof(*to));
+    if (!to) {
+        t->failed = 1;
+        return 0;
+    }
+    for (i = 0; i < count; i++) from[i].next = i;
+    for (width = 1; width < count; width *= 2u) {
+        wasm__catch_t* sorted = to;
+
+        for (i = 0; i < count; i += width * 2u) {
+            uint32_t mid = count - i < width ? count : i + width;
+            uint32_t end = count - i < width * 2u ? count : i + width * 2u;
+            uint32_t x = i;
+            uint32_t y = mid;
+            uint32_t k;
+
+            for (k = i; k < end; k++) to[k] = y >= end || (x < mid && from[x].end <= from[y].end) ? from[x++] : from[y++];
+        }
+        to = from;
+        from = sorted;
+    }
+    wasm__free(t->allocator, to);
+    t->catches = from;
+    return 1;
+}
+
+WASM_PRIVATE void wasm__lower_order_catches(wasm__lower_t* t) {
+    uint32_t count = t->num_catches;
+    uint32_t* before = NULL; /* position of each clause before sorting, if that moved any */
+    uint32_t i;
+
+    if (count > 1u && wasm__lower_sort_catches(t)) {
+        before = (uint32_t*)wasm__malloc_array(t->allocator, count, sizeof(*before));
+        if (!before) t->failed = 1;
+    }
+    if (t->failed) return;
+    for (i = count; i-- > 0;) {
+        wasm__catch_t* clause = &t->catches[i];
+        uint32_t next = i + 1u;
+
+        if (before) before[i] = clause->next;
+        while (next < count && (t->catches[next].start > clause->start || t->catches[next].end < clause->end))
+            next = t->catches[next].next;
+        clause->next = next;
+        if (before && clause->kind == WASM__CATCH_DELEGATE) {
+            while (next < count && before[next] < clause->target) next = t->catches[next].next;
+            clause->target = next;
+        }
+    }
+    wasm__free(t->allocator, before);
 }
 
 WASM_PRIVATE void wasm__lower_land(wasm__lower_t* t, wasm__block_t* block) {
@@ -34204,6 +34284,20 @@ static wasm_error_t wasm__run_grow(wasm_runtime_t* rt, wasm__slot_t* fp, const u
         WASM__NEXT(len);                                                         \
     }
 
+/* As WASM__C_OP, for an op after which another frame goes on, or this one at another op. */
+#define WASM__FRAME_OP(name, fn)                                                 \
+    WASM__OP(name) {                                                             \
+        cf->pc = pc + 1;                                                         \
+        rt->exec->call_frame_sp = (uint32_t)(cf - rt->exec->call_frames) + 1u;   \
+        rt->exec->sp = cf->base + cf->func->num_slots;                           \
+        rt->run_error = fn(rt, fp, pc);                                          \
+        cf = WASM__TOP_FRAME();                                                  \
+        if (WASM__UNLIKELY(rt->run_error != WASM__ERR_RESUME_FRAME)) WASM__C_OP_STOPPED(); \
+        wasm__run_sync(rt);                                                      \
+        WASM__LOAD_FRAME();                                                      \
+        WASM__DISPATCH();                                                        \
+    }
+
 /* Bodies of the handlers that end or retry an op. */
 #define WASM__STOP_BODY                                                          \
     cf->pc = pc + 1;                                                             \
@@ -35088,9 +35182,9 @@ WASM__R_COPY_SIZES(WASM__ZERO_N, zero64_, uint64_t)
 /* BEGIN src/exec/run_exceptions.inc */
 /* Handlers of the exception instructions. */
 
-WASM__C_OP(throw, wasm__exn_run_throw, 3)
-WASM__C_OP(rethrow, wasm__exn_run_rethrow, 2)
-WASM__C_OP(throw_ref, wasm__exn_run_throw_ref, 2)
+WASM__FRAME_OP(throw, wasm__exn_run_throw)
+WASM__FRAME_OP(rethrow, wasm__exn_run_rethrow)
+WASM__FRAME_OP(throw_ref, wasm__exn_run_throw_ref)
 WASM__OP(exn_drop) {
     const uint64_t w = pc[1];
     wasm__exn_drop_held(rt, &fp[WASM__WU], (uint32_t)w);
@@ -35103,11 +35197,11 @@ WASM__OP(exn_drop) {
 
 WASM__C_OP(cont_new, wasm__cont_run_new, 2)
 WASM__C_OP(cont_bind, wasm__cont_run_bind, 3)
-WASM__C_OP(suspend, wasm__cont_run_suspend, 3)
-WASM__C_OP(cont_switch, wasm__cont_run_switch, 3)
-WASM__C_OP(resume, wasm__cont_run_resume, 3)
-WASM__C_OP(resume_throw, wasm__cont_run_resume_throw, 3)
-WASM__C_OP(resume_throw_ref, wasm__cont_run_resume_throw_ref, 3)
+WASM__FRAME_OP(suspend, wasm__cont_run_suspend)
+WASM__FRAME_OP(cont_switch, wasm__cont_run_switch)
+WASM__FRAME_OP(resume, wasm__cont_run_resume)
+WASM__FRAME_OP(resume_throw, wasm__cont_run_resume_throw)
+WASM__FRAME_OP(resume_throw_ref, wasm__cont_run_resume_throw_ref)
 /* cf is below the frame that returned. */
 WASM__OP(cont_exit) {
     wasm__cont_finish(rt, cf[1].func->result_slots);
@@ -35186,6 +35280,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
 #undef WASM__HAND_TO
 #undef WASM__LEAVE
 #undef WASM__C_OP_STOPPED
+#undef WASM__FRAME_OP
 #undef WASM__C_OP
 #undef WASM__OUT_OF_BOUNDS
 #undef WASM__INTERRUPTED

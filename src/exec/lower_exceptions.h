@@ -14,6 +14,9 @@ WASM_PRIVATE void wasm__lower_end_covered(wasm__lower_t* t, wasm__block_t* block
 /* Makes the clauses that branch to the end of block land here. */
 WASM_PRIVATE void wasm__lower_land(wasm__lower_t* t, wasm__block_t* block);
 
+/* Puts the clauses of the translated body in the order wasm_func_t has them. */
+WASM_PRIVATE void wasm__lower_order_catches(wasm__lower_t* t);
+
 /* Returns whether a branch to block's label leaves legacy catch clauses that may hold their exceptions. */
 WASM_PRIVATE int wasm__lower_leaves_held(const wasm__lower_t* t, const wasm__block_t* block);
 

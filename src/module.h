@@ -23,6 +23,7 @@ typedef struct wasm__catch_t {
     uint32_t tag;    /* index of the tag it catches, if its kind names one */
     uint32_t slot;   /* slot of the frame where the values it passes on start */
     uint32_t target; /* word of ops that runs next, or for a delegate the position in catches to go on from */
+    uint32_t next;   /* position of the next clause that covers all it covers, or num_catches */
 } wasm__catch_t;
 #else
 typedef uint32_t wasm__code_t;
@@ -50,7 +51,7 @@ struct wasm_func_t {
     uint32_t num_op_offsets;
     wasm__reloc_t* relocs;
     uint32_t num_relocs;
-    wasm__catch_t* catches; /* clauses of its try blocks, inner blocks first */
+    wasm__catch_t* catches; /* clauses of its try blocks by the end of what they cover, inner blocks first */
     uint32_t num_catches;
     uint32_t num_held;  /* slots of its frame for exceptions that legacy catch clauses hold, by nesting: a
                            wasm__exception_object_t* or 0 */
