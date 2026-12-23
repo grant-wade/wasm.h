@@ -10,14 +10,6 @@
 
 #define WASM__NO_SLOT UINT32_MAX
 
-/* Whether t computes every operand into its own slot at once and leaves out accumulators, fused ops, known bits, and
- * jump threading, for tests to compare with. */
-#ifdef WASM_PLAIN_TRANSLATION
-#define WASM__IS_PLAIN(t) ((t)->mod->rt->translates_plainly)
-#else
-#define WASM__IS_PLAIN(t) 0
-#endif
-
 /* What an operand stands for until an op needs it in its own slot; the kinds after WASM__E_CONST are values no op
  * has computed yet. */
 enum {
@@ -177,6 +169,17 @@ typedef struct wasm__lower_t {
     int is_done;
     int failed;           /* out of memory */
 } wasm__lower_t;
+
+/* Returns whether to compute every operand into its own slot at once and leave out accumulators, fused ops, known bits,
+ * and jump threading. */
+WASM_INLINE int wasm__lower_plainly(const wasm__lower_t* t) {
+#ifdef WASM_PLAIN_TRANSLATION
+    return t->mod->rt->translates_plainly;
+#else
+    (void)t;
+    return 0;
+#endif
+}
 
 /* Translates the body of t->func, of type type; the caller sets t's allocator, mod, func, info, is_metered, mem_64, and
  * mem_bytes, and the rest is zero. */

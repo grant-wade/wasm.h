@@ -448,7 +448,7 @@ static void wasm__lower_block(wasm__lower_t* t, uint8_t op) {
         wasm__lower_open(t, op, &type);
         return;
     }
-    if (*t->r.ptr == 0x0C && type.param_arity == 0 && !t->is_metered && !WASM__IS_PLAIN(t)) {
+    if (*t->r.ptr == 0x0C && type.param_arity == 0 && !t->is_metered && !wasm__lower_plainly(t)) {
         wasm__reader_t next = t->r;
         uint32_t depth;
 
@@ -591,7 +591,7 @@ WASM_PRIVATE void wasm__lower_thread_jumps(wasm__lower_t* t) {
     uint32_t i;
     uint32_t j;
 
-    if (t->failed || WASM__IS_PLAIN(t)) return;
+    if (t->failed || wasm__lower_plainly(t)) return;
     for (i = 0; i < t->num_branches; i += 2u) {
         uint32_t word = t->branches[i];
         uint32_t base = t->branches[i + 1u];

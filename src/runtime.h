@@ -99,7 +99,7 @@ struct wasm_runtime_t {
     uint64_t features;
     int lazy_validation;
 #ifdef WASM_PLAIN_TRANSLATION
-    int translates_plainly; /* see WASM__IS_PLAIN; tests set it before loading modules */
+    int translates_plainly; /* see wasm__lower_plainly; set before loading modules */
 #endif
     uint32_t max_function_locals;
     uint64_t max_memory_bytes;
