@@ -673,8 +673,18 @@ static void add_spectest(const spec_env_t* env, const char* wast, const char* ou
     free(lock);
 }
 
-/* Runs the execution fuzzer's harness over the seed corpus, so its paths are exercised without libFuzzer. */
-static void fuzz_corpus_replay(target_t* header) {
+static void add_fuzz_sources(target_t* t) {
+    cbuild_add_source(ctx, t, "test/fuzz/exec.c");
+    cbuild_add_source(ctx, t, "test/fuzz/gen.c");
+}
+
+/* Checks generated modules, and those of the seed corpus of wasm_exec_fuzzer. */
+static void fuzz_tests(target_t* header) {
+    target_t* fuzz = native_executable("wasm_fuzz", "test/fuzz/main.c", header);
+    add_fuzz_sources(fuzz);
+    const char* run_args[] = { "run", "1", "300" };
+    add_test("wasm_fuzz", fuzz, run_args, COUNT(run_args), "unit", NULL);
+
     static const char* const names[] = { "wasm-tools" };
     char* wasm_tools = find_program(names, 1, NULL, 0);
     if (!wasm_tools) {
@@ -682,15 +692,13 @@ static void fuzz_corpus_replay(target_t* header) {
         return;
     }
 
-    target_t* replay = native_executable("wasm_exec_fuzz_replay", "test/fuzz_wasm_exec.c", header);
-    cbuild_add_define(ctx, replay, "WASM_FUZZ_REPLAY=1");
-
     char* dir = out_path("fuzz-corpus");
     command_t* mkdir_corpus = cbuild_command_function(ctx, "create fuzz corpus directory", make_dir_command, dir);
     char** wats = NULL;
     int wat_count = 0;
     cbuild_expand_wildcard("test/fuzz/corpus/*.wat", &wats, &wat_count);
     const char** args = (const char**)calloc((size_t)wat_count + 1, sizeof(*args));
+    args[0] = "replay";
     target_t** builds = (target_t**)calloc((size_t)wat_count + 1, sizeof(*builds));
     for (int i = 0; i < wat_count; ++i) {
         const char* base = strrchr(wats[i], '/');
@@ -704,9 +712,9 @@ static void fuzz_corpus_replay(target_t* header) {
         char* parse_argv[] = { wasm_tools, "parse", wats[i], "-o", wasm };
         cbuild_target_add_command(ctx, builds[i], cbuild_command_argv(ctx, fmt("wasm-tools parse %s", wats[i]),
                                                                        parse_argv, COUNT(parse_argv)));
-        args[i] = wasm;
+        args[i + 1] = wasm;
     }
-    test_t* test = add_test("wasm_exec_fuzz_replay", replay, args, wat_count, "unit", NULL);
+    test_t* test = add_test("wasm_exec_fuzz_replay", fuzz, args, wat_count + 1, "unit", NULL);
     for (int i = 0; i < wat_count; ++i) cbuild_test_add_dependency(ctx, test, builds[i]);
 }
 
@@ -1048,7 +1056,7 @@ static void read_options(int argc, char** argv) {
     cbuild_register_flag_bool(ctx, "no-zig", 0, CBUILD_FLAG_PRE,
                               "Skip the Zig package tests even when zig 0.17 is available", &bound_bool);
     cbuild_register_flag_bool(ctx, "fuzzer", 0, CBUILD_FLAG_PRE,
-                              "Also build the libFuzzer harnesses wasm_load_fuzzer and wasm_exec_fuzzer (Clang)", &bound_bool);
+                              "Also build the libFuzzer targets wasm_load_fuzzer, wasm_exec_fuzzer, and wasm_gen_fuzzer (Clang)", &bound_bool);
     cbuild_register_flag_bool(ctx, "gc-stress", 0, CBUILD_FLAG_PRE,
                               "Collect garbage before every GC allocation (WASM_GC_STRESS) in build/gc-stress",
                               &bound_bool);
@@ -1194,7 +1202,7 @@ int main(int argc, char** argv) {
     }
 
     spectests(spectest_runner, spectest_modular_runner);
-    fuzz_corpus_replay(header);
+    fuzz_tests(header);
 #ifndef _WIN32
     if (opt.platform) wasi_testsuite(header, runtime);
 #endif
@@ -1212,21 +1220,17 @@ int main(int argc, char** argv) {
     if (opt.zig) zig_package_tests();
 
     if (opt.fuzzer) {
-        target_t* fuzzer = cbuild_executable(ctx, "wasm_load_fuzzer");
-        cbuild_add_source(ctx, fuzzer, "test/fuzz_wasm_load.c");
-        base_options(fuzzer);
-        cbuild_add_include_dir(ctx, fuzzer, ".");
-        cbuild_add_cflags(ctx, fuzzer, "-fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer");
-        cbuild_add_ldflags(ctx, fuzzer, "-fsanitize=fuzzer,address,undefined");
-        cbuild_add_link_target(ctx, fuzzer, header);
-
-        target_t* exec_fuzzer = cbuild_executable(ctx, "wasm_exec_fuzzer");
-        cbuild_add_source(ctx, exec_fuzzer, "test/fuzz_wasm_exec.c");
-        base_options(exec_fuzzer);
-        cbuild_add_include_dir(ctx, exec_fuzzer, ".");
-        cbuild_add_cflags(ctx, exec_fuzzer, "-fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer");
-        cbuild_add_ldflags(ctx, exec_fuzzer, "-fsanitize=fuzzer,address,undefined");
-        cbuild_add_link_target(ctx, exec_fuzzer, header);
+        static const char* const kinds[] = { "load", "exec", "gen" };
+        for (int i = 0; i < COUNT(kinds); ++i) {
+            target_t* fuzzer = cbuild_executable(ctx, fmt("wasm_%s_fuzzer", kinds[i]));
+            cbuild_add_source(ctx, fuzzer, fmt("test/fuzz_wasm_%s.c", kinds[i]));
+            if (i > 0) add_fuzz_sources(fuzzer);
+            base_options(fuzzer);
+            cbuild_add_include_dir(ctx, fuzzer, ".");
+            cbuild_add_cflags(ctx, fuzzer, "-fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer");
+            cbuild_add_ldflags(ctx, fuzzer, "-fsanitize=fuzzer,address,undefined");
+            cbuild_add_link_target(ctx, fuzzer, header);
+        }
     }
 
     /* Last, so caller flags override the build type. */
