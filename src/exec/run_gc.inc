@@ -361,7 +361,7 @@ WASM__OP(new_fixed) {
         const uint64_t pattern_ = (pattern);              \
         for (; fill_ < end_; fill_ += sizeof(pattern_)) { \
             memcpy(fill_, &pattern_, sizeof(pattern_));   \
-            WASM__KEEP_LOOP(fill_);                       \
+            WASM__OPAQUE(fill_);                       \
         }                                                 \
     } while (0)
 WASM__OP(new_0) {
