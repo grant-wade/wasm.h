@@ -354,7 +354,7 @@ WASM_PRIVATE wasm__v128_t wasm__simd_relaxed_dot_i8x16_i7x16_add_s(const wasm__v
                       (int32_t)wasm__v128_get_i8(lhs, base + 1u) * (int32_t)wasm__v128_get_i8(rhs, base + 1u) +
                       (int32_t)wasm__v128_get_i8(lhs, base + 2u) * (int32_t)wasm__v128_get_i8(rhs, base + 2u) +
                       (int32_t)wasm__v128_get_i8(lhs, base + 3u) * (int32_t)wasm__v128_get_i8(rhs, base + 3u);
-        wasm__v128_set_i32(&result, lane, dot + wasm__v128_get_i32(acc, lane));
+        wasm__v128_set_u32(&result, lane, (uint32_t)dot + wasm__v128_get_u32(acc, lane));
     }
 
     return result;
