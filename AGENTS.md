@@ -32,6 +32,7 @@ This repo is a C99 WebAssembly runtime developed in `src/` and distributed as th
 - `test/wasi-testsuite/`: WASI testsuite submodule (precompiled tests); `test/wasi_testsuite_runner.c` runs its preview 1 modules, except on Windows.
 - `test/proposals/`: proposal suites vendored from their repositories (each with a `SOURCE` file), registered like `test/spec/proposals/`.
 - `test/wast/<suite>/`: this runtime's own `.wast` suites, registered from `wast_suites` in `build.c` with the features each runs with.
+- `test/fuzz/`: `gen.c` generates valid modules from a seed or bytes, `exec.c` runs a module in several ways and compares them, `main.c` is the `wasm_fuzz` runner; `test/fuzz_wasm_*.c` are the libFuzzer targets.
 - `docs/`: release-facing embedding and build documentation for the current runtime.
 
 ## Build And Test
@@ -41,7 +42,7 @@ This repo is a C99 WebAssembly runtime developed in `src/` and distributed as th
 - Generate the root header: `./cbuild -t wasm-header`.
 - Check generation without modifying files: `cc -o amalgamate tools/amalgamate.c && ./amalgamate --check`.
 - Modular library: `wasm_runtime`; `--test` exercises both modular and single-header builds.
-- Focused native targets (`./cbuild -t <name>`): `wasm_test`, `wasm`, `wasm2api`, `session_math_demo`, and `wasm_load_fuzzer` with `--fuzzer`.
+- Focused native targets (`./cbuild -t <name>`): `wasm_test`, `wasm`, `wasm2api`, `session_math_demo`, `wasm_fuzz`, and `wasm_load_fuzzer`, `wasm_exec_fuzzer`, and `wasm_gen_fuzzer` with `--fuzzer`.
 - Test selection: `--test-label=unit|modular|spectest|proposal|wasi|emcc`, `--test-filter=GLOB`, `--test-exclude=GLOB`, `--list-tests`. Unit suites run as `wasm_test.<suite>` and `wasm_modular_test.<suite>`, with `<suite>` the `test/unit/` path of a `*_test.c` file without `_test.c` and with `/` as `.` (e.g. `exec.cont`). Logs land in `build/<config>/tests/`.
 - Proposal suites (`test/spec/proposals/`, `test/proposals/`) skip unless listed in `implemented_proposals` in `build.c`; `--spec-proposals` runs them all.
 - Spectests exist only when `wasm-tools` on `PATH` provides both `json-from-wast` and `parse`; Emscripten fixtures only when `emcc` is found; the `zig` test only when `zig` 0.17 is found.

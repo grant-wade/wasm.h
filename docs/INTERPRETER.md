@@ -35,6 +35,7 @@ Validation of a function body is followed by its translation into register code,
 - Read operands with `wasm__lower_slot` or `wasm__lower_clean_slot`, then `wasm__lower_use`. Get the result's field from `wasm__lower_dst`, emit the op with all its words, then call `wasm__lower_def`. Wide frames depend on that order.
 - Use `wasm__lower_trap_op` for ops that can trap, call, or stop, and `wasm__lower_end_charge` after instructions that can branch, throw, or suspend and where branches arrive.
 - An i32 in a slot may have upper bits set after `i32.wrap_i64`; `wasm__lower_clean_slot` clears them.
+- With `WASM_PLAIN_TRANSLATION` defined, `wasm_runtime_t.translates_plainly` turns off pending operands, accumulators, fused ops, known bits, and jump threading. The [fuzzers](BUILDING.md#ci-and-fuzzing) compare the two translations.
 
 ## Dispatch
 

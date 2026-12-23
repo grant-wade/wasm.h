@@ -18,6 +18,7 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         fputs(result.report, stderr);
         abort();
     }
+    fuzz_result_free(&result);
     free(module.bytes);
     return 0;
 }

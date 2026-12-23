@@ -213,22 +213,11 @@ static void add_host_value(run_t* run, text_t* text, wasm_value_t v, int depth) 
 /* Sets *out to a value of type made from the random bits x; returns 0 if there is none. */
 static int make_value(wasm_module_t* mod, wasm_valtype_t type, const wasm_reftype_t* reftype, uint64_t x,
                       wasm_value_t* out) {
-    static const uint64_t numbers[] = { 0,
-                                        1,
-                                        2,
-                                        7,
-                                        8,
-                                        100,
-                                        0xFF,
-                                        0x7FFFFFFF,
-                                        0x80000000,
-                                        0xFFFFFFFF,
-                                        0x3F800000,
-                                        0x7FC00000,
-                                        UINT64_C(0x3FF0000000000000),
-                                        UINT64_C(0x7FF8000000000000),
-                                        UINT64_C(0x7FFFFFFFFFFFFFFF),
-                                        UINT64_C(0xFFFFFFFFFFFFFFFF) };
+    static const uint64_t numbers[] = {
+        0, 1, 2, 7, 8, 100, 0xFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x3F800000, 0x7FC00000,
+        UINT64_C(0x3FF0000000000000), UINT64_C(0x7FF8000000000000), UINT64_C(0x7FFFFFFFFFFFFFFF),
+        UINT64_C(0xFFFFFFFFFFFFFFFF)
+    };
     uint64_t bits = x % 3u ? numbers[(x >> 8) % 16u] : mix(x, 3);
     uint32_t low = (uint32_t)bits;
     wasm_value_t field;
@@ -763,9 +752,16 @@ void fuzz_check(const uint8_t* bytes, size_t size, int is_generated, fuzz_result
     out->report = report.data;
     out->digest = hash_bytes(hash_bytes(0, (const uint8_t*)reference->log.data, reference->log.len),
                              (const uint8_t*)reference->fuel, reference->num_calls * sizeof(reference->fuel[0]));
+    out->log = reference->log.data;
+    reference->log.data = NULL;
     out->num_calls = reference->num_calls;
     out->num_traps = reference->num_traps;
     out->is_cut_short = reference->is_cut_short;
     close_run(reference);
     free(runs);
+}
+
+void fuzz_result_free(fuzz_result_t* result) {
+    free(result->report);
+    free(result->log);
 }

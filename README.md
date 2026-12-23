@@ -242,4 +242,4 @@ JS-only proposals (BigInt-to-i64, JS String Builtins) and text-format proposals 
 | `test/` | Unit tests, spectest harness, vendored proposal tests (`test/proposals/`), emcc fixtures, and fixture runner. |
 | `docs/` | Release-facing embedding and build documentation. |
 | `SECURITY.md` | Vulnerability reporting and host-capability security model. |
-| `test/fuzz_wasm_load.c` | ASan/UBSan libFuzzer harness for module loading. |
+| `test/fuzz_wasm_*.c`, `test/fuzz/` | libFuzzer targets for loading and running modules, and a module generator. |

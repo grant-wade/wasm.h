@@ -47,7 +47,7 @@ The build has no cache: options that shape it are read on every run, so pass the
 | `--gc-stress` | off | Collect garbage before every GC allocation (`-DWASM_GC_STRESS`) in `build/gc-stress`. |
 | `--stack-stress` | off | Start execution stacks at one slot and one call frame, and move them to new, poisoned memory on every push that could grow them (`-DWASM_STACK_STRESS`), in `build/stack-stress` (`build/gc-stack-stress` with `--gc-stress`). |
 | `--vm-dispatch=MODE` | the first the compiler supports | How the interpreter's handlers reach each other: `tail`, `goto`, or `switch` (`-DWASM_VM_DISPATCH=1`, `2`, or `3`), with `-MODE` added to the default output directory. See [Interpreter](INTERPRETER.md#dispatch). |
-| `--fuzzer` | off | Also build the Clang/libFuzzer loader and execution harnesses. |
+| `--fuzzer` | off | Also build the Clang/libFuzzer targets. |
 | `--regenerate-examples` | off | Add `session_math_regenerate`, which rewrites the committed example module and wrappers with `emcc`. |
 | `--spec-proposals` | off | Run specification proposal suites the runtime does not implement instead of skipping them. |
 
@@ -72,8 +72,8 @@ Build individual targets with `./cbuild -t <target>`; `./cbuild --list` shows th
 | `wasm_test`, `wasm_modular_test` | Native regression executables. |
 | `session_math_demo` | Wrapper example. |
 | `session_math_regenerate` | Rebuild `examples/session_math.wasm` and its wrappers; requires `emcc` and `--regenerate-examples`. |
-| `wasm_load_fuzzer`, `wasm_exec_fuzzer` | libFuzzer harnesses; require `--fuzzer`. |
-| `wasm_exec_fuzz_replay` | Execution harness over `test/fuzz/corpus`, run as a unit test; requires `wasm-tools`. |
+| `wasm_load_fuzzer`, `wasm_exec_fuzzer`, `wasm_gen_fuzzer` | libFuzzer targets; require `--fuzzer`. |
+| `wasm_fuzz` | Checks generated modules without libFuzzer; the `wasm_fuzz` test runs some, and `wasm_exec_fuzz_replay` checks those of `test/fuzz/corpus` if `wasm-tools` is found. |
 
 `./cbuild --clean` removes the current configuration's build directory. `./cbuild --compile-commands` writes `compile_commands.json` there for clangd and similar tools. See [test/README.md](../test/README.md) for fixture development and specification-test skips.
 
@@ -131,9 +131,26 @@ To fuzz the module loader with Clang and ASan/UBSan:
 ./build/debug/wasm_load_fuzzer -runs=10000 -max_len=65536
 ```
 
-`wasm_exec_fuzzer` goes further: it compiles each input with every implemented proposal except threads enabled, stubs all its imports, instantiates it, and calls each exported function with zero arguments under a fuel budget and memory and table limits. A second instance repeats each call in small fuel steps, resuming after every stop and yielding from every stubbed import, and a third repeats it without metering fuel. The fuzzer aborts if their results, memory, or total fuel differ. Seed it with the modules `./cbuild --test` builds from `test/fuzz/corpus` into `build/debug/fuzz-corpus`:
+`wasm_exec_fuzzer` takes modules too. It compiles each with every implemented proposal except threads enabled, stubs all its imports, instantiates it, and calls each exported function under a fuel budget and memory and table limits. It repeats the calls in a runtime that translates functions plainly, with every operand computed into its own slot at once and no accumulators, fused ops, known bits, or jump threading; in one that does not meter fuel; and in one that stops them after a few units of fuel and in host functions, and collects garbage before resuming. It aborts if results, traps, memories, globals, tables, or total fuel differ. Seed it with the modules `./cbuild --test` builds from `test/fuzz/corpus` into `build/debug/fuzz-corpus`:
 
 ```sh
 ./cbuild --fuzzer --cc=clang -t wasm_exec_fuzzer
 ./build/debug/wasm_exec_fuzzer -max_len=65536 -timeout=30 build/debug/fuzz-corpus
+```
+
+`wasm_gen_fuzzer` makes the same comparison on valid modules that [`test/fuzz/gen.c`](../test/fuzz/gen.c) generates from its input:
+
+```sh
+./cbuild --fuzzer --cc=clang -t wasm_gen_fuzzer
+./build/debug/wasm_gen_fuzzer -max_len=4096 -timeout=30
+```
+
+`wasm_fuzz` generates them from seeds, with any compiler. `digest` prints a line for each seed that is the same with every compiler, dispatch mode, and little-endian 64-bit host. `write` writes the module of a seed, or of an input `wasm_gen_fuzzer` saved, to a file, and `shrink` one that fails still but lacks the functions, statements, and operands it can do without:
+
+```sh
+./cbuild --release -t wasm_fuzz
+./build/release/wasm_fuzz run 1 100000
+./build/release/wasm_fuzz digest 1 1000 > digests.txt
+./build/release/wasm_fuzz write 42 module.wasm
+./build/release/wasm_fuzz shrink 42 small.wasm
 ```

@@ -6,8 +6,9 @@
 
 /* What running a module in several ways found. */
 typedef struct fuzz_result_t {
-    char* report;    /* the first difference, or NULL; released with free */
-    uint64_t digest; /* of what every call did */
+    char* report;    /* the first difference, or NULL */
+    char* log;       /* what every call did */
+    uint64_t digest; /* of the log and the fuel used */
     uint32_t num_calls;
     uint32_t num_traps;
     int is_cut_short; /* a call needed too much fuel or memory, and it and those after it were not compared */
@@ -17,5 +18,7 @@ typedef struct fuzz_result_t {
  * plainly, that do not meter fuel, and that stop over and over, and compares what they do. A module made by fuzz_generate
  * must load. */
 void fuzz_check(const uint8_t* bytes, size_t size, int is_generated, fuzz_result_t* out);
+
+void fuzz_result_free(fuzz_result_t* result);
 
 #endif

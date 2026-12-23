@@ -14,6 +14,8 @@ See the [build guide](../docs/BUILDING.md) for setup and test commands.
 | `spectest_runner.c` | Replays `wasm-tools json-from-wast` commands. |
 | `spectest_support.wat`, `spectest_support_extra.wat` | Shared specification-test imports. |
 | `fixtures/*.c`, `fixture_runner.c` | Emscripten fixtures and native runner. |
+| `fuzz/` | Module generator, checks, runner, and seed corpus of the [fuzzers](../docs/BUILDING.md#ci-and-fuzzing). |
+| `fuzz_wasm_load.c`, `fuzz_wasm_exec.c`, `fuzz_wasm_gen.c` | libFuzzer targets. |
 | `amalgamate_test.c`, `amalgamate_hook_test.sh` | Header generator and pre-commit hook tests. |
 
 ## Specification tests

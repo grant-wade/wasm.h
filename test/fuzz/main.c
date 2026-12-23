@@ -11,6 +11,11 @@ typedef struct drops_t {
     uint32_t count;
 } drops_t;
 
+typedef struct text_t {
+    char* data;
+    size_t size;
+} text_t;
+
 static void* read_file(const char* path, size_t* size) {
     FILE* file = fopen(path, "rb");
     uint8_t* data = (uint8_t*)malloc(1u << 20);
@@ -43,7 +48,7 @@ static fuzz_source_t read_source(const char* text) {
     return source;
 }
 
-/* Generates and checks a module; returns whether there is a difference, whose report it prints if is_loud. */
+/* Generates and checks a module, printing what its calls do if is_loud and any difference; returns whether there is one. */
 static int fails(const fuzz_source_t* source, const drops_t* drops, int is_loud) {
     fuzz_module_t module;
     fuzz_result_t result;
@@ -52,25 +57,49 @@ static int fails(const fuzz_source_t* source, const drops_t* drops, int is_loud)
     fuzz_generate(source, drops->sites, drops->count, &module);
     fuzz_check(module.bytes, module.size, 1, &result);
     is_failure = result.report != NULL;
-    if (is_failure && is_loud) fputs(result.report, stdout);
-    free(result.report);
+    if (is_loud && result.log) fputs(result.log, stdout);
+    if (is_failure) fputs(result.report, stdout);
+    fuzz_result_free(&result);
     free(module.bytes);
     return is_failure;
 }
 
-/* As fails, in another process, in which the module may crash. */
-static int fails_apart(const char* program, const char* source, const drops_t* drops, const char* path) {
-    char command[2048];
+/* Runs command log of program, a build of this one, on a module; returns whether it fails, and its output in *log. */
+static int log_apart(const char* program, const char* source, const char* drops_path, text_t* log) {
+    char path[1100];
+    char command[4096];
+    int status;
 
-    write_file(path, drops->sites, drops->count);
-    if (snprintf(command, sizeof(command), "%s check %s %s > %s.log 2>&1", program, source, path, path) >=
+    snprintf(path, sizeof(path), "%s.log", drops_path);
+    if (snprintf(command, sizeof(command), "%s log %s %s > %s", program, source, drops_path, path) >=
         (int)sizeof(command))
         exit(2);
-    return system(command) != 0;
+    status = system(command);
+    log->data = (char*)read_file(path, &log->size);
+    remove(path);
+    return status != 0;
 }
 
-/* Leaves out as much of a failing module as it can, and writes the rest to path. */
-static int shrink(const char* program, const char* text, const char* path) {
+/* Returns whether a module fails or crashes program or, if other is not NULL, whether the two do different things. */
+static int fails_apart(const char* program, const char* other, const char* source, const drops_t* drops,
+                       const char* drops_path) {
+    text_t log = { NULL, 0 };
+    text_t other_log = { NULL, 0 };
+    int is_failure;
+
+    write_file(drops_path, drops->sites, drops->count);
+    is_failure = log_apart(program, source, drops_path, &log);
+    if (other) {
+        is_failure = log_apart(other, source, drops_path, &other_log) != is_failure || log.size != other_log.size ||
+                     memcmp(log.data, other_log.data, log.size) != 0;
+    }
+    free(log.data);
+    free(other_log.data);
+    return is_failure;
+}
+
+/* Leaves out as much as it can of a module for which fails_apart returns 1, and writes the rest to path. */
+static int shrink(const char* program, const char* text, const char* path, const char* other) {
     fuzz_source_t source = read_source(text);
     fuzz_module_t module;
     drops_t drops;
@@ -78,7 +107,6 @@ static int shrink(const char* program, const char* text, const char* path) {
     uint32_t size;
     uint32_t kept = 0;
     uint32_t i;
-    int is_crash;
 
     snprintf(drops_path, sizeof(drops_path), "%s.drops", path);
     fuzz_generate(&source, NULL, 0, &module);
@@ -86,22 +114,12 @@ static int shrink(const char* program, const char* text, const char* path) {
     drops.count = module.num_sites;
     drops.sites = (uint8_t*)calloc(drops.count, 1);
     if (!drops.sites) exit(2);
-    if (!fails_apart(program, text, &drops, drops_path)) {
+    if (!fails_apart(program, other, text, &drops, drops_path)) {
         printf("%s does not fail\n", text);
         return 1;
     }
-    {
-        size_t length;
-        char* log;
-        char log_path[1100];
-
-        snprintf(log_path, sizeof(log_path), "%s.log", drops_path);
-        log = (char*)read_file(log_path, &length);
-        is_crash = length < 6u || memcmp(log + length - 6u, "fails\n", 6) != 0;
-        free(log);
-    }
-    for (size = drops.count / 2u + 1u;; size /= 2u) {
-        uint32_t changed = 0;
+    for (size = drops.count / 2u + 1u; size > 0; size /= 2u) {
+        int is_changed = 0;
 
         for (i = 0; i < drops.count; i += size) {
             uint32_t n = drops.count - i < size ? drops.count - i : size;
@@ -111,22 +129,20 @@ static int shrink(const char* program, const char* text, const char* path) {
             memcpy(before, drops.sites + i, n);
             memset(drops.sites + i, 1, n);
             if (memcmp(before, drops.sites + i, n) != 0) {
-                if (is_crash ? fails_apart(program, text, &drops, drops_path) : fails(&source, &drops, 0))
-                    changed = 1;
+                if (fails_apart(program, other, text, &drops, drops_path))
+                    is_changed = 1;
                 else
                     memcpy(drops.sites + i, before, n);
             }
             free(before);
         }
-        if (size == 1u && !changed) break;
-        if (size == 1u) size = 2u;
+        if (size == 1u && is_changed) size = 2u;
     }
     for (i = 0; i < drops.count; i++) kept += !drops.sites[i];
     write_file(drops_path, drops.sites, drops.count);
     fuzz_generate(&source, drops.sites, drops.count, &module);
     write_file(path, module.bytes, module.size);
     printf("%u of %u sites left, %u bytes in %s\n", (unsigned)kept, (unsigned)drops.count, (unsigned)module.size, path);
-    if (!is_crash) (void)fails(&source, &drops, 1);
     free(module.bytes);
     free(drops.sites);
     return 0;
@@ -157,7 +173,7 @@ static int run(uint64_t first, uint64_t count, int is_digest) {
         traps += result.num_traps;
         cut += result.is_cut_short != 0;
         bytes += module.size;
-        free(result.report);
+        fuzz_result_free(&result);
         free(module.bytes);
     }
     fprintf(stderr, "%llu modules, %llu bytes, %llu calls, %llu traps, %llu cut short, %llu failures\n",
@@ -180,7 +196,7 @@ static int replay(int count, char** paths) {
         if (result.report) printf("%s fails\n%s\n", paths[i], result.report);
         printf("%s: %u calls\n", paths[i], (unsigned)result.num_calls);
         failures += result.report != NULL;
-        free(result.report);
+        fuzz_result_free(&result);
         free(bytes);
     }
     return failures > 0;
@@ -194,8 +210,10 @@ int main(int argc, char** argv) {
     if ((strcmp(command, "run") == 0 || strcmp(command, "digest") == 0) && argc == 4)
         return run(strtoull(argv[2], NULL, 10), strtoull(argv[3], NULL, 10), command[0] == 'd');
     if (strcmp(command, "replay") == 0) return replay(argc - 2, argv + 2);
-    if (strcmp(command, "shrink") == 0 && argc == 4) return shrink(argv[0], argv[2], argv[3]);
-    if ((strcmp(command, "check") == 0 && argc <= 4) || (strcmp(command, "write") == 0 && argc >= 4 && argc <= 5)) {
+    if (strcmp(command, "shrink") == 0 && (argc == 4 || argc == 5))
+        return shrink(argv[0], argv[2], argv[3], argc == 5 ? argv[4] : NULL);
+    if (((strcmp(command, "check") == 0 || strcmp(command, "log") == 0) && argc <= 4) ||
+        (strcmp(command, "write") == 0 && argc >= 4 && argc <= 5)) {
         int is_write = command[0] == 'w';
         const char* drops_path = argc == (is_write ? 5 : 4) ? argv[argc - 1] : NULL;
         size_t size = 0;
@@ -210,7 +228,7 @@ int main(int argc, char** argv) {
             write_file(argv[3], module.bytes, module.size);
             return 0;
         }
-        if (!fails(&source, &drops, 1)) return 0;
+        if (!fails(&source, &drops, command[0] == 'l')) return 0;
         puts("fails");
         return 1;
     }
@@ -220,8 +238,11 @@ int main(int argc, char** argv) {
         "  run FIRST COUNT             check the modules of COUNT seeds\n"
         "  digest FIRST COUNT          likewise, printing a line for each\n"
         "  check SOURCE [DROPS]        check the module of SOURCE, a seed or a file with an input of wasm_gen_fuzzer\n"
+        "  log SOURCE [DROPS]          likewise, printing what its calls do\n"
         "  write SOURCE FILE [DROPS]   write that module to FILE\n"
-        "  shrink SOURCE FILE          write a smaller module that fails to FILE, and what it leaves out to "
+        "  shrink SOURCE FILE [OTHER]  write a smaller module that fails to FILE, and what it leaves out to "
+        "FILE.drops;\n"
+        "                              with OTHER, another build of this program, one for which their logs differ\n"
         "FILE.drops\n"
         "  replay FILE...              check the modules in files\n",
         argv[0]);
