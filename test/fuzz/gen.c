@@ -536,8 +536,7 @@ static uint32_t wider_type(gen_t* g, uint32_t t) {
 static const int64_t numbers[] = {
     0, 1, 2, 3, 4, 7, 8, 15, 16, 24, 31, 32, 63, 64, 100, 127, 128, 255, 256, 511, 1000, 0x7FFF, 0x8000, 0xFFFF,
     0x10000, 0x3FFFFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x100000000, 0x7FFFFFFFFFFFFFFF, -1, -2, -4, -8, -100,
-    -128, -129, -0x7FFF, -0x8000, -0x8001, -0x7FFFFFFF, -0x7FFFFFFF - INT64_C(1), -0x7FFFFFFF - INT64_C(2),
-    INT64_MIN
+    -128, -129, -0x7FFF, -0x8000, -0x8001, -0x7FFFFFFF, -0x7FFFFFFF - INT64_C(1), -0x7FFFFFFF - INT64_C(2), INT64_MIN
 };
 static const uint32_t floats32[] = {
     0, 0x3F800000, 0xBF800000, 0x80000000, 0x7F800000, 0xFF800000, 0x7FC00000, 0x7FA00001, 0xFFC12345, 0x4F000000,
@@ -1900,6 +1899,24 @@ static int number(gen_t* g, uint32_t t, int depth) {
     return 1;
 }
 
+/* Pushes many values at once and combines them. */
+static int fold(gen_t* g, uint32_t t, int depth) {
+    static const uint32_t codes[] = { 0x6A, 0x7C, 0x92, 0xA0, 0xFD0050 };
+    uint32_t count = 4u + pick(g, 45);
+    uint32_t i;
+
+    if (t > V128) return 0;
+    for (i = 0; i < count; i++) {
+        if (chance(g, 4)) statement(g, depth);
+        if (t <= I64 && chance(g, 10))
+            sum(g, t, 0);
+        else
+            leaf(g, t);
+    }
+    for (i = 1; i < count; i++) op(g, codes[t] + pick(g, 2));
+    return 1;
+}
+
 static int sum_value(gen_t* g, uint32_t t, int depth) {
     if (t > I64) return 0;
     sum(g, t, depth);
@@ -1981,10 +1998,13 @@ static const struct {
     uint32_t weight;
     int (*make)(gen_t* g, uint32_t t, int depth);
 } values[] = {
-    { 20, number },      { 14, sum_value },      { 8, masked_value },     { 8, resized_value }, { 8, condition_value },
-    { 12, reference },   { 12, field_get },      { 4, reference_number }, { 12, memory_load },  { 6, tee },
-    { 4, select_value }, { 4, if_value },        { 4, block_value },      { 6, call_value },    { 4, table_get },
-    { 1, size_value },   { 2, wide_arithmetic }, { 5, atomic_read },      { 4, suspend_value },
+    { 20, number },      { 3, fold },          { 14, sum_value },
+    { 8, masked_value }, { 8, resized_value }, { 8, condition_value },
+    { 12, reference },   { 12, field_get },    { 4, reference_number },
+    { 12, memory_load }, { 6, tee },           { 4, select_value },
+    { 4, if_value },     { 4, block_value },   { 6, call_value },
+    { 4, table_get },    { 1, size_value },    { 2, wide_arithmetic },
+    { 5, atomic_read },  { 4, suspend_value },
 };
 
 static void value(gen_t* g, uint32_t t, int depth) {
@@ -2300,8 +2320,18 @@ static void branch_table(gen_t* g, int depth) {
     sink_all(g, &types);
 }
 
-static void tail_call(gen_t* g, int depth) {
+/* Returns a function the current one may tail call, mostly an import if its frame is wide; num_funcs if there is none. */
+static uint32_t find_tail_callee(gen_t* g) {
     uint32_t callee = find_callee(g, &g->labels[0].types);
+    uint32_t tries;
+
+    for (tries = 0; g->num_filler > 0 && callee != g->num_funcs && callee >= g->num_imports && tries < 4u; tries++)
+        callee = find_callee(g, &g->labels[0].types);
+    return callee;
+}
+
+static void tail_call(gen_t* g, int depth) {
+    uint32_t callee = find_tail_callee(g);
 
     if (callee == g->num_funcs) return;
     open_if(g, depth);
@@ -2312,8 +2342,8 @@ static void tail_call(gen_t* g, int depth) {
 /* Emits code that cannot run and takes operands from nowhere. */
 static void dead_code(gen_t* g, int depth) {
     static const uint32_t codes[] = {
-    0x6A, 0x7C, 0x92, 0xA0, 0x36, 0x29, 0x1A, 0x45, 0xA7, 0xFC0002, 0xFD00AE, 0xFD000B, 0xD1, 0xD4
-};
+        0x6A, 0x7C, 0x92, 0xA0, 0x36, 0x29, 0x1A, 0x45, 0xA7, 0xFC0002, 0xFD00AE, 0xFD000B, 0xD1, 0xD4
+    };
     seq_t none = no_types();
     uint32_t count = pick(g, 6);
 
@@ -2931,14 +2961,15 @@ static uint32_t any_func_type(gen_t* g) {
     seq_t params = any_types(g, 4);
     seq_t results = chance(g, 65) ? one_type(any_type(g)) : any_types(g, 3);
 
-    if (g->num_funcs > 0 && chance(g, 40)) results = results_of(g, g->funcs[pick(g, g->num_funcs)].type);
+    if (g->num_funcs > 0 && chance(g, (g->uses & USE_WIDE) ? 70u : 40u)) results = results_of(g, g->funcs[pick(g, g->num_funcs)].type);
     return func_type(g, &params, &results);
 }
 
 static void choose_uses(gen_t* g) {
     static const uint8_t uses[] = {
-    USE_SIMD, USE_REFS, USE_GC | USE_REFS, USE_EXN | USE_REFS, USE_CONT | USE_EXN | USE_REFS, USE_ATOMICS, USE_HOST
-};
+        USE_SIMD, USE_REFS, USE_GC | USE_REFS, USE_EXN | USE_REFS, USE_CONT | USE_EXN | USE_REFS, USE_ATOMICS,
+        USE_HOST
+    };
     static const uint8_t chances[] = { 40, 25, 30, 30, 20, 20, 60 };
     static const uint8_t common[] = { I32, I32, I32, I32, I64, I64, I64, F32, F64 };
     static const uint8_t references[] = { ANY, FUNC, EXTERN, EQ, I31 };
@@ -2947,7 +2978,7 @@ static void choose_uses(gen_t* g) {
     for (i = 0; i < COUNT(uses); i++) {
         if (chance(g, chances[i])) g->uses |= uses[i];
     }
-    if (chance(g, 4)) g->uses |= USE_WIDE;
+    if (chance(g, 5)) g->uses |= USE_WIDE | USE_HOST | (chance(g, 80) ? USE_REFS : 0u);
     for (i = 0; i < COUNT(common); i++) g->pool[g->pool_size++] = common[i];
     for (i = 0; (g->uses & USE_SIMD) && i < 4u; i++) g->pool[g->pool_size++] = V128;
     for (i = 0; (g->uses & USE_REFS) && i < COUNT(references); i++) g->pool[g->pool_size++] = references[i];
@@ -3032,6 +3063,48 @@ static void declare_functions(gen_t* g) {
     g->tables[0].min = g->num_funcs + 4u;
 }
 
+/* Declares the locals of a function that takes params, with those of roles other than ROLE_VALUE first or last. */
+static void add_locals(gen_t* g, const seq_t* params) {
+    uint32_t count = 2u + pick(g, 6);
+    uint32_t values_at = pick(g, 2);
+    uint32_t pass;
+    uint32_t i;
+
+    g->num_locals = 0;
+    for (i = 0; i < params->n; i++) (void)add_local(g, params->t[i], ROLE_VALUE);
+    g->num_params = g->num_locals;
+    for (pass = 0; pass < 2u; pass++) {
+        if (pass == values_at) {
+            for (i = 0; i < count; i++) (void)add_local(g, any_type(g), ROLE_VALUE);
+            continue;
+        }
+        g->pointers[I32] = add_local(g, I32, ROLE_POINTER);
+        g->pointers[I64] = add_local(g, I64, ROLE_POINTER);
+        for (i = 0; i < NUM_LOOPS; i++) g->counters[i] = add_local(g, pick(g, 3) ? I32 : I64, ROLE_COUNTER);
+    }
+    g->last_local = 0;
+    g->num_filler = 0;
+    g->filler_at = MAX_LOCALS;
+    if ((g->uses & USE_WIDE) && chance(g, 60)) {
+        g->filler_at = g->num_params + pick(g, count + 1u);
+        g->num_filler = 65400u + pick(g, chance(g, 50) ? 160u : 5000u);
+    }
+}
+
+static void put_locals(const gen_t* g, buf_t* b) {
+    uint32_t i;
+
+    put_u(b, g->num_locals - g->num_params + (g->num_filler > 0 ? 1u : 0u));
+    for (i = g->num_params; i < g->num_locals; i++) {
+        if (i == g->filler_at) {
+            put_u(b, g->num_filler);
+            put_type(b, I64);
+        }
+        put_u(b, 1);
+        put_type(b, g->locals[i].type);
+    }
+}
+
 /* Generates the body of function g->func into g->code and appends it to out. */
 static void make_body(gen_t* g, buf_t* out) {
     static const uint32_t budgets[] = { 30, 80, 80, 160, 300 };
@@ -3039,35 +3112,19 @@ static void make_body(gen_t* g, buf_t* out) {
     seq_t params = params_of(g, g->funcs[g->func].type);
     seq_t results = results_of(g, g->funcs[g->func].type);
     uint32_t site = g->num_sites++;
-    uint32_t count = 2u + pick(g, 6);
     int depth = (int)depths[pick(g, COUNT(depths))];
-    int is_wide = (g->uses & USE_WIDE) && chance(g, 60);
-    buf_t head = { NULL, 0, 0 };
     buf_t body = { NULL, 0, 0 };
-    uint32_t start;
+    uint32_t callee;
     uint32_t i;
 
     g->code.len = 0;
-    g->num_locals = 0;
     g->num_labels = 0;
     g->num_loops = 0;
     g->num_tries = 0;
-    g->num_filler = 0;
-    g->filler_at = MAX_LOCALS;
-    g->last_local = 0;
     g->budget = (int)budgets[pick(g, COUNT(budgets))];
     g->funcs[g->func].is_coroutine = (uint8_t)((g->uses & USE_CONT) && chance(g, 50));
-    for (i = 0; i < params.n; i++) (void)add_local(g, params.t[i], ROLE_VALUE);
-    g->num_params = g->num_locals;
-    for (i = 0; i < count; i++) (void)add_local(g, any_type(g), ROLE_VALUE);
-    g->pointers[I32] = add_local(g, I32, ROLE_POINTER);
-    g->pointers[I64] = add_local(g, I64, ROLE_POINTER);
-    for (i = 0; i < NUM_LOOPS; i++) g->counters[i] = add_local(g, pick(g, 3) ? I32 : I64, ROLE_COUNTER);
-    if (is_wide) {
-        g->filler_at = g->num_params + pick(g, count + 1u);
-        g->num_filler = 65400u + pick(g, chance(g, 50) ? 160u : 5000u);
-        g->budget = 60;
-    }
+    add_locals(g, &params);
+    if (g->num_filler > 0) g->budget = 60;
     push_label(g, LABEL_OPEN, &results);
     if (g->func == g->num_imports + FUNC_THROW) {
         local_op(g, 0x20, 0);
@@ -3076,27 +3133,20 @@ static void make_body(gen_t* g, buf_t* out) {
         statements(g, 8, depth);
         g->budget += 10;
         for (i = 0; i < g->num_locals; i++) observe(g, 0);
-        operands(g, &results, depth);
+        callee = chance(g, g->num_filler > 0 ? 60 : 5) ? find_tail_callee(g) : g->num_funcs;
+        if (callee != g->num_funcs)
+            call(g, callee, 1, depth);
+        else
+            operands(g, &results, depth);
     }
     if (is_dropped(g, site)) {
         g->code.len = 0;
         for (i = 0; i < results.n; i++) zero(g, results.t[i]);
     }
     op(g, 0x0B);
-    start = g->num_params;
-    put_u(&head, g->num_locals - start + (is_wide ? 1u : 0u));
-    for (i = start; i < g->num_locals; i++) {
-        if (i == g->filler_at) {
-            put_u(&head, g->num_filler);
-            put_type(&head, I64);
-        }
-        put_u(&head, 1);
-        put_type(&head, g->locals[i].type);
-    }
-    put_bytes(&body, head.data, head.len);
+    put_locals(g, &body);
     put_bytes(&body, g->code.data, g->code.len);
     put_sized(out, &body);
-    free(head.data);
     free(body.data);
 }
 
