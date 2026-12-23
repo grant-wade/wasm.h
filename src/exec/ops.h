@@ -264,7 +264,9 @@ enum {
     WASM__RELOC_FUNC,   /* a wasm_func_t of the instance */
     WASM__RELOC_TABLE,  /* the table a table index names, through any import */
     WASM__RELOC_GLOBAL, /* a wasm_global_t of the instance */
-    WASM__RELOC_CELL    /* the value of a global, through any import */
+    WASM__RELOC_CELL,   /* the value of a global, through any import */
+    WASM__RELOC_TYPE,   /* a wasm_comptype_t of the instance */
+    WASM__RELOC_TYPE_ID /* the canonical id of a type, itself the word */
 };
 
 /* Kinds of wasm__catch_t; the first four are numbered as in try_table. */

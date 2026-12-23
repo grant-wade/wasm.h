@@ -1447,6 +1447,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
                 if (err != WASM_OK) return err;
                 break;
             case 0xFB:
+                if (v.sp > 0) operand_types[at - v.body_start] = (uint8_t)v.stack[v.sp - 1u];
                 err = wasm__validator_validate_gc(&v, at);
                 if (err != WASM_OK) return err;
                 break;

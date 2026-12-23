@@ -79,8 +79,17 @@ enum {
     WASM__LAST_FLT_CMP,
     WASM__LAST_AND,
     WASM__LAST_ADD,
-    WASM__LAST_GLOBAL
+    WASM__LAST_GLOBAL,
+    WASM__LAST_REF_TEST /* of x, as ref says */
 };
+
+/* A cast's test of a reference, in the terms of ops_gc.h. */
+typedef struct wasm__ref_test_t {
+    uint32_t kind; /* a WASM__TEST_* */
+    uint32_t spec; /* depth and flags */
+    uint64_t what; /* type index, or for WASM__TEST_OTHER the next word of the op */
+    uint32_t desc; /* WASM__TEST_DESC: slot of the descriptor */
+} wasm__ref_test_t;
 
 /* The op just emitted, while no label follows it, for a later one to absorb. */
 typedef struct wasm__last_op_t {
@@ -94,6 +103,7 @@ typedef struct wasm__last_op_t {
     int is_64;
     wasm__operand_t x;
     wasm__operand_t y;
+    wasm__ref_test_t ref;
 } wasm__last_op_t;
 
 /* State of the translation of one function body. Slot numbers in it count locals, then operands; an op's fields

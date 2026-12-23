@@ -109,12 +109,6 @@ static void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* block) {
     while (t->num_init > block->init_mark) t->init[t->init_log[--t->num_init]] = 0;
 }
 
-/* A branch condition: an operand, or the comparison that computed it, taken back out of the code. */
-typedef struct wasm__cond_t {
-    wasm__operand_t value;
-    wasm__last_op_t test; /* kind is WASM__LAST_NONE if there is only the value */
-} wasm__cond_t;
-
 static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     wasm__cond_t cond;
 
@@ -147,7 +141,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             imm = test->is_64 ? (int64_t)test->y.imm : (int64_t)(int32_t)(uint32_t)test->y.imm;
             has_word = !wasm__lower_fits16(imm);
             op += (has_word ? (is_loop ? 12u : 10u) : (is_loop ? 8u : 3u)) + (t->acc.i == x);
-            operands = wasm__lower_pack(x, has_word ? 0u : (uint32_t)imm, 0);
+            operands = wasm__lower_pack(wasm__lower_use(t, x, 0), has_word ? 0u : (uint32_t)imm, 0);
         } else {
             op += (is_loop ? 5u : 0u) + wasm__lower_variant(t->acc.i, x, y);
         }
@@ -292,7 +286,7 @@ static void wasm__lower_prepare_jump(wasm__lower_t* t, uint32_t depth) {
     if (count > WASM__MOVE_BLOCK) wasm__lower_settle_top(t, count);
 }
 
-static void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond_t cond) {
+WASM_PRIVATE void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond_t cond) {
     wasm__block_t* block = wasm__lower_label(t, depth);
     uint32_t skip = 0;
     uint32_t word;

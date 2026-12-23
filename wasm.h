@@ -1918,7 +1918,7 @@ typedef uint64_t wasm__code_t;
 typedef struct wasm__reloc_t {
     uint32_t word;  /* its index in ops */
     uint32_t kind;  /* one of exec/ops.h's WASM__RELOC_* */
-    uint32_t index; /* of the function, table, or global */
+    uint32_t index; /* of the function, table, global, or type */
 } wasm__reloc_t;
 
 /* A clause of a try block, or a legacy try's delegate. */
@@ -18902,7 +18902,8 @@ enum {
 /* What validating a function body tells its translation. */
 typedef struct wasm__body_info_t {
     const uint32_t* heights;      /* operand stack slots before the instruction at each byte offset */
-    const uint8_t* operand_types; /* type each drop and select operates on, at its byte offset */
+    const uint8_t* operand_types; /* type each drop and select operates on, and of the top operand of each 0xFB
+                                     instruction that has one, at its byte offset */
     uint32_t max_height;          /* greatest slot height the body reaches */
     const uint32_t* maps;         /* stack maps as in wasm_func_t */
     uint32_t num_maps;
@@ -20381,6 +20382,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
                 if (err != WASM_OK) return err;
                 break;
             case 0xFB:
+                if (v.sp > 0) operand_types[at - v.body_start] = (uint8_t)v.stack[v.sp - 1u];
                 err = wasm__validator_validate_gc(&v, at);
                 if (err != WASM_OK) return err;
                 break;
@@ -25012,7 +25014,9 @@ enum {
     WASM__RELOC_FUNC,   /* a wasm_func_t of the instance */
     WASM__RELOC_TABLE,  /* the table a table index names, through any import */
     WASM__RELOC_GLOBAL, /* a wasm_global_t of the instance */
-    WASM__RELOC_CELL    /* the value of a global, through any import */
+    WASM__RELOC_CELL,   /* the value of a global, through any import */
+    WASM__RELOC_TYPE,   /* a wasm_comptype_t of the instance */
+    WASM__RELOC_TYPE_ID /* the canonical id of a type, itself the word */
 };
 
 /* Kinds of wasm__catch_t; the first four are numbered as in try_table. */
@@ -25100,8 +25104,17 @@ enum {
     WASM__LAST_FLT_CMP,
     WASM__LAST_AND,
     WASM__LAST_ADD,
-    WASM__LAST_GLOBAL
+    WASM__LAST_GLOBAL,
+    WASM__LAST_REF_TEST /* of x, as ref says */
 };
+
+/* A cast's test of a reference, in the terms of ops_gc.h. */
+typedef struct wasm__ref_test_t {
+    uint32_t kind; /* a WASM__TEST_* */
+    uint32_t spec; /* depth and flags */
+    uint64_t what; /* type index, or for WASM__TEST_OTHER the next word of the op */
+    uint32_t desc; /* WASM__TEST_DESC: slot of the descriptor */
+} wasm__ref_test_t;
 
 /* The op just emitted, while no label follows it, for a later one to absorb. */
 typedef struct wasm__last_op_t {
@@ -25115,6 +25128,7 @@ typedef struct wasm__last_op_t {
     int is_64;
     wasm__operand_t x;
     wasm__operand_t y;
+    wasm__ref_test_t ref;
 } wasm__last_op_t;
 
 /* State of the translation of one function body. Slot numbers in it count locals, then operands; an op's fields
@@ -25353,6 +25367,15 @@ WASM_PRIVATE void wasm__lower_cont(wasm__lower_t* t, uint8_t op);
 
 
 #if WASM_REGISTER_VM
+/* A branch condition: an operand, or the comparison that computed it, taken back out of the code. */
+typedef struct wasm__cond_t {
+    wasm__operand_t value;
+    wasm__last_op_t test; /* kind is WASM__LAST_NONE if there is only the value */
+} wasm__cond_t;
+
+/* Branches to label depth, passing it the top operands, if cond is nonzero. */
+WASM_PRIVATE void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond_t cond);
+
 /* Translates op, which t's reader is past: a block, branch, call, or return. */
 WASM_PRIVATE void wasm__lower_control(wasm__lower_t* t, uint8_t op);
 
@@ -25455,7 +25478,7 @@ WASM_PRIVATE void wasm__lower_simd(wasm__lower_t* t, uint8_t op);
 #if WASM_REGISTER_VM
 
 /* Words of the longest op, not counting the targets of a br_table. */
-#define WASM__MAX_OP_WORDS 4u
+#define WASM__MAX_OP_WORDS 6u
 /* Slots an op's 16-bit field can name. */
 #define WASM__FIELD_SLOTS 65536u
 /* Operands from the top that may name slots other than their own, which bounds the search for one. */
@@ -25521,6 +25544,11 @@ static uint64_t wasm__reloc_value(const wasm_module_t* mod, uint32_t kind, uint3
         case WASM__RELOC_GLOBAL:
             p = &mod->globals[index];
             break;
+        case WASM__RELOC_TYPE:
+            p = &mod->types[index];
+            break;
+        case WASM__RELOC_TYPE_ID:
+            return mod->types[index].canonical_id;
         default: {
             const wasm_global_t* global = &mod->globals[index];
             const wasm_value_t* cell = global->is_import ? global->import_value : &global->value;
@@ -26989,12 +27017,6 @@ static void wasm__lower_restart(wasm__lower_t* t, const wasm__block_t* block) {
     while (t->num_init > block->init_mark) t->init[t->init_log[--t->num_init]] = 0;
 }
 
-/* A branch condition: an operand, or the comparison that computed it, taken back out of the code. */
-typedef struct wasm__cond_t {
-    wasm__operand_t value;
-    wasm__last_op_t test; /* kind is WASM__LAST_NONE if there is only the value */
-} wasm__cond_t;
-
 static wasm__cond_t wasm__lower_pop_cond(wasm__lower_t* t) {
     wasm__cond_t cond;
 
@@ -27027,7 +27049,7 @@ static uint32_t wasm__lower_cond_branch(wasm__lower_t* t, wasm__cond_t* cond, in
             imm = test->is_64 ? (int64_t)test->y.imm : (int64_t)(int32_t)(uint32_t)test->y.imm;
             has_word = !wasm__lower_fits16(imm);
             op += (has_word ? (is_loop ? 12u : 10u) : (is_loop ? 8u : 3u)) + (t->acc.i == x);
-            operands = wasm__lower_pack(x, has_word ? 0u : (uint32_t)imm, 0);
+            operands = wasm__lower_pack(wasm__lower_use(t, x, 0), has_word ? 0u : (uint32_t)imm, 0);
         } else {
             op += (is_loop ? 5u : 0u) + wasm__lower_variant(t->acc.i, x, y);
         }
@@ -27172,7 +27194,7 @@ static void wasm__lower_prepare_jump(wasm__lower_t* t, uint32_t depth) {
     if (count > WASM__MOVE_BLOCK) wasm__lower_settle_top(t, count);
 }
 
-static void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond_t cond) {
+WASM_PRIVATE void wasm__lower_br_if(wasm__lower_t* t, uint32_t depth, wasm__cond_t cond) {
     wasm__block_t* block = wasm__lower_label(t, depth);
     uint32_t skip = 0;
     uint32_t word;
