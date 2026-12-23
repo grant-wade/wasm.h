@@ -4,6 +4,7 @@
 #include "../internal/config.h"
 #include "../internal/slot.h"
 
+#if !WASM_REGISTER_VM
 /* Each v128 operand spans WASM__V128_SLOTS slots, and a result overwrites the slots of the first operand.
  * subop is the instruction's 0xFD subopcode, which must belong to the helper's shape. */
 
@@ -34,5 +35,6 @@ WASM_PRIVATE void wasm__exec_simd_shuffle(wasm__slot_t* lhs, const wasm__slot_t*
 
 /* Runs a load, store, lane load, or lane store at p, whose operands end at sp; returns the new sp. */
 WASM_PRIVATE wasm__slot_t* wasm__exec_simd_memory(uint32_t subop, uint32_t lane, wasm__slot_t* sp, uint8_t* p);
+#endif
 
 #endif /* WASM_SRC_EXEC_SIMD_H */

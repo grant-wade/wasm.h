@@ -5574,6 +5574,7 @@ WASM_PRIVATE wasm_error_t wasm__cont_bind(wasm_runtime_t* rt, wasm__cont_object_
                                           uint32_t type_index, const wasm__slot_t* args, uint32_t slots,
                                           wasm__cont_object_t** out);
 
+#if !WASM_REGISTER_VM
 /* Starts or continues k, which has stacks, with the slots of args on top of rt->exec, whose top frame's state
  * must be saved; handlers is the resume's handler table. */
 WASM_PRIVATE wasm_error_t wasm__cont_resume(wasm_runtime_t* rt, wasm__cont_object_t* k, const wasm__slot_t* args,
@@ -5598,6 +5599,8 @@ WASM_PRIVATE wasm_error_t wasm__cont_suspend(wasm_runtime_t* rt, wasm__exec_stac
 WASM_PRIVATE wasm_error_t wasm__cont_switch(wasm_runtime_t* rt, wasm__cont_object_t* k, wasm__exec_stack_t* outer,
                                             wasm_module_t* mod, uint32_t type_index, uint32_t slots,
                                             wasm_module_t** out_mod, uint32_t* out_func_idx, uint32_t* out_slots);
+
+#endif
 
 WASM_PRIVATE void wasm__cont_stack_release(wasm_runtime_t* rt, wasm__exec_stack_t* s);
 
@@ -5747,12 +5750,14 @@ WASM_INLINE uint32_t wasm__func_local_slot(const wasm_func_t* func, uint32_t ind
 
 WASM_PRIVATE wasm_error_t wasm__report_uncaught_exception(wasm_runtime_t* rt);
 
+#if !WASM_REGISTER_VM
 /* Takes branch descriptor desc from cf, the top frame of its runtime's current stack; a branch that
  * returns leaves cf's pc NULL. */
 WASM_PRIVATE wasm_error_t wasm__branch_frame(wasm__call_frame_t* cf, const uint32_t* desc);
 
 /* Returns WASM_OK with cf at the handler, or clears its labels and returns WASM__ERR_EXCEPTION. */
 WASM_PRIVATE wasm_error_t wasm__handle_exception_in_frame(wasm__call_frame_t* cf);
+#endif
 
 /* Makes an exception of tag tag_index of mod, whose payload is the slots just below top, rt's pending exception.
  * Returns in *out_slots how many slots the payload spans. */
@@ -27079,7 +27084,7 @@ static int wasm__lower_copy_size(const wasm__lower_t* t, const wasm__operand_t* 
 
     if (length->kind != WASM__E_CONST || length->imm > t->mem_bytes) return -1;
     for (i = 0; i < sizeof(sizes); i++) {
-        if (sizes[i] == length->imm) return (int)i;
+        if ((uint64_t)sizes[i] == length->imm) return (int)i;
     }
     return -1;
 }
@@ -27685,6 +27690,7 @@ WASM_PRIVATE wasm_error_t wasm__handle_exception_in_frame(wasm__call_frame_t* cf
 
 
 
+#if !WASM_REGISTER_VM
 WASM_PRIVATE wasm_error_t wasm__exec_gc(wasm_module_t* mod, wasm__call_frame_t* cf);
 
 /* Runs struct.new, struct.new_default, array.new, array.new_default, or array.new_fixed, by its 0xFB subop,
@@ -27701,6 +27707,7 @@ WASM_PRIVATE wasm_gc_header_t* wasm__gc_slot_descriptor(const wasm_runtime_t* rt
 #ifndef NDEBUG
 /* Aborts unless slot holds null or a reference to an object of type type_idx of mod or a subtype. */
 WASM_PRIVATE void wasm__gc_check_operand(wasm_module_t* mod, uint32_t type_idx, const wasm__slot_t* slot);
+#endif
 #endif
 
 #endif /* WASM_SRC_EXEC_GC_H */
@@ -28177,7 +28184,9 @@ WASM_PRIVATE int wasm__exec_cast_matches(const wasm_module_t* mod, uint32_t targ
 #define WASM_SRC_EXEC_BULK_H
 
 
+#if !WASM_REGISTER_VM
 WASM_PRIVATE wasm_error_t wasm__exec_bulk(wasm_module_t* mod, wasm__call_frame_t* cf);
+#endif
 
 #endif /* WASM_SRC_EXEC_BULK_H */
 /* END src/exec/bulk.h */
@@ -28530,6 +28539,7 @@ cleanup:
 
 
 
+#if !WASM_REGISTER_VM
 /* Each v128 operand spans WASM__V128_SLOTS slots, and a result overwrites the slots of the first operand.
  * subop is the instruction's 0xFD subopcode, which must belong to the helper's shape. */
 
@@ -28560,6 +28570,7 @@ WASM_PRIVATE void wasm__exec_simd_shuffle(wasm__slot_t* lhs, const wasm__slot_t*
 
 /* Runs a load, store, lane load, or lane store at p, whose operands end at sp; returns the new sp. */
 WASM_PRIVATE wasm__slot_t* wasm__exec_simd_memory(uint32_t subop, uint32_t lane, wasm__slot_t* sp, uint8_t* p);
+#endif
 
 #endif /* WASM_SRC_EXEC_SIMD_H */
 /* END src/exec/simd.h */
@@ -29067,7 +29078,9 @@ WASM_PRIVATE WASM__NOINLINE wasm__slot_t* wasm__exec_simd_memory(uint32_t subop,
 #define WASM_SRC_EXEC_ATOMIC_H
 
 
+#if !WASM_REGISTER_VM
 WASM_PRIVATE wasm_error_t wasm__exec_atomic(wasm_module_t* mod, wasm__call_frame_t* cf);
+#endif
 
 #endif /* WASM_SRC_EXEC_ATOMIC_H */
 /* END src/exec/atomic.h */
@@ -32712,6 +32725,12 @@ typedef WASM__RUN_CC void (*wasm__handler_t)(WASM__RUN_PARAMS);
     } while (0)
 #define WASM__OP(name) static WASM__RUN_CC void wasm__op_##name(WASM__RUN_PARAMS)
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#if !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmaybe-musttail-local-addr"
+#endif
+
 static WASM__COLD WASM__RUN_CC void wasm__run_stop(WASM__RUN_PARAMS) {
     WASM__STOP_BODY
 }
@@ -33509,6 +33528,8 @@ WASM__R_COPY_SIZES(WASM__ZERO_N, zero64_, uint64_t)
 /* END src/exec/run_memory.inc */
 
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_TAIL
+#pragma GCC diagnostic pop
+
 static const wasm__handler_t wasm__handlers[WASM__R_COUNT] = {
 #define WASM__R_NAME(n) wasm__op_##n,
     WASM__R_ALL_OPS

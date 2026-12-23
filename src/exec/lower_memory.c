@@ -171,7 +171,7 @@ static int wasm__lower_copy_size(const wasm__lower_t* t, const wasm__operand_t* 
 
     if (length->kind != WASM__E_CONST || length->imm > t->mem_bytes) return -1;
     for (i = 0; i < sizeof(sizes); i++) {
-        if (sizes[i] == length->imm) return (int)i;
+        if ((uint64_t)sizes[i] == length->imm) return (int)i;
     }
     return -1;
 }

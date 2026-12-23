@@ -521,6 +521,12 @@ typedef WASM__RUN_CC void (*wasm__handler_t)(WASM__RUN_PARAMS);
     } while (0)
 #define WASM__OP(name) static WASM__RUN_CC void wasm__op_##name(WASM__RUN_PARAMS)
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#if !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmaybe-musttail-local-addr"
+#endif
+
 static WASM__COLD WASM__RUN_CC void wasm__run_stop(WASM__RUN_PARAMS) {
     WASM__STOP_BODY
 }
@@ -602,6 +608,8 @@ run_op:
 #include "run_memory.inc"
 
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_TAIL
+#pragma GCC diagnostic pop
+
 static const wasm__handler_t wasm__handlers[WASM__R_COUNT] = {
 #define WASM__R_NAME(n) wasm__op_##n,
     WASM__R_ALL_OPS

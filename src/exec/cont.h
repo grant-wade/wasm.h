@@ -57,6 +57,7 @@ WASM_PRIVATE wasm_error_t wasm__cont_bind(wasm_runtime_t* rt, wasm__cont_object_
                                           uint32_t type_index, const wasm__slot_t* args, uint32_t slots,
                                           wasm__cont_object_t** out);
 
+#if !WASM_REGISTER_VM
 /* Starts or continues k, which has stacks, with the slots of args on top of rt->exec, whose top frame's state
  * must be saved; handlers is the resume's handler table. */
 WASM_PRIVATE wasm_error_t wasm__cont_resume(wasm_runtime_t* rt, wasm__cont_object_t* k, const wasm__slot_t* args,
@@ -81,6 +82,8 @@ WASM_PRIVATE wasm_error_t wasm__cont_suspend(wasm_runtime_t* rt, wasm__exec_stac
 WASM_PRIVATE wasm_error_t wasm__cont_switch(wasm_runtime_t* rt, wasm__cont_object_t* k, wasm__exec_stack_t* outer,
                                             wasm_module_t* mod, uint32_t type_index, uint32_t slots,
                                             wasm_module_t** out_mod, uint32_t* out_func_idx, uint32_t* out_slots);
+
+#endif
 
 WASM_PRIVATE void wasm__cont_stack_release(wasm_runtime_t* rt, wasm__exec_stack_t* s);
 

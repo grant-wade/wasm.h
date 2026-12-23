@@ -46,6 +46,8 @@ The build has no cache: options that shape it are read on every run, so pass the
 | `--no-zig` | off | Skip the Zig package tests even when `zig` 0.17 is available. |
 | `--gc-stress` | off | Collect garbage before every GC allocation (`-DWASM_GC_STRESS`) in `build/gc-stress`. |
 | `--stack-stress` | off | Start execution stacks at one slot and one call frame, and move them to new, poisoned memory on every push that could grow them (`-DWASM_STACK_STRESS`), in `build/stack-stress` (`build/gc-stack-stress` with `--gc-stress`). |
+| `--register-vm` | off | Run code on the register VM (`-DWASM_REGISTER_VM=1`), with `-register-vm` added to the output directory. A function that uses an instruction the VM lacks traps when called. |
+| `--vm-dispatch=MODE` | the first the compiler supports | How the register VM's handlers reach each other: `tail`, `goto`, or `switch` (`-DWASM_VM_DISPATCH=1`, `2`, or `3`). |
 | `--fuzzer` | off | Also build the Clang/libFuzzer loader and execution harnesses. |
 | `--regenerate-examples` | off | Add `session_math_regenerate`, which rewrites the committed example module and wrappers with `emcc`. |
 | `--spec-proposals` | off | Run specification proposal suites the runtime does not implement instead of skipping them. |
