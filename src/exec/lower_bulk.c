@@ -13,8 +13,7 @@ static void wasm__lower_table_get(wasm__lower_t* t) {
     uint32_t index = wasm__read_leb128_u32(&t->r);
     wasm__operand_t x = wasm__lower_pop(t);
     uint32_t slot = wasm__lower_clean_slot(t, &x);
-    uint32_t op = (wasm__lower_is_func_table(&t->mod->tables[index]) ? WASM__R_tget_func_s : WASM__R_tget_ref_s) +
-                  (t->acc.i == slot);
+    uint32_t op = wasm__lower_is_func_table(&t->mod->tables[index]) ? WASM__R_tget_func : WASM__R_tget_ref;
 
     slot = wasm__lower_use(t, slot, 0);
     wasm__lower_trap_op(t, op, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, 0));
@@ -30,11 +29,10 @@ static void wasm__lower_table_set(wasm__lower_t* t) {
     wasm__operand_t v = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
     uint32_t slot = wasm__lower_clean_slot(t, &x);
-    uint32_t op = wasm__lower_is_func_table(table) ? WASM__R_tset_func_ss
-                  : top == WASM_TYPE_ANYREF        ? WASM__R_tset_any_ss
-                                                   : WASM__R_tset_ref_ss;
+    uint32_t op = wasm__lower_is_func_table(table) ? WASM__R_tset_func
+                  : top == WASM_TYPE_ANYREF        ? WASM__R_tset_any
+                                                   : WASM__R_tset_ref;
 
-    op += wasm__lower_variant(t->acc.i, slot, v.slot);
     slot = wasm__lower_use(t, slot, 0);
     wasm__lower_trap_op(t, op, wasm__lower_pack(slot, wasm__lower_use(t, v.slot, 1), (uint32_t)top));
     wasm__lower_reloc(t, WASM__RELOC_TABLE, index);

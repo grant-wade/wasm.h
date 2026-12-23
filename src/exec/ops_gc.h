@@ -17,18 +17,14 @@
 #define WASM__R_FIELD_SETS(X) X(8, uint8_t) X(16, uint16_t) X(32, uint32_t) X(64, uint64_t)
 
 /* struct.get: result W0, object W1, byte offset WU. struct.set: object W0, value W1 or, for _i, a 16-bit immediate,
- * byte offset WU; the f32 and f64 ops store that accumulator. */
+ * byte offset WU. */
 #define WASM__R_STRUCT_GET(X, n) X(sget_##n##_s) X(sget_##n##_a)
 #define WASM__R_STRUCT_SET(X, n) \
     X(sset_##n##_ss) X(sset_##n##_as) X(sset_##n##_sa) X(sset_##n##_si) X(sset_##n##_ai)
 /* array.get: result W0, array W1, index W2 or, for _i, WU. array.set: array W0, index W1, value W2 or, for _i, a
- * signed immediate WI; the suffix says where each of the three is. */
-#define WASM__R_ARRAY_GET(X, n) \
-    X(aget_##n##_ss) X(aget_##n##_as) X(aget_##n##_sa) X(aget_##n##_si) X(aget_##n##_ai)
-#define WASM__R_ARRAY_SET(X, n)                                                            \
-    X(aset_##n##_sss) X(aset_##n##_ass) X(aset_##n##_sas) X(aset_##n##_ssa) X(aset_##n##_ssi) \
-    X(aset_##n##_asi) X(aset_##n##_sai)
-#define WASM__R_ARRAY_SET_F(X, n) X(aset_##n##_ss) X(aset_##n##_as) X(aset_##n##_sa)
+ * signed immediate WI. */
+#define WASM__R_ARRAY_GET(X, n) X(aget_##n##_ss) X(aget_##n##_as) X(aget_##n##_si)
+#define WASM__R_ARRAY_SET(X, n) X(aset_##n##_s) X(aset_##n##_i)
 
 /* What a cast's op requires of a reference that is not null; each has an _s and an _a variant but WASM__TEST_OTHER. */
 enum {
@@ -82,12 +78,12 @@ enum {
     WASM__R_STRUCT_GET(X, s16) WASM__R_STRUCT_GET(X, u32) WASM__R_STRUCT_GET(X, u64)              \
     WASM__R_STRUCT_GET(X, f32) WASM__R_STRUCT_GET(X, f64) X(sget_v)                               \
     WASM__R_STRUCT_SET(X, 8) WASM__R_STRUCT_SET(X, 16) WASM__R_STRUCT_SET(X, 32)                  \
-    WASM__R_STRUCT_SET(X, 64) X(sset_f32_s) X(sset_f32_a) X(sset_f64_s) X(sset_f64_a) X(sset_v)   \
+    WASM__R_STRUCT_SET(X, 64) X(sset_v)                                                           \
     WASM__R_ARRAY_GET(X, u8) WASM__R_ARRAY_GET(X, s8) WASM__R_ARRAY_GET(X, u16)                   \
     WASM__R_ARRAY_GET(X, s16) WASM__R_ARRAY_GET(X, u32) WASM__R_ARRAY_GET(X, u64)                 \
     WASM__R_ARRAY_GET(X, f32) WASM__R_ARRAY_GET(X, f64) X(aget_v)                                 \
     WASM__R_ARRAY_SET(X, 8) WASM__R_ARRAY_SET(X, 16) WASM__R_ARRAY_SET(X, 32)                     \
-    WASM__R_ARRAY_SET(X, 64) WASM__R_ARRAY_SET_F(X, f32) WASM__R_ARRAY_SET_F(X, f64) X(aset_v)    \
+    WASM__R_ARRAY_SET(X, 64) X(aset_v)                                                            \
     X(array_len_s) X(array_len_a) X(ref_i31_s) X(ref_i31_a) X(i31_get_s_s) X(i31_get_s_a)         \
     X(i31_get_u_s) X(i31_get_u_a) X(nonnull_s) X(nonnull_a) X(get_desc)                           \
     WASM__R_CAST_TESTS(X) WASM__R_DESC_TESTS(X) WASM__R_NEWS(X) WASM__R_GC_C_OPS(X)

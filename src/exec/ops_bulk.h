@@ -5,10 +5,8 @@
 
 /* table.get: result W0, index W1, table in the next word. table.set: index W0, value W1, the same. func is for function
  * references, any for those the collector moves, and ref for others, whose type is W2. */
-#define WASM__R_TABLE_ACCESSES(X)                                                                     \
-    X(tget_func_s) X(tget_func_a) X(tget_ref_s) X(tget_ref_a) X(tset_slow) X(tset_func_ss) X(tset_func_as) \
-    X(tset_func_sa) X(tset_any_ss) X(tset_any_as) X(tset_any_sa) X(tset_ref_ss) X(tset_ref_as)        \
-    X(tset_ref_sa) X(table_size)
+#define WASM__R_TABLE_ACCESSES(X) \
+    X(tget_func) X(tget_ref) X(tset_slow) X(tset_func) X(tset_any) X(tset_ref) X(table_size)
 
 /* Ops that call C on operands from the slot in the lower half up, with a segment index in the upper half, then a word
  * for each table, or for memory_init the memory index. */

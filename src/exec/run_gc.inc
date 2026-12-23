@@ -58,19 +58,6 @@ WASM__OP(sget_v) {
 WASM__R_FIELD_SETS(WASM__STRUCT_SET)
 #undef WASM__STRUCT_SET
 #undef WASM__STRUCT_SET_OP
-#define WASM__STRUCT_SETF(name, operand, acc)                                    \
-    WASM__OP(name) {                                                             \
-        const uint64_t w = pc[1], ref = (operand);                               \
-        WASM__NON_NULL(ref);                                                     \
-        WASM__CHECK_OBJECT(ref, WASM_GC_OBJ_STRUCT, WASM__WU + sizeof(acc));     \
-        memcpy(WASM__OBJECT(ref) + WASM__WU, &acc, sizeof(acc));                 \
-        WASM__NEXT(2);                                                           \
-    }
-WASM__STRUCT_SETF(sset_f32_s, WASM__U(WASM__W0), sa)
-WASM__STRUCT_SETF(sset_f32_a, a, sa)
-WASM__STRUCT_SETF(sset_f64_s, WASM__U(WASM__W0), fa)
-WASM__STRUCT_SETF(sset_f64_a, a, fa)
-#undef WASM__STRUCT_SETF
 WASM__OP(sset_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W0);
     WASM__NON_NULL(ref);
@@ -102,9 +89,7 @@ WASM__OP(sset_v) {
 #define WASM__ARRAY_GET(n, T, c, v)                                                   \
     WASM__ARRAY_GET_OP(aget_##n##_ss, WASM__U(WASM__W1), WASM__U(WASM__W2), T, c, v)  \
     WASM__ARRAY_GET_OP(aget_##n##_as, a, WASM__U(WASM__W2), T, c, v)                  \
-    WASM__ARRAY_GET_OP(aget_##n##_sa, WASM__U(WASM__W1), a, T, c, v)                  \
-    WASM__ARRAY_GET_OP(aget_##n##_si, WASM__U(WASM__W1), WASM__WU, T, c, v)           \
-    WASM__ARRAY_GET_OP(aget_##n##_ai, a, WASM__WU, T, c, v)
+    WASM__ARRAY_GET_OP(aget_##n##_si, WASM__U(WASM__W1), WASM__WU, T, c, v)
 WASM__R_FIELD_GETS(WASM__ARRAY_GET)
 #undef WASM__ARRAY_GET
 #undef WASM__ARRAY_GET_OP
@@ -116,42 +101,21 @@ WASM__OP(aget_v) {
     WASM__NEXT(2);
 }
 
-#define WASM__ARRAY_SET_OP(name, operand, index, T, value) \
-    WASM__OP(name) {                                       \
-        const uint64_t w = pc[1], ref = (operand);         \
-        const uint32_t i = (uint32_t)(index);              \
-        const T v_ = (T)(value);                           \
-        WASM__ELEM(sizeof(v_));                            \
-        memcpy(p, &v_, sizeof(v_));                        \
-        WASM__NEXT(2);                                     \
+#define WASM__ARRAY_SET_OP(name, T, value)                    \
+    WASM__OP(name) {                                          \
+        const uint64_t w = pc[1], ref = WASM__U(WASM__W0);    \
+        const uint32_t i = (uint32_t)WASM__U(WASM__W1);       \
+        const T v_ = (T)(value);                              \
+        WASM__ELEM(sizeof(v_));                               \
+        memcpy(p, &v_, sizeof(v_));                           \
+        WASM__NEXT(2);                                        \
     }
-#define WASM__ARRAY_SET(n, T)                                                                             \
-    WASM__ARRAY_SET_OP(aset_##n##_sss, WASM__U(WASM__W0), WASM__U(WASM__W1), T, WASM__U(WASM__W2))        \
-    WASM__ARRAY_SET_OP(aset_##n##_ass, a, WASM__U(WASM__W1), T, WASM__U(WASM__W2))                        \
-    WASM__ARRAY_SET_OP(aset_##n##_sas, WASM__U(WASM__W0), a, T, WASM__U(WASM__W2))                        \
-    WASM__ARRAY_SET_OP(aset_##n##_ssa, WASM__U(WASM__W0), WASM__U(WASM__W1), T, a)                        \
-    WASM__ARRAY_SET_OP(aset_##n##_ssi, WASM__U(WASM__W0), WASM__U(WASM__W1), T, WASM__WI)                 \
-    WASM__ARRAY_SET_OP(aset_##n##_asi, a, WASM__U(WASM__W1), T, WASM__WI)                                 \
-    WASM__ARRAY_SET_OP(aset_##n##_sai, WASM__U(WASM__W0), a, T, WASM__WI)
+#define WASM__ARRAY_SET(n, T)                                 \
+    WASM__ARRAY_SET_OP(aset_##n##_s, T, WASM__U(WASM__W2))    \
+    WASM__ARRAY_SET_OP(aset_##n##_i, T, WASM__WI)
 WASM__R_FIELD_SETS(WASM__ARRAY_SET)
 #undef WASM__ARRAY_SET
 #undef WASM__ARRAY_SET_OP
-#define WASM__ARRAY_SETF_OP(name, operand, index, acc) \
-    WASM__OP(name) {                                   \
-        const uint64_t w = pc[1], ref = (operand);     \
-        const uint32_t i = (uint32_t)(index);          \
-        WASM__ELEM(sizeof(acc));                       \
-        memcpy(p, &acc, sizeof(acc));                  \
-        WASM__NEXT(2);                                 \
-    }
-#define WASM__ARRAY_SETF(n, acc)                                                        \
-    WASM__ARRAY_SETF_OP(aset_##n##_ss, WASM__U(WASM__W0), WASM__U(WASM__W1), acc)       \
-    WASM__ARRAY_SETF_OP(aset_##n##_as, a, WASM__U(WASM__W1), acc)                       \
-    WASM__ARRAY_SETF_OP(aset_##n##_sa, WASM__U(WASM__W0), a, acc)
-WASM__ARRAY_SETF(f32, sa)
-WASM__ARRAY_SETF(f64, fa)
-#undef WASM__ARRAY_SETF
-#undef WASM__ARRAY_SETF_OP
 WASM__OP(aset_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W0);
     const uint32_t i = (uint32_t)WASM__U(WASM__W1);

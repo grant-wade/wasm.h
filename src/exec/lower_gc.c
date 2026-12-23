@@ -105,12 +105,7 @@ static void wasm__lower_struct_set(wasm__lower_t* t) {
         wasm__lower_trap_op(t, WASM__R_sset_v, wasm__lower_pack(slot, value, offset));
         return;
     }
-    if (kind == 2u && t->acc.f32 == v.slot)
-        op = WASM__R_sset_f32_s + (t->acc.i == x.slot);
-    else if (kind == 3u && t->acc.f64 == v.slot)
-        op = WASM__R_sset_f64_s + (t->acc.i == x.slot);
-    else
-        op = WASM__R_sset_8_ss + kind * 5u + wasm__lower_variant(t->acc.i, x.slot, v.slot);
+    op = WASM__R_sset_8_ss + kind * 5u + wasm__lower_variant(t->acc.i, x.slot, v.slot);
     slot = wasm__lower_use(t, x.slot, 0);
     wasm__lower_trap_op(t, op, wasm__lower_pack(slot, wasm__lower_use(t, v.slot, 1), offset));
 }
@@ -120,17 +115,16 @@ static void wasm__lower_array_get(wasm__lower_t* t, int is_signed) {
     uint32_t kind = wasm__lower_get_kind(&at->field, is_signed);
     wasm__operand_t i = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t op = kind == 8u ? WASM__R_aget_v : WASM__R_aget_u8_ss + kind * 5u;
+    uint32_t op = kind == 8u ? WASM__R_aget_v : WASM__R_aget_u8_ss + kind * 3u;
     uint32_t slot;
     uint32_t index;
 
     if (kind != 8u && i.kind == WASM__E_CONST) {
-        op += 3u + (t->acc.i == x.slot);
         slot = wasm__lower_use(t, x.slot, 0);
-        wasm__lower_trap_op(t, op, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, (uint32_t)i.imm));
+        wasm__lower_trap_op(t, op + 2u, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, (uint32_t)i.imm));
     } else {
         (void)wasm__lower_slot(t, &i);
-        if (kind != 8u) op += wasm__lower_variant(t->acc.i, x.slot, i.slot);
+        op += kind != 8u && t->acc.i == x.slot;
         slot = wasm__lower_use(t, x.slot, 0);
         index = wasm__lower_use(t, i.slot, 1);
         wasm__lower_trap_op(t, op, wasm__lower_pack4(wasm__lower_dst(t, x.home), slot, index, 0));
@@ -144,27 +138,18 @@ static void wasm__lower_array_set(wasm__lower_t* t) {
     wasm__operand_t v = wasm__lower_pop(t);
     wasm__operand_t i = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t op = WASM__R_aset_8_sss + kind * 7u;
+    uint32_t op = kind == 4u ? WASM__R_aset_v : WASM__R_aset_8_s + kind * 2u;
     uint32_t value = 0;
     uint32_t slot;
     uint32_t index;
 
     (void)wasm__lower_slot(t, &i);
     if (wasm__lower_set_imm(&v, kind, 32u, &value)) {
-        op += 4u + wasm__lower_variant(t->acc.i, x.slot, i.slot);
         slot = wasm__lower_use(t, x.slot, 0);
-        wasm__lower_trap_op(t, op, wasm__lower_pack(slot, wasm__lower_use(t, i.slot, 1), value));
+        wasm__lower_trap_op(t, op + 1u, wasm__lower_pack(slot, wasm__lower_use(t, i.slot, 1), value));
         return;
     }
     (void)wasm__lower_slot(t, &v);
-    if (kind == 4u)
-        op = WASM__R_aset_v;
-    else if (kind == 2u && t->acc.f32 == v.slot)
-        op = WASM__R_aset_f32_ss + wasm__lower_variant(t->acc.i, x.slot, i.slot);
-    else if (kind == 3u && t->acc.f64 == v.slot)
-        op = WASM__R_aset_f64_ss + wasm__lower_variant(t->acc.i, x.slot, i.slot);
-    else
-        op += t->acc.i == x.slot ? 1u : t->acc.i == i.slot ? 2u : t->acc.i == v.slot ? 3u : 0u;
     slot = wasm__lower_use(t, x.slot, 0);
     index = wasm__lower_use(t, i.slot, 1);
     value = kind == 4u ? wasm__lower_use_v128(t, v.slot, 2) : wasm__lower_use(t, v.slot, 2);

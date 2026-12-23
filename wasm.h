@@ -24721,10 +24721,8 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uin
 
 /* table.get: result W0, index W1, table in the next word. table.set: index W0, value W1, the same. func is for function
  * references, any for those the collector moves, and ref for others, whose type is W2. */
-#define WASM__R_TABLE_ACCESSES(X)                                                                     \
-    X(tget_func_s) X(tget_func_a) X(tget_ref_s) X(tget_ref_a) X(tset_slow) X(tset_func_ss) X(tset_func_as) \
-    X(tset_func_sa) X(tset_any_ss) X(tset_any_as) X(tset_any_sa) X(tset_ref_ss) X(tset_ref_as)        \
-    X(tset_ref_sa) X(table_size)
+#define WASM__R_TABLE_ACCESSES(X) \
+    X(tget_func) X(tget_ref) X(tset_slow) X(tset_func) X(tset_any) X(tset_ref) X(table_size)
 
 /* Ops that call C on operands from the slot in the lower half up, with a segment index in the upper half, then a word
  * for each table, or for memory_init the memory index. */
@@ -24776,18 +24774,14 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uin
 #define WASM__R_FIELD_SETS(X) X(8, uint8_t) X(16, uint16_t) X(32, uint32_t) X(64, uint64_t)
 
 /* struct.get: result W0, object W1, byte offset WU. struct.set: object W0, value W1 or, for _i, a 16-bit immediate,
- * byte offset WU; the f32 and f64 ops store that accumulator. */
+ * byte offset WU. */
 #define WASM__R_STRUCT_GET(X, n) X(sget_##n##_s) X(sget_##n##_a)
 #define WASM__R_STRUCT_SET(X, n) \
     X(sset_##n##_ss) X(sset_##n##_as) X(sset_##n##_sa) X(sset_##n##_si) X(sset_##n##_ai)
 /* array.get: result W0, array W1, index W2 or, for _i, WU. array.set: array W0, index W1, value W2 or, for _i, a
- * signed immediate WI; the suffix says where each of the three is. */
-#define WASM__R_ARRAY_GET(X, n) \
-    X(aget_##n##_ss) X(aget_##n##_as) X(aget_##n##_sa) X(aget_##n##_si) X(aget_##n##_ai)
-#define WASM__R_ARRAY_SET(X, n)                                                            \
-    X(aset_##n##_sss) X(aset_##n##_ass) X(aset_##n##_sas) X(aset_##n##_ssa) X(aset_##n##_ssi) \
-    X(aset_##n##_asi) X(aset_##n##_sai)
-#define WASM__R_ARRAY_SET_F(X, n) X(aset_##n##_ss) X(aset_##n##_as) X(aset_##n##_sa)
+ * signed immediate WI. */
+#define WASM__R_ARRAY_GET(X, n) X(aget_##n##_ss) X(aget_##n##_as) X(aget_##n##_si)
+#define WASM__R_ARRAY_SET(X, n) X(aset_##n##_s) X(aset_##n##_i)
 
 /* What a cast's op requires of a reference that is not null; each has an _s and an _a variant but WASM__TEST_OTHER. */
 enum {
@@ -24841,12 +24835,12 @@ enum {
     WASM__R_STRUCT_GET(X, s16) WASM__R_STRUCT_GET(X, u32) WASM__R_STRUCT_GET(X, u64)              \
     WASM__R_STRUCT_GET(X, f32) WASM__R_STRUCT_GET(X, f64) X(sget_v)                               \
     WASM__R_STRUCT_SET(X, 8) WASM__R_STRUCT_SET(X, 16) WASM__R_STRUCT_SET(X, 32)                  \
-    WASM__R_STRUCT_SET(X, 64) X(sset_f32_s) X(sset_f32_a) X(sset_f64_s) X(sset_f64_a) X(sset_v)   \
+    WASM__R_STRUCT_SET(X, 64) X(sset_v)                                                           \
     WASM__R_ARRAY_GET(X, u8) WASM__R_ARRAY_GET(X, s8) WASM__R_ARRAY_GET(X, u16)                   \
     WASM__R_ARRAY_GET(X, s16) WASM__R_ARRAY_GET(X, u32) WASM__R_ARRAY_GET(X, u64)                 \
     WASM__R_ARRAY_GET(X, f32) WASM__R_ARRAY_GET(X, f64) X(aget_v)                                 \
     WASM__R_ARRAY_SET(X, 8) WASM__R_ARRAY_SET(X, 16) WASM__R_ARRAY_SET(X, 32)                     \
-    WASM__R_ARRAY_SET(X, 64) WASM__R_ARRAY_SET_F(X, f32) WASM__R_ARRAY_SET_F(X, f64) X(aset_v)    \
+    WASM__R_ARRAY_SET(X, 64) X(aset_v)                                                            \
     X(array_len_s) X(array_len_a) X(ref_i31_s) X(ref_i31_a) X(i31_get_s_s) X(i31_get_s_a)         \
     X(i31_get_u_s) X(i31_get_u_a) X(nonnull_s) X(nonnull_a) X(get_desc)                           \
     WASM__R_CAST_TESTS(X) WASM__R_DESC_TESTS(X) WASM__R_NEWS(X) WASM__R_GC_C_OPS(X)
@@ -27944,12 +27938,7 @@ static void wasm__lower_struct_set(wasm__lower_t* t) {
         wasm__lower_trap_op(t, WASM__R_sset_v, wasm__lower_pack(slot, value, offset));
         return;
     }
-    if (kind == 2u && t->acc.f32 == v.slot)
-        op = WASM__R_sset_f32_s + (t->acc.i == x.slot);
-    else if (kind == 3u && t->acc.f64 == v.slot)
-        op = WASM__R_sset_f64_s + (t->acc.i == x.slot);
-    else
-        op = WASM__R_sset_8_ss + kind * 5u + wasm__lower_variant(t->acc.i, x.slot, v.slot);
+    op = WASM__R_sset_8_ss + kind * 5u + wasm__lower_variant(t->acc.i, x.slot, v.slot);
     slot = wasm__lower_use(t, x.slot, 0);
     wasm__lower_trap_op(t, op, wasm__lower_pack(slot, wasm__lower_use(t, v.slot, 1), offset));
 }
@@ -27959,17 +27948,16 @@ static void wasm__lower_array_get(wasm__lower_t* t, int is_signed) {
     uint32_t kind = wasm__lower_get_kind(&at->field, is_signed);
     wasm__operand_t i = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t op = kind == 8u ? WASM__R_aget_v : WASM__R_aget_u8_ss + kind * 5u;
+    uint32_t op = kind == 8u ? WASM__R_aget_v : WASM__R_aget_u8_ss + kind * 3u;
     uint32_t slot;
     uint32_t index;
 
     if (kind != 8u && i.kind == WASM__E_CONST) {
-        op += 3u + (t->acc.i == x.slot);
         slot = wasm__lower_use(t, x.slot, 0);
-        wasm__lower_trap_op(t, op, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, (uint32_t)i.imm));
+        wasm__lower_trap_op(t, op + 2u, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, (uint32_t)i.imm));
     } else {
         (void)wasm__lower_slot(t, &i);
-        if (kind != 8u) op += wasm__lower_variant(t->acc.i, x.slot, i.slot);
+        op += kind != 8u && t->acc.i == x.slot;
         slot = wasm__lower_use(t, x.slot, 0);
         index = wasm__lower_use(t, i.slot, 1);
         wasm__lower_trap_op(t, op, wasm__lower_pack4(wasm__lower_dst(t, x.home), slot, index, 0));
@@ -27983,27 +27971,18 @@ static void wasm__lower_array_set(wasm__lower_t* t) {
     wasm__operand_t v = wasm__lower_pop(t);
     wasm__operand_t i = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t op = WASM__R_aset_8_sss + kind * 7u;
+    uint32_t op = kind == 4u ? WASM__R_aset_v : WASM__R_aset_8_s + kind * 2u;
     uint32_t value = 0;
     uint32_t slot;
     uint32_t index;
 
     (void)wasm__lower_slot(t, &i);
     if (wasm__lower_set_imm(&v, kind, 32u, &value)) {
-        op += 4u + wasm__lower_variant(t->acc.i, x.slot, i.slot);
         slot = wasm__lower_use(t, x.slot, 0);
-        wasm__lower_trap_op(t, op, wasm__lower_pack(slot, wasm__lower_use(t, i.slot, 1), value));
+        wasm__lower_trap_op(t, op + 1u, wasm__lower_pack(slot, wasm__lower_use(t, i.slot, 1), value));
         return;
     }
     (void)wasm__lower_slot(t, &v);
-    if (kind == 4u)
-        op = WASM__R_aset_v;
-    else if (kind == 2u && t->acc.f32 == v.slot)
-        op = WASM__R_aset_f32_ss + wasm__lower_variant(t->acc.i, x.slot, i.slot);
-    else if (kind == 3u && t->acc.f64 == v.slot)
-        op = WASM__R_aset_f64_ss + wasm__lower_variant(t->acc.i, x.slot, i.slot);
-    else
-        op += t->acc.i == x.slot ? 1u : t->acc.i == i.slot ? 2u : t->acc.i == v.slot ? 3u : 0u;
     slot = wasm__lower_use(t, x.slot, 0);
     index = wasm__lower_use(t, i.slot, 1);
     value = kind == 4u ? wasm__lower_use_v128(t, v.slot, 2) : wasm__lower_use(t, v.slot, 2);
@@ -28529,8 +28508,7 @@ static void wasm__lower_table_get(wasm__lower_t* t) {
     uint32_t index = wasm__read_leb128_u32(&t->r);
     wasm__operand_t x = wasm__lower_pop(t);
     uint32_t slot = wasm__lower_clean_slot(t, &x);
-    uint32_t op = (wasm__lower_is_func_table(&t->mod->tables[index]) ? WASM__R_tget_func_s : WASM__R_tget_ref_s) +
-                  (t->acc.i == slot);
+    uint32_t op = wasm__lower_is_func_table(&t->mod->tables[index]) ? WASM__R_tget_func : WASM__R_tget_ref;
 
     slot = wasm__lower_use(t, slot, 0);
     wasm__lower_trap_op(t, op, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, 0));
@@ -28546,11 +28524,10 @@ static void wasm__lower_table_set(wasm__lower_t* t) {
     wasm__operand_t v = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
     uint32_t slot = wasm__lower_clean_slot(t, &x);
-    uint32_t op = wasm__lower_is_func_table(table) ? WASM__R_tset_func_ss
-                  : top == WASM_TYPE_ANYREF        ? WASM__R_tset_any_ss
-                                                   : WASM__R_tset_ref_ss;
+    uint32_t op = wasm__lower_is_func_table(table) ? WASM__R_tset_func
+                  : top == WASM_TYPE_ANYREF        ? WASM__R_tset_any
+                                                   : WASM__R_tset_ref;
 
-    op += wasm__lower_variant(t->acc.i, slot, v.slot);
     slot = wasm__lower_use(t, slot, 0);
     wasm__lower_trap_op(t, op, wasm__lower_pack(slot, wasm__lower_use(t, v.slot, 1), (uint32_t)top));
     wasm__lower_reloc(t, WASM__RELOC_TABLE, index);
@@ -35687,19 +35664,6 @@ WASM__OP(sget_v) {
 WASM__R_FIELD_SETS(WASM__STRUCT_SET)
 #undef WASM__STRUCT_SET
 #undef WASM__STRUCT_SET_OP
-#define WASM__STRUCT_SETF(name, operand, acc)                                    \
-    WASM__OP(name) {                                                             \
-        const uint64_t w = pc[1], ref = (operand);                               \
-        WASM__NON_NULL(ref);                                                     \
-        WASM__CHECK_OBJECT(ref, WASM_GC_OBJ_STRUCT, WASM__WU + sizeof(acc));     \
-        memcpy(WASM__OBJECT(ref) + WASM__WU, &acc, sizeof(acc));                 \
-        WASM__NEXT(2);                                                           \
-    }
-WASM__STRUCT_SETF(sset_f32_s, WASM__U(WASM__W0), sa)
-WASM__STRUCT_SETF(sset_f32_a, a, sa)
-WASM__STRUCT_SETF(sset_f64_s, WASM__U(WASM__W0), fa)
-WASM__STRUCT_SETF(sset_f64_a, a, fa)
-#undef WASM__STRUCT_SETF
 WASM__OP(sset_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W0);
     WASM__NON_NULL(ref);
@@ -35731,9 +35695,7 @@ WASM__OP(sset_v) {
 #define WASM__ARRAY_GET(n, T, c, v)                                                   \
     WASM__ARRAY_GET_OP(aget_##n##_ss, WASM__U(WASM__W1), WASM__U(WASM__W2), T, c, v)  \
     WASM__ARRAY_GET_OP(aget_##n##_as, a, WASM__U(WASM__W2), T, c, v)                  \
-    WASM__ARRAY_GET_OP(aget_##n##_sa, WASM__U(WASM__W1), a, T, c, v)                  \
-    WASM__ARRAY_GET_OP(aget_##n##_si, WASM__U(WASM__W1), WASM__WU, T, c, v)           \
-    WASM__ARRAY_GET_OP(aget_##n##_ai, a, WASM__WU, T, c, v)
+    WASM__ARRAY_GET_OP(aget_##n##_si, WASM__U(WASM__W1), WASM__WU, T, c, v)
 WASM__R_FIELD_GETS(WASM__ARRAY_GET)
 #undef WASM__ARRAY_GET
 #undef WASM__ARRAY_GET_OP
@@ -35745,42 +35707,21 @@ WASM__OP(aget_v) {
     WASM__NEXT(2);
 }
 
-#define WASM__ARRAY_SET_OP(name, operand, index, T, value) \
-    WASM__OP(name) {                                       \
-        const uint64_t w = pc[1], ref = (operand);         \
-        const uint32_t i = (uint32_t)(index);              \
-        const T v_ = (T)(value);                           \
-        WASM__ELEM(sizeof(v_));                            \
-        memcpy(p, &v_, sizeof(v_));                        \
-        WASM__NEXT(2);                                     \
+#define WASM__ARRAY_SET_OP(name, T, value)                    \
+    WASM__OP(name) {                                          \
+        const uint64_t w = pc[1], ref = WASM__U(WASM__W0);    \
+        const uint32_t i = (uint32_t)WASM__U(WASM__W1);       \
+        const T v_ = (T)(value);                              \
+        WASM__ELEM(sizeof(v_));                               \
+        memcpy(p, &v_, sizeof(v_));                           \
+        WASM__NEXT(2);                                        \
     }
-#define WASM__ARRAY_SET(n, T)                                                                             \
-    WASM__ARRAY_SET_OP(aset_##n##_sss, WASM__U(WASM__W0), WASM__U(WASM__W1), T, WASM__U(WASM__W2))        \
-    WASM__ARRAY_SET_OP(aset_##n##_ass, a, WASM__U(WASM__W1), T, WASM__U(WASM__W2))                        \
-    WASM__ARRAY_SET_OP(aset_##n##_sas, WASM__U(WASM__W0), a, T, WASM__U(WASM__W2))                        \
-    WASM__ARRAY_SET_OP(aset_##n##_ssa, WASM__U(WASM__W0), WASM__U(WASM__W1), T, a)                        \
-    WASM__ARRAY_SET_OP(aset_##n##_ssi, WASM__U(WASM__W0), WASM__U(WASM__W1), T, WASM__WI)                 \
-    WASM__ARRAY_SET_OP(aset_##n##_asi, a, WASM__U(WASM__W1), T, WASM__WI)                                 \
-    WASM__ARRAY_SET_OP(aset_##n##_sai, WASM__U(WASM__W0), a, T, WASM__WI)
+#define WASM__ARRAY_SET(n, T)                                 \
+    WASM__ARRAY_SET_OP(aset_##n##_s, T, WASM__U(WASM__W2))    \
+    WASM__ARRAY_SET_OP(aset_##n##_i, T, WASM__WI)
 WASM__R_FIELD_SETS(WASM__ARRAY_SET)
 #undef WASM__ARRAY_SET
 #undef WASM__ARRAY_SET_OP
-#define WASM__ARRAY_SETF_OP(name, operand, index, acc) \
-    WASM__OP(name) {                                   \
-        const uint64_t w = pc[1], ref = (operand);     \
-        const uint32_t i = (uint32_t)(index);          \
-        WASM__ELEM(sizeof(acc));                       \
-        memcpy(p, &acc, sizeof(acc));                  \
-        WASM__NEXT(2);                                 \
-    }
-#define WASM__ARRAY_SETF(n, acc)                                                        \
-    WASM__ARRAY_SETF_OP(aset_##n##_ss, WASM__U(WASM__W0), WASM__U(WASM__W1), acc)       \
-    WASM__ARRAY_SETF_OP(aset_##n##_as, a, WASM__U(WASM__W1), acc)                       \
-    WASM__ARRAY_SETF_OP(aset_##n##_sa, WASM__U(WASM__W0), a, acc)
-WASM__ARRAY_SETF(f32, sa)
-WASM__ARRAY_SETF(f64, fa)
-#undef WASM__ARRAY_SETF
-#undef WASM__ARRAY_SETF_OP
 WASM__OP(aset_v) {
     const uint64_t w = pc[1], ref = WASM__U(WASM__W0);
     const uint32_t i = (uint32_t)WASM__U(WASM__W1);
@@ -36082,18 +36023,16 @@ WASM__C_OP(extern_convert, wasm__run_extern_convert, 2)
 /* Handlers of the table instructions, memory.init, and data.drop. */
 
 #define WASM__TABLE ((wasm_table_t*)(uintptr_t)pc[2])
-#define WASM__TABLE_GET(name, operand, value)                                          \
+#define WASM__TABLE_GET(name, value)                                                   \
     WASM__OP(name) {                                                                   \
-        const uint64_t w = pc[1], i = (operand);                                       \
+        const uint64_t w = pc[1], i = WASM__U(WASM__W1);                               \
         const wasm_table_t* table = WASM__TABLE;                                       \
         if (WASM__UNLIKELY(i >= table->size)) WASM__TRAP_OP(WASM_ERR_OUT_OF_BOUNDS);   \
         WASM__U(WASM__W0) = a = (value);                                               \
         WASM__NEXT(3);                                                                 \
     }
-WASM__TABLE_GET(tget_func_s, WASM__U(WASM__W1), (uint32_t)(table->elems[i].of.funcref + 1u))
-WASM__TABLE_GET(tget_func_a, a, (uint32_t)(table->elems[i].of.funcref + 1u))
-WASM__TABLE_GET(tget_ref_s, WASM__U(WASM__W1), (uint64_t)table->elems[i].of.gc_ref)
-WASM__TABLE_GET(tget_ref_a, a, (uint64_t)table->elems[i].of.gc_ref)
+WASM__TABLE_GET(tget_func, (uint32_t)(table->elems[i].of.funcref + 1u))
+WASM__TABLE_GET(tget_ref, (uint64_t)table->elems[i].of.gc_ref)
 #undef WASM__TABLE_GET
 
 WASM__OP(tset_slow) {
@@ -36106,30 +36045,24 @@ WASM__OP(tset_slow) {
     WASM__NEXT(3);
 }
 /* fast says whether ref, not null, can be stored as of.field = value with type kind. */
-#define WASM__TABLE_SET(name, index, operand, fast, kind, field, value)                                       \
-    WASM__OP(name) {                                                                                          \
-        const uint64_t w = pc[1], i = (index), ref = (operand);                                               \
-        const wasm_table_t* table = WASM__TABLE;                                                              \
-        wasm_value_t* elem;                                                                                   \
-        if (WASM__UNLIKELY(i >= table->size || ref == 0 || !(fast))) WASM__HAND_TO(tset_slow);                \
-        elem = &table->elems[i];                                                                              \
-        elem->type = (kind);                                                                                  \
-        elem->of.field = (value);                                                                             \
-        (void)w;                                                                                              \
-        WASM__NEXT(3);                                                                                        \
+#define WASM__TABLE_SET(name, fast, kind, field, value)                                        \
+    WASM__OP(name) {                                                                           \
+        const uint64_t w = pc[1], i = WASM__U(WASM__W0), ref = WASM__U(WASM__W1);              \
+        const wasm_table_t* table = WASM__TABLE;                                               \
+        wasm_value_t* elem;                                                                    \
+        if (WASM__UNLIKELY(i >= table->size || ref == 0 || !(fast))) WASM__HAND_TO(tset_slow); \
+        elem = &table->elems[i];                                                               \
+        elem->type = (kind);                                                                   \
+        elem->of.field = (value);                                                              \
+        WASM__NEXT(3);                                                                         \
     }
-#define WASM__TABLE_SET3(name, fast, kind, field, value)                                                      \
-    WASM__TABLE_SET(name##_ss, WASM__U(WASM__W0), WASM__U(WASM__W1), fast, kind, field, value)                \
-    WASM__TABLE_SET(name##_as, a, WASM__U(WASM__W1), fast, kind, field, value)                                \
-    WASM__TABLE_SET(name##_sa, WASM__U(WASM__W0), a, fast, kind, field, value)
-WASM__TABLE_SET3(tset_func, 1, WASM_TYPE_FUNCREF, funcref, (uint32_t)ref - 1u)
-WASM__TABLE_SET3(tset_any,
-                 (ref & 1u) == 0 && (uintptr_t)ref - (uintptr_t)rt->gc_heap < (uintptr_t)rt->gc_heap_size,
-                 ((const wasm_gc_header_t*)(uintptr_t)ref)->kind == WASM_GC_OBJ_ARRAY ? WASM_TYPE_ARRAYREF
-                                                                                    : WASM_TYPE_STRUCTREF,
-                 gc_ref, (uintptr_t)ref)
-WASM__TABLE_SET3(tset_ref, 1, (wasm_valtype_t)WASM__W2, gc_ref, (uintptr_t)ref)
-#undef WASM__TABLE_SET3
+WASM__TABLE_SET(tset_func, 1, WASM_TYPE_FUNCREF, funcref, (uint32_t)ref - 1u)
+WASM__TABLE_SET(tset_any,
+                (ref & 1u) == 0 && (uintptr_t)ref - (uintptr_t)rt->gc_heap < (uintptr_t)rt->gc_heap_size,
+                ((const wasm_gc_header_t*)(uintptr_t)ref)->kind == WASM_GC_OBJ_ARRAY ? WASM_TYPE_ARRAYREF
+                                                                                   : WASM_TYPE_STRUCTREF,
+                gc_ref, (uintptr_t)ref)
+WASM__TABLE_SET(tset_ref, 1, (wasm_valtype_t)WASM__W2, gc_ref, (uintptr_t)ref)
 #undef WASM__TABLE_SET
 
 WASM__OP(table_size) {
