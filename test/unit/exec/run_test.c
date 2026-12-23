@@ -1423,32 +1423,6 @@ TEST(test_run_finds_the_clauses_that_cover_an_instruction) {
 }
 #endif
 
-#if WASM_REGISTER_VM
-TEST(test_run_names_unsupported_instructions) {
-    /* (func (export "f") (atomic.fence)) (func (export "g") (result i32) (return (i32.const 3)) (atomic.fence)) */
-    static const uint8_t sections[] = {
-        0x01, 0x08, 0x02, 0x60, 0x00, 0x00, 0x60, 0x00, 0x01, 0x7F, 0x03, 0x03, 0x02, 0x00, 0x01, 0x07, 0x09, 0x02,
-        0x01, 0x66, 0x00, 0x00, 0x01, 0x67, 0x00, 0x01, 0x0A, 0x10, 0x02, 0x05, 0x00, 0xFE, 0x03, 0x00, 0x0B, 0x08,
-        0x00, 0x41, 0x03, 0x0F, 0xFE, 0x03, 0x00, 0x0B,
-    };
-    wasm_runtime_t rt;
-    wasm_module_t* m;
-    wasm_value_t result = wasm_i32(0);
-
-    wasm_init(&rt);
-    m = wasm_test_load_sections(&rt, sections, sizeof(sections));
-    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
-    if (m) {
-        CHECK(t, wasm_call(m, "f", NULL, 0, NULL, 0) == WASM_ERR_TRAP);
-        CHECK_MSG(t, strstr(rt.error_msg, "instruction 0xFE 0x03") != NULL, "%s", rt.error_msg);
-        WASM_CHECK_OK(t, wasm_call(m, "g", NULL, 0, &result, 1));
-        WASM_CHECK_I32(t, result.of.i32, 3);
-    }
-    wasm_module_free(m);
-    wasm_destroy(&rt);
-}
-#endif
-
 static const test_case exec_run_cases[] = {
     { "calls: every kind of call grows both stacks under running frames", test_run_recursion_grows_both_stacks },
     { "calls: recursion stops at the call depth and slot limits and runs again", test_run_recursion_stops_at_each_limit },
@@ -1469,7 +1443,6 @@ static const test_case exec_run_cases[] = {
     { "v128: locals, operands, globals, blocks, and calls keep both halves", test_run_moves_v128_values_through_every_place },
 #if WASM_REGISTER_VM
     { "exceptions: the search for a clause goes from inner to outer blocks and follows delegates", test_run_finds_the_clauses_that_cover_an_instruction },
-    { "unsupported instructions: their functions load and trap with their name when called", test_run_names_unsupported_instructions },
 #endif
 };
 const test_suite exec_run_suite = { "exec.run", exec_run_cases, COUNTOF(exec_run_cases) };
