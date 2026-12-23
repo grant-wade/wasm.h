@@ -33,9 +33,10 @@ Keep areas in separate files, with small registration points in shared files, be
 - Code is an array of `uint64_t`: a handler address, then a word of 16-bit slot numbers and immediates, then any further words. Handler addresses go through one accessor, so a denser encoding can be tried later.
 - The operand word's fields, from the low bits, are W0 to W3. Computations write slot W0 from slots W1 and W2 or an immediate in the upper half. Branches test W0 and W1 and hold their distance in the upper half. Loads have the result in W0, the address in W1, and the offset above; stores the address in W0 and the value in W1. `src/exec/ops.h` describes the rest.
 - Handler bodies are written once and build three ways: tail calls where the compiler has `musttail` and `preserve_none` (clang, and GCC 16 on arm64 and x86-64, both verified), computed goto on other GCC and clang versions, and a standard C switch elsewhere (MSVC). `WASM_VM_DISPATCH` forces each mode for tests. With an empty `asm` before each jump, computed goto is as fast as tail calls with clang.
+- MSVC does not optimize a function as large as all handlers together, so with the switch they are spread over functions that pass on the ops they lack. `WASM__NEXT_LOOP(name)` between the includes in `run.c` starts the next function. `cbuild` turns on MSVC's warning C4883, which reports a function too large to optimize.
 - 32-bit hosts are supported.
 - Slots beyond 16 bits are reached with wide move ops through six low scratch slots, two for each of an op's three operands. No valid function is rejected for its size. A call moves parameters past the scratch slots up itself, so a frame has its final layout at every stop.
-- A v128 is two slots of its frame in slot order and never in an accumulator.
+- A v128 is two slots of its frame in slot order.
 - Code that holds pointers into its module instance (globals, tables, functions) records a relocation for each, applied by `wasm__copy_translation`. Specialize on declared minimum sizes only, never on current ones.
 - Each op that can trap, call, or stop maps to the bytecode offset of the Wasm instruction responsible, also when ops are fused.
 
@@ -47,7 +48,7 @@ Keep areas in separate files, with small registration points in shared files, be
 
 ## Accumulators
 
-The last i32/i64, f64, and f32 results stay in machine registers. An accumulator is written through to its slot, is invalid at labels, and never survives an op that can collect, suspend, or move the stack.
+The last i32/i64, f64, and f32 results stay in machine registers, and with tail calls the last v128 (`WASM__VEC_ACC`). An accumulator is written through to its slot, is invalid at labels, and never survives an op that can collect, suspend, or move the stack.
 
 ## GC maps
 
@@ -105,6 +106,7 @@ A continuation's first frame returns to `cont_exit`. A frame that waits on anoth
 
 **v128 values**
 - `wasm__lower_push_v128`, `wasm__lower_use_v128`, and `wasm__lower_def` with `WASM__ACC_V128` are the v128 forms of `push_temp`, `use`, and `def`. `wasm__lower_dst` serves both. `wasm__lower_push_types` picks by type.
+- Handlers read and write a v128 with `WASM__VL` and `WASM__VS`, which keep its accumulator right. `src/simd/vector.h` has a `WASM__VEC_<name>` for each instruction, on native vectors.
 - A v128 operand is a temporary or a local. `wasm__lower_slot` gives its first slot.
 - An op whose result is in W0 and whose last words are its own lets a following `local.set` retarget it, as scalar ops do.
 - Handlers read all operands before they write the result, which may overlap them. `WASM__MOVE_V128` does.
