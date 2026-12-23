@@ -12,6 +12,7 @@
 #define MAX_CALLS 64u
 #define MAX_VALUES 32u
 #define FUEL UINT64_C(20000)
+#define MAX_CALLBACKS 16u /* in one call of an export */
 #define MAX_STOPS 1000000u
 #define MAX_MEMORY_BYTES (1024u * 1024u)
 #define MAX_TABLE_ELEMENTS 4096u
@@ -57,6 +58,7 @@ typedef struct run_t {
     int is_unclean; /* a call left frames, slots, or exceptions behind */
     uint32_t host_calls;
     uint32_t depth;                    /* host functions calling back */
+    uint32_t num_callbacks;            /* such calls so far */
     uint64_t nested_fuel;              /* what calls from host functions used */
     wasm_value_t* pending[MAX_VALUES]; /* results of the host function that yielded */
     uint32_t num_pending;
@@ -308,7 +310,9 @@ static wasm_error_t call_back(run_t* run, wasm_module_t* mod, const char* name, 
     uint32_t index;
     wasm_error_t err;
 
-    if (run->depth >= 2u || !wasm_find_export(mod, name, &kind, &index) || kind != WASM_EXPORT_FUNC) return WASM_OK;
+    if (run->depth >= 2u || run->num_callbacks++ >= MAX_CALLBACKS || !wasm_find_export(mod, name, &kind, &index) ||
+        kind != WASM_EXPORT_FUNC)
+        return WASM_OK;
     type = wasm_func_functype(mod, index);
     if (type->num_params != 1 || type->params[0] != WASM_TYPE_I32 || type->num_results != (result ? 1u : 0u) ||
         (result && type->results[0] != WASM_TYPE_I32))
@@ -348,7 +352,7 @@ static wasm_error_t host_function(wasm_module_t* mod, const wasm_value_t* args, 
     x = hash_bytes(run->host_calls++, (const uint8_t*)text.data, text.len);
     free(text.data);
     if (can_stop && next_choice(run, is_named(stub, "interrupt") ? 2u : 8u) == 0) wasm_runtime_interrupt(rt);
-    if (is_named(stub, "collect")) wasm_gc_collect(rt);
+    if (is_named(stub, "collect") && run->host_calls < 50u) wasm_gc_collect(rt);
     if (is_named(stub, "throw") && x % 3u == 0) {
         wasm_value_t arg = wasm_i32((int32_t)(x >> 32));
 
@@ -574,7 +578,7 @@ static wasm_error_t finish_steps(run_t* run, wasm_error_t err, uint64_t step, ui
         uint32_t i;
 
         if (wasm_runtime_suspended(rt) != err || ++stops > MAX_STOPS) abort();
-        if (stops < 100u || next_choice(run, 16) == 0) wasm_gc_collect(rt);
+        if (stops < 20u || next_choice(run, 32) == 0) wasm_gc_collect(rt);
         *used += set - wasm_runtime_fuel(rt);
         set = rt->fuel_debt > 64u ? rt->fuel_debt / 2u + 1u : next_choice(run, 50) == 0 ? 0u : step;
         (void)wasm_runtime_set_fuel(rt, set);
@@ -605,6 +609,7 @@ static void run_call(run_t* run, wasm_module_t* mod, uint32_t index, uint64_t ex
 
     if (type->num_results > MAX_VALUES) return;
     run->host_calls = 0;
+    run->num_callbacks = 0;
     run->nested_fuel = 0;
     if (!make_values(mod, type->num_params, type->params, type->param_reftypes, mix(run->num_calls, 7), NULL, 0, args,
                      NULL))

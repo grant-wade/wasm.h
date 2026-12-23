@@ -1901,19 +1901,23 @@ static int number(gen_t* g, uint32_t t, int depth) {
 
 /* Pushes many values at once and combines them. */
 static int fold(gen_t* g, uint32_t t, int depth) {
-    static const uint32_t codes[] = { 0x6A, 0x7C, 0x92, 0xA0, 0xFD0050 };
-    uint32_t count = 4u + pick(g, 45);
+    static const uint32_t binaries[] = { 0x6A, 0x7C, 0x92, 0xA0, 0xFD0050 };
+    static const uint32_t unaries[] = { 0x67, 0x79, 0x8B, 0x99, 0xFD0060 };
+    uint32_t count = 30u + pick(g, 20);
     uint32_t i;
 
     if (t > V128) return 0;
     for (i = 0; i < count; i++) {
-        if (chance(g, 4)) statement(g, depth);
+        if (chance(g, 6)) statement(g, depth);
         if (t <= I64 && chance(g, 10))
             sum(g, t, 0);
-        else
+        else if (chance(g, 10))
+            operand(g, t, depth);
+        else if (!chance(g, 8) || !call_value(g, t, 0))
             leaf(g, t);
+        if (chance(g, 15)) op(g, unaries[t] + pick(g, 3));
     }
-    for (i = 1; i < count; i++) op(g, codes[t] + pick(g, 2));
+    for (i = 1; i < count; i++) op(g, binaries[t] + pick(g, 2));
     return 1;
 }
 
@@ -2970,10 +2974,11 @@ static uint32_t add_func(gen_t* g, uint32_t type, char module, const char* name,
 }
 
 static uint32_t any_func_type(gen_t* g) {
-    seq_t params = any_types(g, 4);
+    seq_t params = any_types(g, chance(g, 20) ? 0u : 4u);
     seq_t results = chance(g, 65) ? one_type(any_type(g)) : any_types(g, 3);
 
-    if (g->num_funcs > 0 && chance(g, (g->uses & USE_WIDE) ? 70u : 40u)) results = results_of(g, g->funcs[pick(g, g->num_funcs)].type);
+    if (g->num_funcs > 0 && chance(g, (g->uses & USE_WIDE) ? 70u : 40u))
+        results = results_of(g, g->funcs[pick(g, g->num_funcs)].type);
     return func_type(g, &params, &results);
 }
 
