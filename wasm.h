@@ -9462,7 +9462,7 @@ WASM_PRIVATE wasm__v128_t wasm__simd_relaxed_dot_i8x16_i7x16_add_s(const wasm__v
                       (int32_t)wasm__v128_get_i8(lhs, base + 1u) * (int32_t)wasm__v128_get_i8(rhs, base + 1u) +
                       (int32_t)wasm__v128_get_i8(lhs, base + 2u) * (int32_t)wasm__v128_get_i8(rhs, base + 2u) +
                       (int32_t)wasm__v128_get_i8(lhs, base + 3u) * (int32_t)wasm__v128_get_i8(rhs, base + 3u);
-        wasm__v128_set_i32(&result, lane, dot + wasm__v128_get_i32(acc, lane));
+        wasm__v128_set_u32(&result, lane, (uint32_t)dot + wasm__v128_get_u32(acc, lane));
     }
 
     return result;
@@ -11652,7 +11652,7 @@ WASM_PRIVATE wasm__v128_t wasm__simd_convert_low_i32x4_to_f64x2(uint32_t subop, 
 #include <smmintrin.h>
 #endif
 
-/* Whether a shuffle of any bytes takes a function call, so that common ones deserve ops of their own. */
+/* Whether a shuffle of arbitrary bytes takes a function call. */
 #if defined(WASM__SIMD_USE_SSE2) && !defined(__SSSE3__) && !defined(__AVX__)
 #define WASM__VEC_SLOW_SHUFFLE 1
 #else
@@ -25878,16 +25878,18 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uin
 #ifndef WASM_SRC_EXEC_OPS_ATOMIC_H
 #define WASM_SRC_EXEC_OPS_ATOMIC_H
 
-/* Ops of the atomic instructions, in the format of ops.h. All but the last two follow a mem_at, which leaves the
- * host address: loads put it in W0, stores take W1, the read-modify-writes put the old value in W0 and take W1, and
- * cmpxchg also takes W2, the replacement. notify and wait are WASM__C_OPs followed by the memory and the offset; the
- * immediate of wait is the size of the value. */
+/* Ops of the atomic instructions, in the format of ops.h. */
 #define WASM__R_ATOMIC_SIZES(X, n) X(n##8) X(n##16) X(n##32) X(n##64)
-#define WASM__R_ATOMIC_OPS(X)                                                                                      \
+/* Accesses at the host address a mem_at left. W0 = the value there, for all but stores; W1 is the operand, and W2 the
+ * replacement of cmpxchg. */
+#define WASM__R_ATOMIC_ACCESSES(X)                                                                                 \
     WASM__R_ATOMIC_SIZES(X, atomic_load) WASM__R_ATOMIC_SIZES(X, atomic_store) WASM__R_ATOMIC_SIZES(X, atomic_add) \
     WASM__R_ATOMIC_SIZES(X, atomic_sub) WASM__R_ATOMIC_SIZES(X, atomic_and) WASM__R_ATOMIC_SIZES(X, atomic_or)     \
     WASM__R_ATOMIC_SIZES(X, atomic_xor) WASM__R_ATOMIC_SIZES(X, atomic_xchg)                                       \
-    WASM__R_ATOMIC_SIZES(X, atomic_cmpxchg) X(atomic_fence) X(atomic_notify) X(atomic_wait)
+    WASM__R_ATOMIC_SIZES(X, atomic_cmpxchg)
+/* WASM__C_OPs followed by the memory and the offset; the immediate of wait is the size of the value. */
+#define WASM__R_ATOMIC_WAITS(X) X(atomic_notify) X(atomic_wait)
+#define WASM__R_ATOMIC_OPS(X) WASM__R_ATOMIC_ACCESSES(X) X(atomic_fence) WASM__R_ATOMIC_WAITS(X)
 
 #endif /* WASM_SRC_EXEC_OPS_ATOMIC_H */
 /* END src/exec/ops_atomic.h */
@@ -25976,9 +25978,8 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
 /* END src/exec/run.h */
 
 
-/* Ops of the SIMD instructions, in the format of ops.h: name and 0xFD subopcode of each instruction of a shape. A
- * v128 field names the first of its two slots. Comparisons lt and le run as gt and ge with the operands swapped, and
- * relaxed instructions as the ones they relax. */
+/* Ops of the SIMD instructions, in the format of ops.h, by name and 0xFD subopcode. A v128 field names the first of its
+ * two slots. Instructions missing here run as others, which wasm__lower_simd_alias picks. */
 
 /* W0 = W1 op W2, or W1 op a constant. */
 #define WASM__R_SIMD_BINS(X)                                                                                \
@@ -26053,27 +26054,30 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
     X(i16x8_bitmask, 0x84u) X(i32x4_all_true, 0xA3u) X(i32x4_bitmask, 0xA4u) X(i64x2_all_true, 0xC3u) \
     X(i64x2_bitmask, 0xC4u)
 
-/* Loads of 16 bytes, and their address modes. */
+/* Loads of a v128 from fewer bytes, whose number is the last argument, and their address modes. */
 #define WASM__R_SIMD_LOADS(X)                                                                                \
     X(load8x8_s, 0x01u, 8u) X(load8x8_u, 0x02u, 8u) X(load16x4_s, 0x03u, 8u) X(load16x4_u, 0x04u, 8u)        \
     X(load32x2_s, 0x05u, 8u) X(load32x2_u, 0x06u, 8u) X(load8_splat, 0x07u, 1u) X(load16_splat, 0x08u, 2u)   \
     X(load32_splat, 0x09u, 4u) X(load64_splat, 0x0Au, 8u) X(load32_zero, 0x5Cu, 4u) X(load64_zero, 0x5Du, 8u)
 #define WASM__R_VMEM_FEW(X, n) X(n##_m32_s) X(n##_m32_a) X(n##_m64_s) X(n##_m64_a) X(n##_p)
 
-/* const_v: W0 = the next two words. shuffle: W0 = the bytes of W1 and W2 the 16 indices in the next two words pick.
- * splat: W0 = lanes of W1. lane: W0 = the lane at byte WU of W1. set_lane: W0 = W1 with the lane at byte W3 set to W2.
- * load_lane: W0 = the lanes the next word's W0 names, with the one at byte W1 of it loaded from W1 + WU; store_lane:
- * stores the lane at byte W0 of the next word of W1 at W0 + WU. */
+/* const_v: W0 = the next two words. splat: W0 = lanes of W1. lane: W0 = the lane at byte WU of W1. set_lane: W0 = W1
+ * with W2 as the lane at byte W3. */
 #define WASM__R_SIMD_LANES(X)                                                                                    \
-    X(const_v) X(splat8_s) X(splat8_a) X(splat16_s) X(splat16_a) X(splat32_s) X(splat32_a)            \
+    X(const_v) X(splat8_s) X(splat8_a) X(splat16_s) X(splat16_a) X(splat32_s) X(splat32_a)         \
     X(splat64_s) X(splat64_a) X(splat_f32_a) X(splat_f64_a) X(lane_s8) X(lane_u8) X(lane_s16) X(lane_u16)        \
     X(lane_u32) X(lane_u64) X(lane_f32) X(lane_f64) X(set_lane8) X(set_lane16) X(set_lane32) X(set_lane64)       \
-    X(set_lane_f32_a) X(set_lane_f64_a)                                                                          \
-    X(load_lane8_m32) X(load_lane8_m64) X(load_lane8_p) X(load_lane16_m32) X(load_lane16_m64) X(load_lane16_p)   \
-    X(load_lane32_m32) X(load_lane32_m64) X(load_lane32_p) X(load_lane64_m32) X(load_lane64_m64)                 \
-    X(load_lane64_p) X(store_lane8_m32) X(store_lane8_m64) X(store_lane8_p) X(store_lane16_m32)                  \
-    X(store_lane16_m64) X(store_lane16_p) X(store_lane32_m32) X(store_lane32_m64) X(store_lane32_p)              \
-    X(store_lane64_m32) X(store_lane64_m64) X(store_lane64_p)
+    X(set_lane_f32_a) X(set_lane_f64_a)
+/* load_lane: W0 = the v128 in the next word's W0 with the lane at byte W1 of that word loaded from W1 + WU.
+ * store_lane: stores the lane at the byte of W1 the next word holds at W0 + WU. */
+#define WASM__R_VMEM_LANE(X, n) X(n##_m32) X(n##_m64) X(n##_p)
+#define WASM__R_SIMD_LANE_ACCESSES(X)                                                                            \
+    WASM__R_VMEM_LANE(X, load_lane8) WASM__R_VMEM_LANE(X, load_lane16) WASM__R_VMEM_LANE(X, load_lane32)         \
+    WASM__R_VMEM_LANE(X, load_lane64) WASM__R_VMEM_LANE(X, store_lane8) WASM__R_VMEM_LANE(X, store_lane16)       \
+    WASM__R_VMEM_LANE(X, store_lane32) WASM__R_VMEM_LANE(X, store_lane64)
+
+/* W0 = the bytes of W1 and W2 the 16 indices in the next two words pick. */
+#define WASM__R_SIMD_SHUFFLE(X) X(shuffle_ss)
 
 /* Operand suffixes: s frame slot, a accumulator, i immediate, c the 16 bytes in the next two words. */
 #if WASM__VEC_ACC
@@ -26103,7 +26107,7 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
     WASM__R_SIMD_LANES(X)                                                                \
     WASM__R_VMEM(X, v128_load) X(v128_load_p) WASM__R_VX(X, v128_load)                   \
     WASM__R_VMEM(X, v128_store) X(v128_store_p) WASM__R_VX(X, v128_store)                \
-    X(shuffle_ss) WASM__R_SIMD_ACC_OPS(X)
+    WASM__R_SIMD_LANE_ACCESSES(X) WASM__R_SIMD_SHUFFLE(X) WASM__R_SIMD_ACC_OPS(X)
 
 #endif /* WASM_SRC_EXEC_OPS_SIMD_H */
 /* END src/exec/ops_simd.h */
@@ -26294,7 +26298,8 @@ WASM_PRIVATE uint64_t wasm__op_word(uint32_t op);
 #define WASM__R_CALLS(X)                                                                                  \
     X(call) X(call_w) X(call_import) X(call_indirect_s) X(call_indirect_a) X(call_indirect_w)             \
     X(call_indirect_out) X(call_ref_s) X(call_ref_a) X(call_ref_w) X(call_ref_out)
-/* Tail calls with WU slots of arguments from slot W0; the accumulator holds the operand of the last two. */
+/* Tail calls with WU slots of arguments from the slot in the lower half; the accumulator holds the operand of the last
+ * two. */
 #define WASM__R_TAIL_CALLS(X) X(tail_call) X(tail_import) X(tail_indirect) X(tail_ref)
 /* 128-bit results in W0, low, and the slot after it, from the i64s in W1 and up, the last of four in the next word. */
 #define WASM__R_WIDE_ARITHMETIC(X) X(add128) X(sub128) X(mul_wide_s) X(mul_wide_u)
@@ -26784,9 +26789,8 @@ WASM_PRIVATE int wasm__lower_is_indexed(const wasm__lower_t* t, const wasm__oper
 /* Whether the modes WASM__MODE_M32 and WASM__MODE_M64 can make a width-byte access of memory at any base + offset. */
 WASM_PRIVATE int wasm__lower_is_plain(const wasm__lower_t* t, uint32_t memory, uint64_t offset, uint32_t width);
 
-/* Emits the check of a width-byte access of memory at the address in field + offset, and of its alignment if is_atomic,
- * which leaves the host address in the accumulator. The op that makes the access must follow at once, its fields
- * already taken. */
+/* Emits the op that puts the host address of width bytes of memory at field + offset, aligned if is_atomic, in the
+ * accumulator. The op that uses it must follow at once, its fields already taken. */
 WASM_PRIVATE void wasm__lower_address_op(wasm__lower_t* t, uint32_t memory, uint32_t field, uint64_t offset,
                                          uint32_t width, int is_atomic);
 #endif
@@ -28680,12 +28684,7 @@ static void wasm__lower_call(wasm__lower_t* t, wasm__call_kind_t kind, uint32_t 
     if (is_tail) {
         uint32_t slots = wasm__valtypes_slots(type->params, type->num_params);
 
-        if (is_wide && slots > 0) {
-            wasm__lower_op(t, WASM__R_movn, (uint64_t)base << 32);
-            wasm__lower_word(t, slots);
-            base = 0;
-        }
-        wasm__lower_trap_op(t, tail_ops[kind], wasm__lower_pack(base, 0, slots));
+        wasm__lower_trap_op(t, tail_ops[kind], (uint64_t)base | ((uint64_t)slots << 32));
     } else if (is_wide) {
         wasm__lower_trap_op(t, wide_ops[kind], (uint64_t)base | ((uint64_t)type_idx << 32));
     } else {
@@ -35988,10 +35987,11 @@ WASM__CALL_DYNAMIC(call_ref_a, WASM__REF_ID, a, 2, call_ref_out)
 #undef WASM__ENTER
 #undef WASM__CALL_OUT
 
-/* Tail calls take WU argument slots from W0 up. */
+/* Tail calls take WU argument slots from the one in the lower half of the operand word up. */
 #define WASM__TAIL_CALL_OUT(next)                                                       \
     do {                                                                                \
-        wasm_error_t err_ = wasm__run_tail_call(rt, cf, callee, WASM__W0, WASM__WU, (next)); \
+        wasm_error_t err_ =                                                             \
+            wasm__run_tail_call(rt, cf, callee, (uint32_t)w, WASM__WU, (next));         \
         if (err_ == WASM__ERR_RETURN_FRAME) WASM__LEAVE();                              \
         cf = WASM__TOP_FRAME();                                                         \
         if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();                          \
@@ -36011,7 +36011,7 @@ WASM__OP(tail_call) {
     uint32_t i;
     if (WASM__UNLIKELY(WASM__STACK_STRESS || (size_t)(rt->slots_end - fp) < callee->frame_slots))
         WASM__HAND_TO(tail_import);
-    for (i = 0; i < WASM__WU; i++) fp[i] = fp[WASM__W0 + i];
+    for (i = 0; i < WASM__WU; i++) fp[i] = fp[(uint32_t)w + i];
     cf->func = callee;
     WASM__START();
 }

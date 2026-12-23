@@ -12,7 +12,7 @@
 #include <smmintrin.h>
 #endif
 
-/* Whether a shuffle of any bytes takes a function call, so that common ones deserve ops of their own. */
+/* Whether a shuffle of arbitrary bytes takes a function call. */
 #if defined(WASM__SIMD_USE_SSE2) && !defined(__SSSE3__) && !defined(__AVX__)
 #define WASM__VEC_SLOW_SHUFFLE 1
 #else

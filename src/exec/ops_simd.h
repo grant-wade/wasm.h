@@ -4,9 +4,8 @@
 #include "run.h"
 #include "../simd/vector.h"
 
-/* Ops of the SIMD instructions, in the format of ops.h: name and 0xFD subopcode of each instruction of a shape. A
- * v128 field names the first of its two slots. Comparisons lt and le run as gt and ge with the operands swapped, and
- * relaxed instructions as the ones they relax. */
+/* Ops of the SIMD instructions, in the format of ops.h, by name and 0xFD subopcode. A v128 field names the first of its
+ * two slots. Instructions missing here run as others, which wasm__lower_simd_alias picks. */
 
 /* W0 = W1 op W2, or W1 op a constant. */
 #define WASM__R_SIMD_BINS(X)                                                                                \
@@ -81,27 +80,30 @@
     X(i16x8_bitmask, 0x84u) X(i32x4_all_true, 0xA3u) X(i32x4_bitmask, 0xA4u) X(i64x2_all_true, 0xC3u) \
     X(i64x2_bitmask, 0xC4u)
 
-/* Loads of 16 bytes, and their address modes. */
+/* Loads of a v128 from fewer bytes, whose number is the last argument, and their address modes. */
 #define WASM__R_SIMD_LOADS(X)                                                                                \
     X(load8x8_s, 0x01u, 8u) X(load8x8_u, 0x02u, 8u) X(load16x4_s, 0x03u, 8u) X(load16x4_u, 0x04u, 8u)        \
     X(load32x2_s, 0x05u, 8u) X(load32x2_u, 0x06u, 8u) X(load8_splat, 0x07u, 1u) X(load16_splat, 0x08u, 2u)   \
     X(load32_splat, 0x09u, 4u) X(load64_splat, 0x0Au, 8u) X(load32_zero, 0x5Cu, 4u) X(load64_zero, 0x5Du, 8u)
 #define WASM__R_VMEM_FEW(X, n) X(n##_m32_s) X(n##_m32_a) X(n##_m64_s) X(n##_m64_a) X(n##_p)
 
-/* const_v: W0 = the next two words. shuffle: W0 = the bytes of W1 and W2 the 16 indices in the next two words pick.
- * splat: W0 = lanes of W1. lane: W0 = the lane at byte WU of W1. set_lane: W0 = W1 with the lane at byte W3 set to W2.
- * load_lane: W0 = the lanes the next word's W0 names, with the one at byte W1 of it loaded from W1 + WU; store_lane:
- * stores the lane at byte W0 of the next word of W1 at W0 + WU. */
+/* const_v: W0 = the next two words. splat: W0 = lanes of W1. lane: W0 = the lane at byte WU of W1. set_lane: W0 = W1
+ * with W2 as the lane at byte W3. */
 #define WASM__R_SIMD_LANES(X)                                                                                    \
-    X(const_v) X(splat8_s) X(splat8_a) X(splat16_s) X(splat16_a) X(splat32_s) X(splat32_a)            \
+    X(const_v) X(splat8_s) X(splat8_a) X(splat16_s) X(splat16_a) X(splat32_s) X(splat32_a)         \
     X(splat64_s) X(splat64_a) X(splat_f32_a) X(splat_f64_a) X(lane_s8) X(lane_u8) X(lane_s16) X(lane_u16)        \
     X(lane_u32) X(lane_u64) X(lane_f32) X(lane_f64) X(set_lane8) X(set_lane16) X(set_lane32) X(set_lane64)       \
-    X(set_lane_f32_a) X(set_lane_f64_a)                                                                          \
-    X(load_lane8_m32) X(load_lane8_m64) X(load_lane8_p) X(load_lane16_m32) X(load_lane16_m64) X(load_lane16_p)   \
-    X(load_lane32_m32) X(load_lane32_m64) X(load_lane32_p) X(load_lane64_m32) X(load_lane64_m64)                 \
-    X(load_lane64_p) X(store_lane8_m32) X(store_lane8_m64) X(store_lane8_p) X(store_lane16_m32)                  \
-    X(store_lane16_m64) X(store_lane16_p) X(store_lane32_m32) X(store_lane32_m64) X(store_lane32_p)              \
-    X(store_lane64_m32) X(store_lane64_m64) X(store_lane64_p)
+    X(set_lane_f32_a) X(set_lane_f64_a)
+/* load_lane: W0 = the v128 in the next word's W0 with the lane at byte W1 of that word loaded from W1 + WU.
+ * store_lane: stores the lane at the byte of W1 the next word holds at W0 + WU. */
+#define WASM__R_VMEM_LANE(X, n) X(n##_m32) X(n##_m64) X(n##_p)
+#define WASM__R_SIMD_LANE_ACCESSES(X)                                                                            \
+    WASM__R_VMEM_LANE(X, load_lane8) WASM__R_VMEM_LANE(X, load_lane16) WASM__R_VMEM_LANE(X, load_lane32)         \
+    WASM__R_VMEM_LANE(X, load_lane64) WASM__R_VMEM_LANE(X, store_lane8) WASM__R_VMEM_LANE(X, store_lane16)       \
+    WASM__R_VMEM_LANE(X, store_lane32) WASM__R_VMEM_LANE(X, store_lane64)
+
+/* W0 = the bytes of W1 and W2 the 16 indices in the next two words pick. */
+#define WASM__R_SIMD_SHUFFLE(X) X(shuffle_ss)
 
 /* Operand suffixes: s frame slot, a accumulator, i immediate, c the 16 bytes in the next two words. */
 #if WASM__VEC_ACC
@@ -131,6 +133,6 @@
     WASM__R_SIMD_LANES(X)                                                                \
     WASM__R_VMEM(X, v128_load) X(v128_load_p) WASM__R_VX(X, v128_load)                   \
     WASM__R_VMEM(X, v128_store) X(v128_store_p) WASM__R_VX(X, v128_store)                \
-    X(shuffle_ss) WASM__R_SIMD_ACC_OPS(X)
+    WASM__R_SIMD_LANE_ACCESSES(X) WASM__R_SIMD_SHUFFLE(X) WASM__R_SIMD_ACC_OPS(X)
 
 #endif /* WASM_SRC_EXEC_OPS_SIMD_H */
