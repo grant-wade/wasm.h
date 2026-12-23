@@ -66,9 +66,11 @@ WASM_PRIVATE void wasm__validator_enter_child_frame(wasm__validator_t* v, uint32
     const wasm__val_frame_t* parent;
     wasm__val_frame_t* child;
 
-    if (!v || v->local_init_words == 0 || frame_index >= v->frame_capacity || frame_index == 0) return;
+    if (!v || frame_index >= v->frame_capacity || frame_index == 0) return;
     parent = &v->frames[frame_index - 1];
     child = &v->frames[frame_index];
+    child->catch_depth = parent->catch_depth;
+    if (v->local_init_words == 0) return;
     wasm__validator_copy_local_init(child->local_init, parent->local_init, v->local_init_words);
     wasm__validator_copy_local_init(child->local_init_entry, parent->local_init, v->local_init_words);
 }
@@ -682,6 +684,7 @@ WASM_PRIVATE wasm_error_t wasm__validator_finish_try_arm(wasm__validator_t* v,
     v->sp = frame->height;
     wasm__validator_restore_entry_local_init(v, frame);
     frame->unreachable = 0;
+    if (!frame->in_catch) frame->catch_depth++;
     frame->in_catch = 1;
     return WASM_OK;
 }

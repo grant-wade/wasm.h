@@ -26,6 +26,7 @@ static const test_suite* const suites[] = {
     &exec_simd_suite,
     &exec_stack_suite,
     &exec_translate_suite,
+    &exec_unwind_suite,
     &platform_emscripten_suite,
     &platform_threads_suite,
     &platform_wasi_bind_suite,

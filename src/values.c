@@ -230,7 +230,7 @@ WASM_PRIVATE wasm_error_t wasm__gc_struct_store_field(wasm_gc_struct_t* object,
                                                 wasm_value_t value) {
     if (!object) return WASM_ERR_TRAP;
     if (!type || field_index >= type->num_fields) return WASM_ERR_MALFORMED;
-    return wasm__gc_store_field_bytes(object->header.module,
+    return wasm__gc_store_field_bytes(object->header.type ? object->header.type->module : NULL,
                                       &type->fields[field_index],
                                       (uint8_t*)object + type->field_offsets[field_index],
                                       value);
@@ -265,7 +265,7 @@ WASM_PRIVATE wasm_error_t wasm__gc_array_store_element(wasm_gc_array_t* object,
     if (!object) return WASM_ERR_TRAP;
     if (!type) return WASM_ERR_MALFORMED;
     if (index >= object->length) return WASM_ERR_OUT_OF_BOUNDS;
-    return wasm__gc_store_field_bytes(object->header.module,
+    return wasm__gc_store_field_bytes(object->header.type ? object->header.type->module : NULL,
                                       &type->field,
                                       (uint8_t*)object + wasm__gc_array_element_offset(type, index),
                                       value);

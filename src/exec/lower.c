@@ -20,7 +20,7 @@
 #if WASM_REGISTER_VM
 
 /* Words of the longest op, not counting the targets of a br_table. */
-#define WASM__MAX_OP_WORDS 4u
+#define WASM__MAX_OP_WORDS 6u
 /* Slots an op's 16-bit field can name. */
 #define WASM__FIELD_SLOTS 65536u
 /* Operands from the top that may name slots other than their own, which bounds the search for one. */
@@ -89,6 +89,11 @@ static uint64_t wasm__reloc_value(const wasm_module_t* mod, uint32_t kind, uint3
         case WASM__RELOC_GLOBAL:
             p = &mod->globals[index];
             break;
+        case WASM__RELOC_TYPE:
+            p = &mod->types[index];
+            break;
+        case WASM__RELOC_TYPE_ID:
+            return mod->types[index].canonical_id;
         default: {
             const wasm_global_t* global = &mod->globals[index];
             const wasm_value_t* cell = global->is_import ? global->import_value : &global->value;
@@ -461,22 +466,6 @@ WASM_PRIVATE void wasm__lower_c_results(wasm__lower_t* t, uint32_t count, const 
     wasm__lower_push_types(t, types, num_results);
 }
 
-WASM_PRIVATE void wasm__lower_add_catch(wasm__lower_t* t, uint32_t start, uint32_t kind, uint32_t tag, uint32_t slot,
-                                        uint32_t target) {
-    void* catches = t->catches;
-    wasm__catch_t* clause;
-
-    if (!wasm__lower_reserve(t, &catches, &t->catches_cap, t->num_catches + 1u, sizeof(*t->catches))) return;
-    t->catches = (wasm__catch_t*)catches;
-    clause = &t->catches[t->num_catches++];
-    clause->start = start;
-    clause->end = t->len;
-    clause->kind = kind;
-    clause->tag = tag;
-    clause->slot = wasm__lower_position(t, slot);
-    clause->target = target;
-}
-
 WASM_PRIVATE uint32_t wasm__lower_slot(wasm__lower_t* t, wasm__operand_t* e) {
     if (e->kind >= WASM__E_CONST) wasm__lower_settle(t, e);
     return e->slot;
@@ -487,14 +476,14 @@ WASM_PRIVATE uint32_t wasm__lower_clean_slot(wasm__lower_t* t, wasm__operand_t* 
     return wasm__lower_slot(t, e);
 }
 
-/* Moves t's reader over code that cannot run, up to the else or end that closes the innermost block. */
+/* Moves t's reader over code that cannot run, up to the instruction that ends or closes the innermost block's arm. */
 static void wasm__lower_skip_dead(wasm__lower_t* t) {
     uint32_t depth = 0;
 
     while (t->r.ptr < t->r.end) {
         uint8_t op = *t->r.ptr;
 
-        if (depth == 0 && (op == 0x05 || op == 0x0B)) return;
+        if (depth == 0 && (op == 0x05 || op == 0x07 || op == 0x0B || op == 0x18 || op == 0x19)) return;
         t->r.ptr++;
         if (op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1F) depth++;
         if (op == 0x0B || op == 0x18) depth--;
@@ -606,15 +595,21 @@ static int wasm__lower_locals(wasm__lower_t* t, uint32_t num_params) {
         }
         t->num_local_slots += wasm__valtype_slots(func->locals[i]);
     }
+    if (t->info->num_held > 0) {
+        if (t->zero_start == WASM__NO_SLOT) t->zero_start = t->num_local_slots;
+        t->num_local_slots += t->info->num_held;
+        t->zero_end = t->num_local_slots;
+    }
     return 1;
 }
 
 /* Picks where a wide frame's scratch slots go: after the locals, or among them but not within a v128. */
 static uint32_t wasm__lower_find_gap(const wasm__lower_t* t) {
     uint32_t gap = WASM__FIELD_SLOTS - WASM__WIDE_SCRATCH;
+    uint32_t local_slots = t->num_local_slots - t->info->num_held;
     uint32_t i;
 
-    if (t->num_local_slots <= gap) return t->num_local_slots;
+    if (local_slots <= gap) return local_slots;
     for (i = 0; i < t->func->num_locals && t->local_slots[i] < gap; i++) {
         if (t->local_slots[i] + wasm__valtype_slots(t->func->locals[i]) > gap) return gap - 1u;
     }
@@ -710,6 +705,8 @@ static void wasm__lower_layout(const wasm__lower_t* t, wasm_func_t* func, uint32
     func->zero_start = start;
     func->zero_end = end;
     func->shifted_params = param_slots > t->gap ? param_slots - t->gap : 0u;
+    func->num_held = t->info->num_held;
+    func->held_base = wasm__lower_position(t, t->num_local_slots - t->info->num_held);
 }
 
 /* Returns func's frame_slots in rt, where max_blocks is the deepest nesting of its blocks. */
@@ -738,6 +735,7 @@ WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t 
     t.mem_64 = memory && memory->is_64;
     t.mem_bytes = memory ? memory->pages * (uint64_t)wasm__memory_page_size(memory) : 0u;
     err = wasm__lower_body(&t, type);
+    if (err == WASM_OK) wasm__lower_order_catches(&t);
     if (err == WASM_OK) wasm__lower_thread_jumps(&t);
     maps = (uint32_t*)wasm__lower_copy(t.allocator, info->maps, (size_t)info->num_maps * 2u, sizeof(uint32_t), &failed);
     map_refs = (uint32_t*)wasm__lower_copy(t.allocator, info->map_refs, (size_t)info->num_map_refs * 2u, sizeof(uint32_t),
@@ -822,6 +820,8 @@ WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm
     dst->num_relocs = src->num_relocs;
     dst->catches = catches;
     dst->num_catches = src->num_catches;
+    dst->num_held = src->num_held;
+    dst->held_base = src->held_base;
     dst->num_slots = src->num_slots;
     dst->shifted_params = src->shifted_params;
     dst->frame_slots = wasm__lower_frame_slots(dst, src->max_label_depth, dst->module->rt);
@@ -858,6 +858,7 @@ WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t*
     func->num_op_offsets = 0;
     func->num_relocs = 0;
     func->num_catches = 0;
+    func->num_held = 0;
     func->shifted_params = 0;
     func->num_slots = 0;
     func->frame_slots = UINT32_MAX;
@@ -888,13 +889,22 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const was
 
 WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const wasm__code_t* pc, uint32_t from) {
     uint32_t at = pc > func->ops ? (uint32_t)(pc - func->ops) - 1u : 0u;
+    uint32_t hi = func->num_catches;
     uint32_t i = from;
 
+    while (i < hi) {
+        uint32_t mid = i + (hi - i) / 2u;
+
+        if (func->catches[mid].end <= at)
+            i = mid + 1u;
+        else
+            hi = mid;
+    }
     while (i < func->num_catches) {
         const wasm__catch_t* clause = &func->catches[i];
 
-        if (at < clause->start || at >= clause->end)
-            i++;
+        if (at < clause->start)
+            i = clause->next;
         else if (clause->kind == WASM__CATCH_DELEGATE)
             i = clause->target;
         else

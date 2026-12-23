@@ -28,6 +28,7 @@ extern const test_suite exec_run_suite;
 extern const test_suite exec_simd_suite;
 extern const test_suite exec_stack_suite;
 extern const test_suite exec_translate_suite;
+extern const test_suite exec_unwind_suite;
 extern const test_suite platform_emscripten_suite;
 extern const test_suite platform_threads_suite;
 extern const test_suite platform_wasi_bind_suite;

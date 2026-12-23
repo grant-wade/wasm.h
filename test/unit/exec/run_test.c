@@ -1395,9 +1395,9 @@ TEST(test_run_moves_v128_values_through_every_place) {
 TEST(test_run_finds_the_clauses_that_cover_an_instruction) {
     /* The try blocks of words 10 to 20 and, around it, 5 to 30, the first of which delegates past 8 to 25. */
     static const wasm__catch_t catches[] = {
-        { 10, 14, WASM__CATCH_TAG, 1, 0, 40 },      { 10, 14, WASM__CATCH_ALL, 0, 0, 50 },
-        { 10, 20, WASM__CATCH_DELEGATE, 0, 0, 4 },  { 8, 25, WASM__CATCH_ALL_REF, 0, 0, 60 },
-        { 5, 30, WASM__CATCH_TAG_REF, 2, 0, 70 },
+        { 10, 14, WASM__CATCH_TAG, 1, 0, 40, 1 },      { 10, 14, WASM__CATCH_ALL, 0, 0, 50, 2 },
+        { 10, 20, WASM__CATCH_DELEGATE, 0, 0, 4, 3 },  { 8, 25, WASM__CATCH_ALL_REF, 0, 0, 60, 4 },
+        { 5, 30, WASM__CATCH_TAG_REF, 2, 0, 70, 5 },
     };
     static const struct {
         uint32_t at; /* word an op starts at */

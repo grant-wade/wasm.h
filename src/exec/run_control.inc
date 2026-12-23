@@ -271,11 +271,10 @@ WASM__CALL_DYNAMIC(call_ref_a, WASM__REF_ID, a, 2, call_ref_out)
 #undef WASM__ENTER
 #undef WASM__CALL_OUT
 
-/* Tail calls take WU argument slots from the one in the lower half of the operand word up. */
+/* Tail calls take WU argument slots from slot (uint32_t)w up. */
 #define WASM__TAIL_CALL_OUT(next)                                                       \
     do {                                                                                \
-        wasm_error_t err_ =                                                             \
-            wasm__run_tail_call(rt, cf, callee, (uint32_t)w, WASM__WU, (next));         \
+        wasm_error_t err_ = wasm__run_tail_call(rt, cf, callee, (uint32_t)w, WASM__WU, (next)); \
         if (err_ == WASM__ERR_RETURN_FRAME) WASM__LEAVE();                              \
         cf = WASM__TOP_FRAME();                                                         \
         if (err_ == WASM__ERR_CALL_FRAME) WASM__START_FRAME();                          \
@@ -295,7 +294,7 @@ WASM__OP(tail_call) {
     uint32_t i;
     if (WASM__UNLIKELY(WASM__STACK_STRESS || (size_t)(rt->slots_end - fp) < callee->frame_slots))
         WASM__HAND_TO(tail_import);
-    for (i = 0; i < WASM__WU; i++) fp[i] = fp[(uint32_t)w + i];
+    for (i = 0; i < WASM__WU; i++) fp[i] = fp[(size_t)(uint32_t)w + i];
     cf->func = callee;
     WASM__START();
 }

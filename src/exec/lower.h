@@ -51,6 +51,15 @@ typedef struct wasm__block_t {
     uint32_t init_mark;  /* locals initialized when it opened */
     uint32_t table_mark; /* the br_table that last branched to it, and the word index of the jump it made */
     uint32_t table_jump;
+    uint32_t cont_type;     /* type index of the continuation its label passes last, or UINT32_MAX */
+    uint32_t landings;      /* index + 1 of the first clause in catches that lands at its label, linked by target */
+    uint32_t delegates;     /* index + 1 of the first delegate in catches to it, linked by target */
+    uint32_t catch_depth;   /* legacy catch clauses open around it */
+    uint32_t in_catch;      /* legacy try: 1 while a catch clause of its own is open */
+    uint32_t clause;        /* legacy try: index + 1 in catches of that clause */
+    uint32_t body_end;      /* legacy try: word index after its body, once in_catch */
+    uint32_t delegate_to;   /* legacy try: index + 1 of the block it delegates to */
+    const uint8_t* clauses; /* try_table: the count of its clauses in the bytecode */
 } wasm__block_t;
 
 /* A branch distance to fill in: word's upper half receives target - base. */
@@ -81,8 +90,17 @@ enum {
     WASM__LAST_AND,
     WASM__LAST_ADD,
     WASM__LAST_GLOBAL,
-    WASM__LAST_V128_CONST
+    WASM__LAST_V128_CONST,
+    WASM__LAST_REF_TEST /* of x, as ref says */
 };
+
+/* A cast's test of a reference, in the terms of ops_gc.h. */
+typedef struct wasm__ref_test_t {
+    uint32_t kind; /* a WASM__TEST_* */
+    uint32_t spec; /* depth and flags */
+    uint64_t what; /* type index, or for WASM__TEST_OTHER the next word of the op */
+    uint32_t desc; /* WASM__TEST_DESC: slot of the descriptor */
+} wasm__ref_test_t;
 
 /* The op just emitted, while no label follows it, for a later one to absorb. */
 typedef struct wasm__last_op_t {
@@ -96,6 +114,7 @@ typedef struct wasm__last_op_t {
     int is_64;
     wasm__operand_t x;
     wasm__operand_t y;
+    wasm__ref_test_t ref;
 } wasm__last_op_t;
 
 /* State of the translation of one function body. Slot numbers in it count locals, then operands; an op's fields
@@ -221,11 +240,6 @@ WASM_PRIVATE void wasm__lower_c_op(wasm__lower_t* t, uint32_t op, uint32_t count
 /* Replaces the top count operands with the results of the op wasm__lower_c_op emitted. */
 WASM_PRIVATE void wasm__lower_c_results(wasm__lower_t* t, uint32_t count, const wasm_valtype_t* types,
                                         uint32_t num_results);
-
-/* Adds a clause covering the ops emitted since word start, at which t->last.kind must have been set to
- * WASM__LAST_NONE; the clauses of inner blocks come first. */
-WASM_PRIVATE void wasm__lower_add_catch(wasm__lower_t* t, uint32_t start, uint32_t kind, uint32_t tag, uint32_t slot,
-                                        uint32_t target);
 
 /* Maps the next op to bytecode offset offset. */
 WASM_PRIVATE void wasm__lower_mark(wasm__lower_t* t, uint32_t offset);

@@ -9,6 +9,9 @@
 #endif
 
 #if defined(WASM_TEST_THREADS)
+/* Bytes of C stack a test thread gets. */
+#define WASM_TEST_THREAD_STACK ((size_t)8 * 1024 * 1024)
+
 #if defined(_WIN32)
 static DWORD WINAPI wasm_test_thread_main(LPVOID start) {
     ((wasm_test_thread_start_t*)start)->fn(((wasm_test_thread_start_t*)start)->arg);
@@ -26,7 +29,14 @@ int wasm_test_thread_spawn(wasm_test_thread_t* thread, wasm_test_thread_start_t*
     *thread = CreateThread(NULL, 0, wasm_test_thread_main, start, 0, NULL);
     return *thread != NULL;
 #else
-    return pthread_create(thread, NULL, wasm_test_thread_main, start) == 0;
+    pthread_attr_t attr;
+    int spawned;
+
+    if (pthread_attr_init(&attr) != 0) return 0;
+    spawned = pthread_attr_setstacksize(&attr, WASM_TEST_THREAD_STACK) == 0 &&
+              pthread_create(thread, &attr, wasm_test_thread_main, start) == 0;
+    pthread_attr_destroy(&attr);
+    return spawned;
 #endif
 }
 

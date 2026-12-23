@@ -276,7 +276,9 @@ enum {
     WASM__RELOC_TABLE,  /* the table a table index names, through any import */
     WASM__RELOC_MEMORY, /* the memory a memory index names, through any import */
     WASM__RELOC_GLOBAL, /* a wasm_global_t of the instance */
-    WASM__RELOC_CELL    /* the value of a global, through any import */
+    WASM__RELOC_CELL,   /* the value of a global, through any import */
+    WASM__RELOC_TYPE,   /* a wasm_comptype_t of the instance */
+    WASM__RELOC_TYPE_ID /* the canonical id of a type, itself the word */
 };
 
 /* Kinds of wasm__catch_t; the first four are numbered as in try_table. */
@@ -287,5 +289,8 @@ enum {
     WASM__CATCH_ALL_REF,
     WASM__CATCH_DELEGATE
 };
+#define WASM__CATCH_HOLDS 8u /* a legacy clause whose exception a rethrow in it needs */
+#define WASM__CATCH_KIND 7u  /* the bits of the kind */
+#define WASM__CATCH_HELD_SHIFT 4u
 
 #endif /* WASM_SRC_EXEC_OPS_H */

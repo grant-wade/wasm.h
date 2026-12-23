@@ -18,6 +18,7 @@ struct wasm__val_frame_t {
     int unreachable;
     int seen_else;
     int in_catch;
+    uint32_t catch_depth; /* legacy catch clauses open here, its own included */
     int seen_catch_all;
     uint64_t* local_init;
     uint64_t* local_init_entry;
@@ -41,6 +42,7 @@ typedef struct wasm__validator_t {
     uint32_t frame_capacity;
     uint32_t fp;
     uint32_t max_fp;
+    uint32_t num_held; /* deepest catch_depth of a frame a rethrow names */
     uint64_t* local_init_bits;
     uint64_t* local_init_entry_bits;
     uint32_t local_init_words;

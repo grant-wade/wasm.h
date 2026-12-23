@@ -408,11 +408,11 @@ WASM_PRIVATE int wasm__runtime_value_reftype(const wasm_module_t* mod,
             return 1;
     }
 
-    if (object->module && object->type_index < object->module->num_types) {
+    if (object->type) {
         out_reftype->has_type_index = 1;
         out_reftype->exact = 1;
         out_reftype->type_index = object->type_index;
-        *out_module = object->module;
+        *out_module = object->type->module;
     }
     return 1;
 }

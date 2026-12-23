@@ -42,10 +42,15 @@ typedef struct wasm__exec_stack_t {
     uint32_t call_frame_sp;
     wasm__arena_chunk_t* frame_arena; /* innermost block */
     size_t frame_arena_size;          /* size blocks double up to, unless a frame needs more */
-    int parked;                       /* nonzero while the top frame is stopped at its pc */
+    int parked;                       /* nonzero while the top frame is stopped at its pc; on the register VM, only
+                                         while a continuation it is the top stack of waits after suspend or switch */
     uint32_t frame_floor;              /* call frames on it while the frame whose return ends its run is on top */
     struct wasm__exec_stack_t* parent; /* the stack whose top frame resumed this one, while it runs */
+#if WASM_REGISTER_VM
+    const uint64_t* handlers; /* the op of that resume, which holds its handlers */
+#else
     const uint32_t* handlers;          /* handler table of that resume */
+#endif
     struct wasm__exec_stack_t* next;   /* next continuation stack in use, or in the pool */
     struct wasm__exec_stack_t* prev;   /* previous continuation stack in use */
     wasm_module_t* start_module;       /* owner of start_func, while no frame has been pushed */

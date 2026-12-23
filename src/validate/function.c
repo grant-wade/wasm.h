@@ -73,9 +73,11 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
     v.frames[0].num_results = ft->num_results;
     wasm__clear_reftype(&v.frames[0].inline_result_reftype);
     v.frames[0].in_catch = 0;
+    v.frames[0].catch_depth = 0;
     v.frames[0].seen_catch_all = 0;
     v.fp = 1;
     v.max_fp = 1;
+    v.num_held = 0;
 
     if (mod->rt->validator_heights_capacity < func->code_len) {
         heights = (uint32_t*)wasm__realloc_array(&mod->rt->allocator, mod->rt->validator_heights, func->code_len, sizeof(uint32_t));
@@ -316,7 +318,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
                                                  "invalid rethrow label %u",
                                                  (unsigned)depth);
                 }
-                (void)target_frame;
+                if (target_frame->catch_depth > v.num_held) v.num_held = target_frame->catch_depth;
                 wasm__validator_mark_unreachable(&v);
                 break;
             }
@@ -1447,6 +1449,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
                 if (err != WASM_OK) return err;
                 break;
             case 0xFB:
+                if (v.sp > 0) operand_types[at - v.body_start] = (uint8_t)v.stack[v.sp - 1u];
                 err = wasm__validator_validate_gc(&v, at);
                 if (err != WASM_OK) return err;
                 break;
@@ -1491,6 +1494,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
     info.map_refs = mod->rt->validator_map_refs;
     info.num_map_refs = v.num_map_refs;
     info.max_blocks = v.max_fp;
+    info.num_held = v.num_held;
     err = wasm__translate_function(mod, func_idx, &info);
     if (err != WASM_OK) {
         if (err == WASM_ERR_OOM)

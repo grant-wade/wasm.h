@@ -322,6 +322,11 @@ static void wasm__lower_eqz(wasm__lower_t* t, int is_64) {
             return;
         }
     }
+    if (!is_64 && e->kind == WASM__E_TEMP && t->last.kind == WASM__LAST_REF_TEST && t->last.dst == e->slot) {
+        t->code[t->last.at + 1u] ^= (uint64_t)WASM__TEST_INVERT << 32;
+        t->last.ref.spec ^= WASM__TEST_INVERT;
+        return;
+    }
     wasm__lower_push_const(t, 0);
     wasm__lower_int_bin(t, is_64 ? 0x51 : 0x46);
 }

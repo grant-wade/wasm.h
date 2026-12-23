@@ -531,7 +531,11 @@ typedef struct wasm_tag_import_t {
 #define WASM_INITIAL_CALL_DEPTH 32
 #endif
 #ifndef WASM_CONT_STACK_VALUES
+#if WASM_REGISTER_VM
+#define WASM_CONT_STACK_VALUES (256 * 1024)
+#else
 #define WASM_CONT_STACK_VALUES 1024
+#endif
 #endif
 #ifndef WASM_CONT_CALL_DEPTH
 #define WASM_CONT_CALL_DEPTH 128

@@ -1,5 +1,8 @@
 #include "cont.h"
 #include "calls.h"
+#include "exceptions.h"
+#include "ops_cont.h"
+#include "run.h"
 #include "state.h"
 #include "translate.h"
 #include "../atomics.h"
@@ -31,8 +34,7 @@ static uint32_t wasm__cont_slice_bits[(WASM__CONT_SLICES + 31u) / 32u];
 
 static void wasm__cont_stack_clear(wasm_runtime_t* rt, wasm__exec_stack_t* s) {
 #if WASM_REGISTER_VM
-    (void)rt;
-    s->call_frame_sp = 0;
+    wasm__exn_drop_frames(rt, s, 0);
 #else
     while (s->call_frame_sp > 0) {
         wasm__call_frame_t* cf = &s->call_frames[--s->call_frame_sp];
@@ -517,7 +519,318 @@ WASM_PRIVATE wasm_error_t wasm__cont_bind(wasm_runtime_t* rt, wasm__cont_object_
     return WASM_OK;
 }
 
-#if !WASM_REGISTER_VM
+#if WASM_REGISTER_VM
+/* Starts or continues k, which has stacks, on top of rt->exec with the slots of args; resume_op holds its handlers.
+ * Returns WASM__ERR_CALL_FRAME or WASM__ERR_RESUME_FRAME, or an error with k and rt->exec as they were. */
+static wasm_error_t wasm__cont_enter(wasm_runtime_t* rt, wasm__cont_object_t* k, const wasm__slot_t* args,
+                                     uint32_t slots, const uint64_t* resume_op) {
+    wasm__exec_stack_t* top = k->top;
+    wasm__exec_stack_t* parent = rt->exec;
+    wasm_error_t err = wasm__cont_push(rt, top, args, slots);
+    int is_new = top->call_frame_sp == 0;
+
+    if (err != WASM_OK) return err;
+    if (is_new) {
+        uint32_t bound = top->sp - slots;
+
+        rt->exec = top;
+        top->sp = 0;
+        err = wasm__run_push_frame(rt, &top->start_module->funcs[top->start_func], 0, rt->ret_cont);
+        if (err != WASM_OK) {
+            rt->exec = parent;
+            top->sp = bound;
+            return err;
+        }
+        top->start_module = NULL;
+    }
+    top->parked = 0;
+    k->bottom->parent = parent;
+    k->bottom->handlers = resume_op;
+    wasm__cont_free_entry(rt, k);
+    rt->exec = top;
+    return is_new ? WASM__ERR_CALL_FRAME : WASM__ERR_RESUME_FRAME;
+}
+
+static int wasm__cont_calls_host(const wasm__cont_object_t* k) {
+    return !k->top && k->start_module->funcs[k->start_func].is_import;
+}
+
+/* Puts k's bound arguments and the slots of args at s->sp, for the host function k calls, and consumes k. args may be
+ * the slots from s->sp up. */
+static wasm_error_t wasm__cont_place_args(wasm_runtime_t* rt, wasm__exec_stack_t* s, wasm__cont_object_t* k,
+                                          const wasm__slot_t* args, uint32_t slots) {
+    uint32_t bound = k->num_args;
+    int in_place = args == &s->stack[s->sp];
+    wasm__slot_t* dst;
+    wasm_error_t err = WASM_ERR_STACK_OVERFLOW;
+
+    if (bound <= s->max_stack - s->sp && slots <= s->max_stack - s->sp - bound)
+        err = wasm__exec_stack_reserve(rt, s, bound + slots);
+    if (err != WASM_OK) {
+        if (err == WASM_ERR_STACK_OVERFLOW)
+            WASM__SET_ERR(rt, WASM_ERR_STACK_OVERFLOW, "operand stack limit %u exceeded", (unsigned)s->max_stack);
+        return err;
+    }
+    dst = &s->stack[s->sp];
+    if (slots > 0) memmove(dst + bound, in_place ? dst : args, slots * sizeof(*dst));
+    if (bound > 0) memcpy(dst, k->args, bound * sizeof(*dst));
+    wasm__cont_drop_stacks(rt, k);
+    return WASM_OK;
+}
+
+/* Calls import on the arguments at rt->exec->sp for the resume that the top frame of rt->exec, whose pc is past it, is
+ * at. */
+static wasm_error_t wasm__cont_run_host(wasm_runtime_t* rt, const wasm_func_t* import) {
+    wasm_error_t err = wasm__run_host_func(rt, import);
+
+    if (err == WASM_OK) return WASM__ERR_RESUME_FRAME;
+    if (err == WASM__ERR_EXCEPTION) return wasm__exn_unwind(rt);
+    if (err == WASM_YIELD) rt->resume_pc = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].pc;
+    return err;
+}
+
+/* Returns the outermost stack that a suspension, or switch if is_switch is nonzero, of the tag captures, with the
+ * handler of its resume in *out_handler, or NULL with rt's error set if no resume above rt->loop_stack handles it. */
+static wasm__exec_stack_t* wasm__cont_find_handler(wasm_runtime_t* rt, uint64_t tag_identity, uint32_t is_switch,
+                                                   const uint64_t** out_handler) {
+    wasm__exec_stack_t* s;
+
+    for (s = rt->exec; s != rt->loop_stack && s->parent; s = s->parent) {
+        const wasm__exec_stack_t* parent = s->parent;
+        const wasm_module_t* mod = parent->call_frames[parent->call_frame_sp - 1u].func->module;
+        const uint64_t* handler = s->handlers + WASM__RESUME_WORDS;
+        const uint64_t* end = handler + (size_t)(uint32_t)s->handlers[2] * WASM__RESUME_HANDLER_WORDS;
+
+        for (; handler < end; handler += WASM__RESUME_HANDLER_WORDS) {
+            uint32_t tag = (uint32_t)handler[0];
+
+            if ((uint32_t)(handler[0] >> 32) != is_switch || mod->tags[tag].identity != tag_identity) continue;
+            *out_handler = handler;
+            return s;
+        }
+    }
+    if (s->parent)
+        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "unhandled tag: a suspension cannot leave a host function call");
+    else
+        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "unhandled tag");
+    return NULL;
+}
+
+/* Detaches the stacks from inner through outer, which are a continuation, from their resumer. */
+static void wasm__cont_detach(wasm__exec_stack_t* inner, wasm__exec_stack_t* outer) {
+    inner->parked = 1;
+    outer->parent = NULL;
+    outer->handlers = NULL;
+}
+
+WASM_PRIVATE wasm_error_t wasm__cont_run_new(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
+    wasm__slot_t* s = &fp[(uint32_t)pc[1]];
+    uint32_t ref_id = wasm__slot_funcref(s);
+    wasm__cont_object_t* k;
+    wasm_error_t err;
+
+    if (s->u64 == 0) {
+        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null function reference");
+        return WASM_ERR_TRAP;
+    }
+    if (ref_id >= rt->num_func_refs || !rt->func_refs[ref_id].module) return WASM_ERR_MALFORMED;
+    err = wasm__cont_new_func(rt, mod, (uint32_t)(pc[1] >> 32), rt->func_refs[ref_id].module,
+                              rt->func_refs[ref_id].func_idx, &k);
+    if (err == WASM_OK) wasm__slot_set_ref(s, wasm__cont_ref(rt, k));
+    return err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__cont_run_bind(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
+    wasm__slot_t* args = &fp[(uint32_t)pc[1]];
+    uint32_t slots = (uint32_t)(pc[1] >> 32);
+    wasm__cont_object_t* bound;
+    wasm__cont_object_t* k;
+    wasm_error_t err;
+
+    wasm__gc_collect_handles_before_cont(rt);
+    k = wasm__cont_check(rt, wasm__slot_ref(&args[slots]), &err);
+    if (!k) return err;
+    err = wasm__cont_bind(rt, k, mod, (uint32_t)pc[2], args, slots, &bound);
+    if (err == WASM_OK) wasm__slot_set_ref(args, wasm__cont_ref(rt, bound));
+    return err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__cont_run_suspend(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm__exec_stack_t* inner = rt->exec;
+    wasm__call_frame_t* cf = &inner->call_frames[inner->call_frame_sp - 1u];
+    uint32_t base = (uint32_t)pc[1];
+    uint32_t slots = (uint32_t)pc[2];
+    const uint64_t* handler = NULL;
+    wasm__exec_stack_t* parent;
+    wasm__exec_stack_t* outer;
+    wasm__call_frame_t* resumer;
+    const wasm_func_t* func;
+    wasm__cont_object_t* k;
+    wasm__slot_t* dst;
+    int64_t distance;
+    uint32_t held;
+    uint32_t i;
+
+    wasm__gc_collect_handles_before_cont(rt);
+    outer = wasm__cont_find_handler(rt, cf->func->module->tags[pc[1] >> 32].identity, 0, &handler);
+    if (!outer) return WASM_ERR_TRAP;
+    parent = outer->parent;
+    resumer = &parent->call_frames[parent->call_frame_sp - 1u];
+    func = resumer->func;
+    k = wasm__cont_new(rt, inner, outer, func->module, (uint32_t)handler[1]);
+    if (!k) return WASM_ERR_OOM;
+    held = (uint32_t)(handler[1] >> 32);
+    distance = (int64_t)handler[2] >> 32;
+    if (held < func->num_held)
+        wasm__exn_drop_held(rt, &parent->stack[resumer->base + func->held_base + held], func->num_held - held);
+    dst = &parent->stack[resumer->base + (uint32_t)handler[2]];
+    for (i = 0; i < slots; i++) dst[i] = fp[base + i];
+    wasm__slot_set_ref(&dst[slots], wasm__cont_ref(rt, k));
+    cf->pc = pc + 3;
+    inner->sp = cf->base + base;
+    resumer->pc = outer->handlers + distance;
+    wasm__cont_detach(inner, outer);
+    rt->exec = parent;
+    if (distance <= 0 && wasm__runtime_take_interrupt(rt)) {
+        rt->resume_pc = resumer->pc++;
+        return WASM_ERR_INTERRUPTED;
+    }
+    return WASM__ERR_RESUME_FRAME;
+}
+
+WASM_PRIVATE wasm_error_t wasm__cont_run_switch(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm__exec_stack_t* inner = rt->exec;
+    wasm__call_frame_t* cf = &inner->call_frames[inner->call_frame_sp - 1u];
+    wasm_module_t* mod = cf->func->module;
+    wasm__slot_t* args = &fp[(uint32_t)pc[1]];
+    uint32_t slots = (uint32_t)(pc[1] >> 32);
+    const uint64_t* handler = NULL;
+    const wasm_func_t* import = NULL;
+    wasm__cont_object_t* captured;
+    wasm__exec_stack_t* parent;
+    wasm__exec_stack_t* outer;
+    wasm__cont_object_t* k;
+    wasm__slot_t target;
+    wasm_error_t err;
+
+    wasm__gc_collect_handles_before_cont(rt);
+    k = wasm__cont_check(rt, wasm__slot_ref(&args[slots]), &err);
+    if (!k) return err;
+    outer = wasm__cont_find_handler(rt, mod->tags[pc[2] >> 32].identity, 1u, &handler);
+    if (!outer) return WASM_ERR_TRAP;
+    if (wasm__cont_calls_host(k)) {
+        import = &k->start_module->funcs[k->start_func];
+    } else if (!k->top) {
+        err = wasm__cont_start(rt, k);
+        if (err != WASM_OK) return err;
+    }
+    captured = wasm__cont_new(rt, inner, outer, mod, (uint32_t)pc[2]);
+    if (!captured) return WASM_ERR_OOM;
+    parent = outer->parent;
+    target = args[slots];
+    wasm__slot_set_ref(&args[slots], wasm__cont_ref(rt, captured));
+    rt->exec = parent;
+    err = import ? wasm__cont_place_args(rt, parent, k, args, slots + 1u)
+                 : wasm__cont_enter(rt, k, args, slots + 1u, outer->handlers);
+    if (err != WASM_OK && err != WASM__ERR_CALL_FRAME && err != WASM__ERR_RESUME_FRAME) {
+        rt->exec = inner;
+        args[slots] = target;
+        wasm__cont_free_entry(rt, captured);
+        return err;
+    }
+    cf->pc = pc + 3;
+    inner->sp = cf->base + (uint32_t)pc[1];
+    wasm__cont_detach(inner, outer);
+    return import ? wasm__cont_run_host(rt, import) : err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__cont_run_resume(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm__exec_stack_t* exec = rt->exec;
+    wasm__call_frame_t* cf = &exec->call_frames[exec->call_frame_sp - 1u];
+    wasm__slot_t* args = &fp[(uint32_t)pc[1]];
+    uint32_t slots = (uint32_t)(pc[1] >> 32);
+    const wasm_func_t* import = NULL;
+    uint32_t sp = exec->sp;
+    wasm__cont_object_t* k;
+    wasm_error_t err;
+
+    k = wasm__cont_check(rt, wasm__slot_ref(&args[slots]), &err);
+    if (!k) return err;
+    if (wasm__cont_calls_host(k)) {
+        import = &k->start_module->funcs[k->start_func];
+    } else if (!k->top) {
+        err = wasm__cont_start(rt, k);
+        if (err != WASM_OK) return err;
+    }
+    exec->sp = cf->base + (uint32_t)pc[1];
+    cf->pc = pc + WASM__RESUME_WORDS + (size_t)(uint32_t)pc[2] * WASM__RESUME_HANDLER_WORDS;
+    err = import ? wasm__cont_place_args(rt, exec, k, args, slots) : wasm__cont_enter(rt, k, args, slots, pc);
+    if (err == WASM_OK) return wasm__cont_run_host(rt, import);
+    if (err != WASM__ERR_CALL_FRAME && err != WASM__ERR_RESUME_FRAME) {
+        exec->sp = sp;
+        cf->pc = pc + 1;
+    }
+    return err;
+}
+
+/* Raises rt's pending exception where k waits or, if it has not run, at the op at pc that resumes it. */
+static wasm_error_t wasm__cont_enter_throwing(wasm_runtime_t* rt, wasm__cont_object_t* k, const uint64_t* pc) {
+    wasm__exec_stack_t* exec = rt->exec;
+    wasm__call_frame_t* cf = &exec->call_frames[exec->call_frame_sp - 1u];
+
+    exec->sp = cf->base + (uint32_t)pc[1];
+    cf->pc = pc + WASM__RESUME_WORDS + (size_t)(uint32_t)pc[2] * WASM__RESUME_HANDLER_WORDS;
+    if (!k->top || k->top->call_frame_sp == 0)
+        wasm__cont_drop_stacks(rt, k);
+    else
+        (void)wasm__cont_enter(rt, k, NULL, 0, pc);
+    return wasm__exn_unwind(rt);
+}
+
+WASM_PRIVATE wasm_error_t wasm__cont_run_resume_throw(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    wasm_module_t* mod = rt->exec->call_frames[rt->exec->call_frame_sp - 1u].func->module;
+    wasm__slot_t* ref = &fp[(uint32_t)pc[1]] + (uint32_t)(pc[1] >> 32);
+    uint32_t slots = 0;
+    wasm__cont_object_t* k;
+    wasm_error_t err;
+
+    wasm__gc_collect_handles_if_needed(rt);
+    k = wasm__cont_check(rt, wasm__slot_ref(ref), &err);
+    if (!k) return err;
+    err = wasm__exn_throw_slots(rt, mod, (uint32_t)(pc[2] >> 32), ref, &slots);
+    return err == WASM_OK ? wasm__cont_enter_throwing(rt, k, pc) : err;
+}
+
+WASM_PRIVATE wasm_error_t wasm__cont_run_resume_throw_ref(wasm_runtime_t* rt, wasm__slot_t* fp, const uint64_t* pc) {
+    const wasm__slot_t* operands = &fp[(uint32_t)pc[1]];
+    wasm__cont_object_t* k;
+    wasm_error_t err;
+
+    wasm__gc_collect_handles_if_needed(rt);
+    if (!wasm__exn_live(rt, wasm__slot_ref(&operands[0]))) {
+        WASM__SET_ERR(rt, WASM_ERR_TRAP, "%s", "null exception reference");
+        return WASM_ERR_TRAP;
+    }
+    k = wasm__cont_check(rt, wasm__slot_ref(&operands[1]), &err);
+    if (!k) return err;
+    (void)wasm__exn_throw_ref(rt, wasm__slot_ref(&operands[0]));
+    return wasm__cont_enter_throwing(rt, k, pc);
+}
+
+WASM_PRIVATE void wasm__cont_finish(wasm_runtime_t* rt, uint32_t slots) {
+    wasm__exec_stack_t* s = rt->exec;
+    wasm__exec_stack_t* parent = s->parent;
+    wasm__slot_t* dst = &parent->stack[parent->sp];
+    uint32_t i;
+
+    for (i = 0; i < slots; i++) dst[i] = s->stack[i];
+    s->call_frame_sp = 0;
+    wasm__cont_stack_release(rt, s);
+    rt->exec = parent;
+}
+#else
 WASM_PRIVATE wasm_error_t wasm__cont_resume(wasm_runtime_t* rt, wasm__cont_object_t* k, const wasm__slot_t* args,
                                             uint32_t slots, const uint32_t* handlers) {
     wasm__exec_stack_t* top = k->top;
