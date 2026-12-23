@@ -29,7 +29,7 @@
 #define WASM__STRUCT_GET(n, T, c, v)                                \
     WASM__STRUCT_GET_OP(sget_##n##_s, WASM__U(WASM__W1), T, c, v)   \
     WASM__STRUCT_GET_OP(sget_##n##_a, a, T, c, v)
-WASM__R_FIELD_GETS(WASM__STRUCT_GET)
+WASM__OP_FIELD_GETS(WASM__STRUCT_GET)
 #undef WASM__STRUCT_GET
 #undef WASM__STRUCT_GET_OP
 WASM__OP(sget_v) {
@@ -55,7 +55,7 @@ WASM__OP(sget_v) {
     WASM__STRUCT_SET_OP(sset_##n##_sa, WASM__U(WASM__W0), T, a)                                  \
     WASM__STRUCT_SET_OP(sset_##n##_si, WASM__U(WASM__W0), T, (int64_t)(int16_t)WASM__W1)         \
     WASM__STRUCT_SET_OP(sset_##n##_ai, a, T, (int64_t)(int16_t)WASM__W1)
-WASM__R_FIELD_SETS(WASM__STRUCT_SET)
+WASM__OP_FIELD_SETS(WASM__STRUCT_SET)
 #undef WASM__STRUCT_SET
 #undef WASM__STRUCT_SET_OP
 WASM__OP(sset_v) {
@@ -90,7 +90,7 @@ WASM__OP(sset_v) {
     WASM__ARRAY_GET_OP(aget_##n##_ss, WASM__U(WASM__W1), WASM__U(WASM__W2), T, c, v)  \
     WASM__ARRAY_GET_OP(aget_##n##_as, a, WASM__U(WASM__W2), T, c, v)                  \
     WASM__ARRAY_GET_OP(aget_##n##_si, WASM__U(WASM__W1), WASM__WU, T, c, v)
-WASM__R_FIELD_GETS(WASM__ARRAY_GET)
+WASM__OP_FIELD_GETS(WASM__ARRAY_GET)
 #undef WASM__ARRAY_GET
 #undef WASM__ARRAY_GET_OP
 WASM__OP(aget_v) {
@@ -113,7 +113,7 @@ WASM__OP(aget_v) {
 #define WASM__ARRAY_SET(n, T)                                 \
     WASM__ARRAY_SET_OP(aset_##n##_s, T, WASM__U(WASM__W2))    \
     WASM__ARRAY_SET_OP(aset_##n##_i, T, WASM__WI)
-WASM__R_FIELD_SETS(WASM__ARRAY_SET)
+WASM__OP_FIELD_SETS(WASM__ARRAY_SET)
 #undef WASM__ARRAY_SET
 #undef WASM__ARRAY_SET_OP
 WASM__OP(aset_v) {

@@ -795,10 +795,10 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
 #define WASM__HAND_TO(name) goto wasm__op_##name
 #else
 #define WASM__DISPATCH() goto dispatch
-#define WASM__OP(name) case WASM__R_##name:
+#define WASM__OP(name) case WASM__OP_##name:
 #define WASM__HAND_TO(name)   \
     do {                      \
-        op = WASM__R_##name;  \
+        op = WASM__OP_##name; \
         goto run_op;          \
     } while (0)
 #endif
@@ -819,10 +819,10 @@ static WASM__COLD WASM__RUN_CC void wasm__run_c_op_stopped(WASM__RUN_PARAMS) {
  * one stops. If rt is NULL, returns the addresses of the handlers instead, where dispatch uses them. */
 static WASM__NOINLINE const void* const* wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t* cf,
                                                         const uint64_t* pc) {
-    static const void* const labels[WASM__R_COUNT] = {
-#define WASM__R_NAME(n) &&wasm__op_##n,
-        WASM__R_ALL_OPS
-#undef WASM__R_NAME
+    static const void* const labels[WASM__OP_COUNT] = {
+#define WASM__OP_NAME(n) &&wasm__op_##n,
+        WASM__ALL_OPS
+#undef WASM__OP_NAME
     };
     wasm__slot_t* fp;
     uint8_t* mem;
@@ -932,10 +932,10 @@ static WASM__NOINLINE int wasm__run_loop(wasm_runtime_t* rt, wasm__call_frame_t*
 #include "run_memories.inc"
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_SWITCH
 /* Together with those above, the vector and atomic handlers are more than MSVC optimizes in one function. */
-#define WASM__R_NAME(n) case WASM__R_##n:
-        WASM__R_SIMD_OPS(WASM__R_NAME)
-        WASM__R_ATOMIC_OPS(WASM__R_NAME)
-#undef WASM__R_NAME
+#define WASM__OP_NAME(n) case WASM__OP_##n:
+        WASM__SIMD_OPS(WASM__OP_NAME)
+        WASM__ATOMIC_OPS(WASM__OP_NAME)
+#undef WASM__OP_NAME
             WASM__SAVE_REGS(&regs);
             if (!wasm__run_vector_loop(rt, &regs)) return 0;
             WASM__LOAD_REGS(&regs);
@@ -979,10 +979,10 @@ static WASM__NOINLINE int wasm__run_vector_loop(wasm_runtime_t* rt, wasm__run_re
 #if WASM__DISPATCH_MODE == WASM__DISPATCH_TAIL
 #pragma GCC diagnostic pop
 
-static const wasm__handler_t wasm__handlers[WASM__R_COUNT] = {
-#define WASM__R_NAME(n) wasm__op_##n,
-    WASM__R_ALL_OPS
-#undef WASM__R_NAME
+static const wasm__handler_t wasm__handlers[WASM__OP_COUNT] = {
+#define WASM__OP_NAME(n) wasm__op_##n,
+    WASM__ALL_OPS
+#undef WASM__OP_NAME
 };
 
 WASM_PRIVATE uint64_t wasm__op_word(uint32_t op) {
@@ -1184,10 +1184,10 @@ WASM_PRIVATE wasm_error_t wasm__interp(wasm_module_t* mod, uint32_t func_idx,
     }
 
     if (wasm__runtime_take_interrupt(rt)) return WASM_ERR_INTERRUPTED;
-    rt->ret_exit[0] = wasm__op_word(WASM__R_exit);
-    rt->ret_reload[0] = wasm__op_word(WASM__R_reload);
-    rt->ret_yielded[0] = wasm__op_word(WASM__R_yielded);
-    rt->ret_cont[0] = wasm__op_word(WASM__R_cont_exit);
+    rt->ret_exit[0] = wasm__op_word(WASM__OP_exit);
+    rt->ret_reload[0] = wasm__op_word(WASM__OP_reload);
+    rt->ret_yielded[0] = wasm__op_word(WASM__OP_yielded);
+    rt->ret_cont[0] = wasm__op_word(WASM__OP_cont_exit);
     err = wasm__run_push_frame(rt, func, 0, rt->ret_exit);
     if (err != WASM_OK) return err;
     memset(&exec->stack[base], 0,

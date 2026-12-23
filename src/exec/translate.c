@@ -148,7 +148,6 @@ WASM_PRIVATE wasm_error_t wasm__translate_function(wasm_module_t* mod, uint32_t 
     func->catches = t.catches;
     func->num_catches = t.num_catches;
     func->local_slots = t.local_slots;
-    func->num_local_slots = t.num_local_slots;
     func->stack_maps = maps;
     func->num_stack_maps = info->num_maps;
     func->stack_map_refs = map_refs;
@@ -215,7 +214,6 @@ WASM_PRIVATE wasm_error_t wasm__copy_translation(const wasm_allocator_t* a, wasm
     dst->zero_start = src->zero_start;
     dst->zero_end = src->zero_end;
     dst->local_slots = local_slots;
-    dst->num_local_slots = src->num_local_slots;
     dst->param_slots = src->param_slots;
     dst->result_slots = src->result_slots;
     dst->stack_maps = maps;
@@ -248,12 +246,11 @@ WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t*
     func->shifted_params = 0;
     func->num_slots = 0;
     func->frame_slots = UINT32_MAX;
-    func->num_local_slots = 0;
     func->num_stack_maps = 0;
     func->num_stack_map_refs = 0;
 }
 
-WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const wasm__code_t* pc) {
+WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uint64_t* pc) {
     uint32_t index;
     uint32_t lo = 0;
     uint32_t hi;
@@ -273,7 +270,7 @@ WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const was
     return func->op_offsets[lo * 2u + 1u];
 }
 
-WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const wasm__code_t* pc, uint32_t from) {
+WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const uint64_t* pc, uint32_t from) {
     uint32_t at = pc > func->ops ? (uint32_t)(pc - func->ops) - 1u : 0u;
     uint32_t hi = func->num_catches;
     uint32_t i = from;

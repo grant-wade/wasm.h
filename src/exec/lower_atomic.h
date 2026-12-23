@@ -3,7 +3,7 @@
 
 #include "lower.h"
 
-/* Translates op, which t's reader is past: a 0xFE instruction. */
+/* Translates a 0xFE instruction, whose opcode t's reader is past. */
 WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t);
 
 #endif /* WASM_SRC_EXEC_LOWER_ATOMIC_H */

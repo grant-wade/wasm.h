@@ -56,7 +56,7 @@
     WASM__LOAD_OP(name##_m64c_a, a, m64c, 2, n, c, v)                    \
     WASM__LOAD_OP(name##_m64g_s, WASM__U(WASM__W1), m64g, 3, n, c, v)    \
     WASM__LOAD_OP(name##_k, 0, k, 2, n, c, v)
-WASM__R_LOADS(WASM__LOAD)
+WASM__OP_LOADS(WASM__LOAD)
 #undef WASM__LOAD
 #undef WASM__LOAD_OP
 
@@ -75,7 +75,7 @@ WASM__R_LOADS(WASM__LOAD)
     WASM__LOADX_OP(name##_x64_ss, WASM__U(WASM__W1), WASM__U(WASM__W2), x64, n, c, v)           \
     WASM__LOADX_OP(name##_x64_as, a, WASM__U(WASM__W2), x64, n, c, v)                           \
     WASM__LOADX_OP(name##_x64_sa, WASM__U(WASM__W1), a, x64, n, c, v)
-WASM__R_LOADS(WASM__LOADX)
+WASM__OP_LOADS(WASM__LOADX)
 #undef WASM__LOADX
 #undef WASM__LOADX_OP
 
@@ -105,7 +105,7 @@ WASM__R_LOADS(WASM__LOADX)
     WASM__STORE3(name##_m64c_a, a, m64c, 2, n, stmt)                     \
     WASM__STORE3(name##_m64g_s, WASM__U(WASM__W0), m64g, 3, n, stmt)     \
     WASM__STORE3(name##_k, 0, k, 2, n, stmt)
-WASM__R_STORES(WASM__STORE)
+WASM__OP_STORES(WASM__STORE)
 #undef WASM__STORE
 #undef WASM__STORE3
 #undef WASM__STORE_OP
@@ -158,7 +158,7 @@ WASM__STOREF(st_f64, 8u, uint64_t, fa, wasm__store_le64)
     WASM__STOREX3(name##_x64_ss, WASM__U(WASM__W1), WASM__U(WASM__W2), x64, n, stmt)    \
     WASM__STOREX3(name##_x64_as, a, WASM__U(WASM__W2), x64, n, stmt)                    \
     WASM__STOREX3(name##_x64_sa, WASM__U(WASM__W1), a, x64, n, stmt)
-WASM__R_STORES(WASM__STOREX)
+WASM__OP_STORES(WASM__STOREX)
 #undef WASM__STOREX
 #undef WASM__STOREX3
 #undef WASM__STOREX_OP
@@ -195,9 +195,9 @@ WASM__C_OP(fill, wasm__run_fill, 2)
         memset(mem + dst, 0, n);                                    \
         WASM__NEXT(2);                                              \
     }
-WASM__R_COPY_SIZES(WASM__COPY_N, copy32_, uint32_t)
-WASM__R_COPY_SIZES(WASM__COPY_N, copy64_, uint64_t)
-WASM__R_COPY_SIZES(WASM__ZERO_N, zero32_, uint32_t)
-WASM__R_COPY_SIZES(WASM__ZERO_N, zero64_, uint64_t)
+WASM__OP_COPY_SIZES(WASM__COPY_N, copy32_, uint32_t)
+WASM__OP_COPY_SIZES(WASM__COPY_N, copy64_, uint64_t)
+WASM__OP_COPY_SIZES(WASM__ZERO_N, zero32_, uint32_t)
+WASM__OP_COPY_SIZES(WASM__ZERO_N, zero64_, uint64_t)
 #undef WASM__COPY_N
 #undef WASM__ZERO_N

@@ -19,7 +19,7 @@ WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t) {
 
     if (subop == 0x03) {
         (void)wasm__read_u8(&t->r);
-        wasm__lower_op(t, WASM__R_atomic_fence, 0);
+        wasm__lower_op(t, WASM__OP_atomic_fence, 0);
         return;
     }
     if (!wasm__atomic_access(subop, &size_log2, &type) || wasm__read_memarg(&t->r, &memarg) != WASM_OK) {
@@ -28,7 +28,7 @@ WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t) {
     }
     if (subop < 0x10) {
         count = subop == 0x00 ? 2u : 3u;
-        wasm__lower_c_op(t, subop == 0x00 ? WASM__R_atomic_notify : WASM__R_atomic_wait, count, 1u << size_log2);
+        wasm__lower_c_op(t, subop == 0x00 ? WASM__OP_atomic_notify : WASM__OP_atomic_wait, count, 1u << size_log2);
         wasm__lower_reloc(t, WASM__RELOC_MEMORY, memarg.memory_index);
         wasm__lower_word(t, memarg.offset);
         wasm__lower_c_results(t, count, &i32, 1);
@@ -42,7 +42,7 @@ WASM_PRIVATE void wasm__lower_atomic(wasm__lower_t* t) {
     if (count > 2) replacement = wasm__lower_use(t, operands[2].slot, 2);
     wasm__lower_address_op(t, memarg.memory_index, wasm__lower_use(t, operands[0].slot, 0), memarg.offset,
                            1u << size_log2, 1);
-    to = WASM__R_atomic_load8 + kind * 4u + size_log2;
+    to = WASM__OP_atomic_load8 + kind * 4u + size_log2;
     if (kind == 1) {
         wasm__lower_op(t, to, wasm__lower_pack(0, value, 0));
         return;

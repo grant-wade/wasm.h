@@ -47,8 +47,8 @@ WASM__BRANCH(b_tst_z_a, 2, taken = (a & WASM__W1) == 0)
                    WASM__BR_CMP(p##n##_sa, T, S, WASM__U(WASM__W0), a, e, 2)              \
                    WASM__BR_CMP(p##n##_ai, T, S, a, WASM__IMM16, e, 2)                    \
                    WASM__BR_CMP(p##n##_aw, T, S, a, pc[2], e, 3))
-WASM__R_INT_CMPS(WASM__INT_BR, b_i32_, uint32_t, int32_t)
-WASM__R_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
+WASM__OP_INT_CMPS(WASM__INT_BR, b_i32_, uint32_t, int32_t)
+WASM__OP_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
 #undef WASM__INT_BR
 #undef WASM__IMM16
 #undef WASM__BR_CMP
@@ -62,8 +62,8 @@ WASM__R_INT_CMPS(WASM__INT_BR, b_i64_, uint64_t, int64_t)
     WASM__OWN_CODE(WASM__FLT_BR_OP(n##_as, c, WASM__ACC_, 0, WASM__SLOT_, WASM__W1, e)    \
                    WASM__FLT_BR_OP(n##_sa, c, WASM__SLOT_, WASM__W0, WASM__ACC_, 0, e))
 #define WASM__FLT_BR(n, e, c) WASM__FLT_BR3(b_##c##_##n##_nz, c, e) WASM__FLT_BR3(b_##c##_##n##_z, c, !(e))
-WASM__R_FLT_CMPS(WASM__FLT_BR, f32)
-WASM__R_FLT_CMPS(WASM__FLT_BR, f64)
+WASM__OP_FLT_CMPS(WASM__FLT_BR, f32)
+WASM__OP_FLT_CMPS(WASM__FLT_BR, f64)
 #undef WASM__FLT_BR
 #undef WASM__FLT_BR3
 #undef WASM__FLT_BR_OP

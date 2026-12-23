@@ -3,9 +3,6 @@
 
 #include "internal/config.h"
 
-/* A word of translated code. */
-typedef uint64_t wasm__code_t;
-
 /* A word of translated code that points into its module instance. */
 typedef struct wasm__reloc_t {
     uint32_t word;  /* its index in ops */
@@ -25,10 +22,11 @@ typedef struct wasm__catch_t {
     uint32_t next;   /* position of the next clause that covers all it covers, or num_catches */
 } wasm__catch_t;
 
+/* Most parameters and most results of a function whose is_scalar_host is set. */
 #define WASM__SCALAR_HOST_VALUES 8u
 
 struct wasm_func_t {
-    wasm__code_t* ops;    /* translated body (exec/ops.h), built once the body validates */
+    uint64_t* ops;        /* translated body (exec/ops.h), built once the body validates */
     uint32_t frame_slots; /* num_slots, or UINT32_MAX if a call must check more than that */
     uint32_t zero_start;  /* slots of its frame that a call zeroes, an even number */
     uint32_t zero_end;
@@ -54,7 +52,6 @@ struct wasm_func_t {
     uint32_t shifted_params; /* last param_slots a call moves up past the scratch slots of a wide frame */
     uint32_t operand_base; /* slot of its frame where its operand stack starts */
     uint32_t* local_slots; /* slot of each local, or NULL if they are the same */
-    uint32_t num_local_slots;
     uint32_t param_slots;
     uint32_t result_slots;
     uint32_t* stack_maps;     /* bytecode offset and topmost reference, a position in stack_map_refs + 1 or 0, of
@@ -72,8 +69,7 @@ struct wasm_func_t {
     int is_inexact; /* an import whose actual type may be a subtype of type_idx */
     int is_bound_exactly; /* an import bound to a function of exactly type_idx */
     int traces_params; /* an import some of whose parameters the collector traces */
-    int is_scalar_host; /* an import bound to a host function that takes and returns only numbers, at most
-                           WASM__SCALAR_HOST_VALUES each way */
+    int is_scalar_host; /* an import bound to a host function that takes and returns only a few numbers */
     wasm_host_func_t host_func;
     void* host_userdata;
 };

@@ -903,8 +903,8 @@ TEST(test_gc_layout_tables_place_every_field_kind) {
         at.field = fields[i];
         wasm__gc_array_layout_init(&at);
         CHECK(t, at.elem_size == wasm_test_layout_field_size(&fields[i]));
-        CHECK(t, at.elem_align == wasm_test_layout_field_align(&fields[i]));
-        CHECK(t, at.data_offset == wasm_test_layout_align(WASM__GC_ARRAY_HEADER_SIZE, at.elem_align));
+        CHECK(t, at.data_offset ==
+                     wasm_test_layout_align(WASM__GC_ARRAY_HEADER_SIZE, wasm_test_layout_field_align(&fields[i])));
         CHECK(t, at.elem_ref_kind == wasm_test_layout_ref_kind(kinds[i].packed, kinds[i].type));
         CHECK(t, wasm__gc_array_total_size(&at, 7, &array_size));
         CHECK(t, array_size == at.data_offset + 7u * at.elem_size);

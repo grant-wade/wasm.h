@@ -8,11 +8,11 @@
 
 /* A running call. */
 struct wasm__call_frame_t {
-    const wasm__code_t* pc;  /* where the frame resumes: past the first word of the op it stopped at, or its first op */
-    const wasm__code_t* ret; /* what returning from it runs: its caller's pc, or a wasm_runtime_t.ret_* */
+    const uint64_t* pc;  /* where the frame resumes: past the first word of the op it stopped at, or its first op */
+    const uint64_t* ret; /* what returning from it runs: its caller's pc, or a wasm_runtime_t.ret_* */
     wasm_func_t* func;
-    uint32_t base;  /* index of its first slot, which is its first local, in the stack's slots */
-    uint32_t delta; /* slots from its caller's base to its own */
+    uint32_t base;       /* index of its first slot, which is its first local, in the stack's slots */
+    uint32_t delta;      /* slots from its caller's base to its own */
 };
 
 WASM_INLINE wasm_module_t* wasm__frame_module(const wasm__call_frame_t* cf) {
@@ -33,7 +33,7 @@ WASM_INLINE uint32_t wasm__frame_operand_base(const wasm__call_frame_t* cf) {
     return cf->base + cf->func->operand_base;
 }
 
-/* Returns the locals of cf, a frame of s, or NULL if it has none. */
+/* Returns the locals of cf, a frame of s. */
 WASM_INLINE wasm__slot_t* wasm__frame_locals(const wasm__exec_stack_t* s, const wasm__call_frame_t* cf) {
     return s->stack + cf->base;
 }
@@ -43,10 +43,10 @@ WASM_INLINE uint32_t wasm__func_local_slot(const wasm_func_t* func, uint32_t ind
     return func->local_slots ? func->local_slots[index] : index;
 }
 
-#define WASM__ERR_EXCEPTION ((wasm_error_t) - 1)
-#define WASM__ERR_CALL_FRAME ((wasm_error_t) - 2)
-#define WASM__ERR_RETURN_FRAME ((wasm_error_t) - 3)
-#define WASM__ERR_RESUME_FRAME ((wasm_error_t) - 4)
+#define WASM__ERR_EXCEPTION ((wasm_error_t) - 1)    /* rt's pending exception was thrown */
+#define WASM__ERR_CALL_FRAME ((wasm_error_t) - 2)   /* the top frame is to start */
+#define WASM__ERR_RETURN_FRAME ((wasm_error_t) - 3) /* the frame that made a tail call is gone; see rt->run_error */
+#define WASM__ERR_RESUME_FRAME ((wasm_error_t) - 4) /* the top frame is to go on at its pc */
 
 /* Bulk instructions pay for their size on top of the unit every instruction costs: one more
  * unit per WASM__FUEL_BYTES_PER_UNIT bytes or WASM__FUEL_ELEMS_PER_UNIT elements they touch. */

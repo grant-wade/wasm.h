@@ -29,7 +29,6 @@ typedef struct wasm_arraytype_t {
     wasm_fieldtype_t field;
     uint32_t data_offset;    /* byte offset of the first element in an object */
     uint8_t elem_size;       /* bytes each element occupies in an object */
-    uint8_t elem_align;
     uint8_t elem_ref_kind;   /* WASM__SLOT_KIND_* of the elements */
 } wasm_arraytype_t;
 

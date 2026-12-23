@@ -14,16 +14,16 @@
 #define WASM__VEC_BIN(n, subop)                                                                 \
     WASM__VEC_BIN_OP(n##_ss, n, subop, 2, WASM__VL(WASM__W1), WASM__VL(WASM__W2))               \
     WASM__VEC_BIN_OP(n##_sc, n, subop, 4, WASM__VL(WASM__W1), WASM__VEC_IMM())
-WASM__R_SIMD_BINS(WASM__VEC_BIN)
-WASM__R_SIMD_INTERLEAVES(WASM__VEC_BIN)
+WASM__OP_SIMD_BINS(WASM__VEC_BIN)
+WASM__OP_SIMD_INTERLEAVES(WASM__VEC_BIN)
 #undef WASM__VEC_BIN
 #if WASM__VEC_ACC
 #define WASM__VEC_BIN(n, subop)                                                                 \
     WASM__VEC_BIN_OP(n##_as, n, subop, 2, va, WASM__VL(WASM__W2))                               \
     WASM__VEC_BIN_OP(n##_sa, n, subop, 2, WASM__VL(WASM__W1), va)                               \
     WASM__VEC_BIN_OP(n##_ac, n, subop, 4, va, WASM__VEC_IMM())
-WASM__R_SIMD_BINS(WASM__VEC_BIN)
-WASM__R_SIMD_INTERLEAVES(WASM__VEC_BIN)
+WASM__OP_SIMD_BINS(WASM__VEC_BIN)
+WASM__OP_SIMD_INTERLEAVES(WASM__VEC_BIN)
 #undef WASM__VEC_BIN
 #endif
 #undef WASM__VEC_BIN_OP
@@ -37,11 +37,11 @@ WASM__R_SIMD_INTERLEAVES(WASM__VEC_BIN)
         WASM__NEXT(2);                                 \
     }
 #define WASM__VEC_UN(n, subop) WASM__VEC_UN_OP(n##_s, n, subop, WASM__VL(WASM__W1))
-WASM__R_SIMD_UNS(WASM__VEC_UN)
+WASM__OP_SIMD_UNS(WASM__VEC_UN)
 #undef WASM__VEC_UN
 #if WASM__VEC_ACC
 #define WASM__VEC_UN(n, subop) WASM__VEC_UN_OP(n##_a, n, subop, va)
-WASM__R_SIMD_UNS(WASM__VEC_UN)
+WASM__OP_SIMD_UNS(WASM__VEC_UN)
 #undef WASM__VEC_UN
 #endif
 #undef WASM__VEC_UN_OP
@@ -54,7 +54,7 @@ WASM__R_SIMD_UNS(WASM__VEC_UN)
         WASM__VS(WASM__W0, v);                                                                            \
         WASM__NEXT(2);                                                                                    \
     }
-WASM__R_SIMD_TERNS(WASM__VEC_TERN)
+WASM__OP_SIMD_TERNS(WASM__VEC_TERN)
 #undef WASM__VEC_TERN
 
 #define WASM__VEC_SHIFT_OP(name, n, subop, X, count)               \
@@ -70,13 +70,13 @@ WASM__R_SIMD_TERNS(WASM__VEC_TERN)
 #define WASM__VEC_SHIFTS(n, subop)                                                      \
     WASM__VEC_SHIFT_OP(n##_ss, n, subop, WASM__VL(WASM__W1), WASM__VEC_COUNT(subop))    \
     WASM__VEC_SHIFT_OP(n##_si, n, subop, WASM__VL(WASM__W1), WASM__WU)
-WASM__R_SIMD_SHIFTS(WASM__VEC_SHIFTS)
+WASM__OP_SIMD_SHIFTS(WASM__VEC_SHIFTS)
 #undef WASM__VEC_SHIFTS
 #if WASM__VEC_ACC
 #define WASM__VEC_SHIFTS(n, subop)                                        \
     WASM__VEC_SHIFT_OP(n##_as, n, subop, va, WASM__VEC_COUNT(subop))      \
     WASM__VEC_SHIFT_OP(n##_ai, n, subop, va, WASM__WU)
-WASM__R_SIMD_SHIFTS(WASM__VEC_SHIFTS)
+WASM__OP_SIMD_SHIFTS(WASM__VEC_SHIFTS)
 #undef WASM__VEC_SHIFTS
 #endif
 #undef WASM__VEC_COUNT
@@ -91,11 +91,11 @@ WASM__R_SIMD_SHIFTS(WASM__VEC_SHIFTS)
         WASM__NEXT(2);                                     \
     }
 #define WASM__VEC_FIND(n, subop) WASM__VEC_FIND_OP(n##_s, n, subop, WASM__VL(WASM__W1))
-WASM__R_SIMD_TESTS(WASM__VEC_FIND)
+WASM__OP_SIMD_TESTS(WASM__VEC_FIND)
 #undef WASM__VEC_FIND
 #if WASM__VEC_ACC
 #define WASM__VEC_FIND(n, subop) WASM__VEC_FIND_OP(n##_a, n, subop, va)
-WASM__R_SIMD_TESTS(WASM__VEC_FIND)
+WASM__OP_SIMD_TESTS(WASM__VEC_FIND)
 #undef WASM__VEC_FIND
 #endif
 #undef WASM__VEC_FIND_OP
@@ -212,7 +212,7 @@ WASM__SET_LANE_OP(set_lane_f64_a, 3u, WASM__VEC_SPLAT64, WASM__U(WASM__W2))
     WASM__VLOAD_OP(n##_m64_s, WASM__U(WASM__W1), m64, 2, bytes, WASM__VEC_LOAD(n, subop, p))               \
     WASM__VLOAD_OP(n##_m64_a, a, m64, 2, bytes, WASM__VEC_LOAD(n, subop, p))                               \
     WASM__VLOAD_OP(n##_p, 0, p, 2, bytes, WASM__VEC_LOAD(n, subop, p))
-WASM__R_SIMD_LOADS(WASM__VLOAD)
+WASM__OP_SIMD_LOADS(WASM__VLOAD)
 #undef WASM__VLOAD
 WASM__VLOAD_OP(v128_load_m32_s, WASM__U(WASM__W1), m32, 2, 16u, wasm__vec_load(p))
 WASM__VLOAD_OP(v128_load_m32_a, a, m32, 2, 16u, wasm__vec_load(p))

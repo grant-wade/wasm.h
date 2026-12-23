@@ -3,7 +3,7 @@
 
 /* Ops of the stack switching instructions, in the format of ops.h, each with the upper half of its WASM__C_OP's operand
  * word and the lower and upper halves of the next word. */
-#define WASM__R_CONT_OPS(X)                                                                   \
+#define WASM__CONT_OPS(X)                                                                     \
     X(cont_new)         /* type index of the continuation */                                  \
     X(cont_bind)        /* argument slots, type index of the result */                        \
     X(suspend)          /* tag, payload slots */                                              \

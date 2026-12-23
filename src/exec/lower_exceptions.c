@@ -23,7 +23,7 @@ WASM_PRIVATE int wasm__lower_leaves_held(const wasm__lower_t* t, const wasm__blo
 
 WASM_PRIVATE void wasm__lower_drop_held(wasm__lower_t* t, const wasm__block_t* block) {
     if (!wasm__lower_leaves_held(t, block)) return;
-    wasm__lower_op(t, WASM__R_exn_drop, (uint64_t)(wasm__lower_held_end(t) - block->catch_depth) |
+    wasm__lower_op(t, WASM__OP_exn_drop, (uint64_t)(wasm__lower_held_end(t) - block->catch_depth) |
                                             ((uint64_t)wasm__lower_held_slot(t, block->catch_depth) << 32));
 }
 
@@ -251,18 +251,18 @@ WASM_PRIVATE void wasm__lower_exceptions(wasm__lower_t* t, uint8_t op) {
             wasm__lower_catch(t, index, type);
             return;
         case 0x08:
-            wasm__lower_c_op(t, WASM__R_throw, type->num_params, index);
+            wasm__lower_c_op(t, WASM__OP_throw, type->num_params, index);
             wasm__lower_word(t, wasm__valtypes_slots(type->params, type->num_params));
             break;
         case 0x09: {
             const wasm__block_t* block = &t->blocks[t->num_blocks - 1u - index];
 
             if (!t->failed) t->catches[block->clause - 1u].kind |= WASM__CATCH_HOLDS;
-            wasm__lower_c_op(t, WASM__R_rethrow, 0, wasm__lower_held_slot(t, block->catch_depth));
+            wasm__lower_c_op(t, WASM__OP_rethrow, 0, wasm__lower_held_slot(t, block->catch_depth));
             break;
         }
         case 0x0A:
-            wasm__lower_c_op(t, WASM__R_throw_ref, 1, 0);
+            wasm__lower_c_op(t, WASM__OP_throw_ref, 1, 0);
             break;
         case 0x18:
             t->blocks[t->num_blocks - 1u].delegate_to = t->num_blocks - 1u - index;

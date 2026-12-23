@@ -95,10 +95,10 @@ WASM__C_OP(ref_func, wasm__run_ref_func, 2)
     WASM__INT_OP(p##n##_ai, T, S, a, WASM__WI, stmt)                         \
     WASM__INT_OP(p##n##_is, T, S, WASM__WI, WASM__U(WASM__W1), stmt)
 #define WASM__INT_CMP(n, e, p, T, S) WASM__INT_BIN(n, r = (e), p, T, S)
-WASM__R_INT_CMPS(WASM__INT_CMP, i32_, uint32_t, int32_t)
-WASM__R_INT_CMPS(WASM__INT_CMP, i64_, uint64_t, int64_t)
-WASM__R_INT_BINS(WASM__INT_BIN, i32_, uint32_t, int32_t)
-WASM__R_INT_BINS(WASM__INT_BIN, i64_, uint64_t, int64_t)
+WASM__OP_INT_CMPS(WASM__INT_CMP, i32_, uint32_t, int32_t)
+WASM__OP_INT_CMPS(WASM__INT_CMP, i64_, uint64_t, int64_t)
+WASM__OP_INT_BINS(WASM__INT_BIN, i32_, uint32_t, int32_t)
+WASM__OP_INT_BINS(WASM__INT_BIN, i64_, uint64_t, int64_t)
 #undef WASM__INT_CMP
 #undef WASM__INT_BIN
 #undef WASM__INT_OP
@@ -152,10 +152,10 @@ WASM__R_INT_BINS(WASM__INT_BIN, i64_, uint64_t, int64_t)
     WASM__FLT_OP(n##_is, c, dc, WASM__IMM_, 0, WASM__SLOT_, WASM__W1, WASM__LEN_##c, stmt)
 #define WASM__FLT_BIN(n, c, stmt) WASM__FLT_OPS(n, c, c, stmt)
 #define WASM__FLT_CMP(n, e, c) WASM__FLT_OPS(c##_##n, c, i, r = (e))
-WASM__R_FLT_CMPS(WASM__FLT_CMP, f32)
-WASM__R_FLT_CMPS(WASM__FLT_CMP, f64)
-WASM__R_F32_BINS(WASM__FLT_BIN)
-WASM__R_F64_BINS(WASM__FLT_BIN)
+WASM__OP_FLT_CMPS(WASM__FLT_CMP, f32)
+WASM__OP_FLT_CMPS(WASM__FLT_CMP, f64)
+WASM__OP_F32_BINS(WASM__FLT_BIN)
+WASM__OP_F64_BINS(WASM__FLT_BIN)
 #undef WASM__FLT_CMP
 #undef WASM__FLT_BIN
 #undef WASM__FLT_OPS
@@ -174,7 +174,7 @@ WASM__R_F64_BINS(WASM__FLT_BIN)
 #define WASM__UN(n, c, dc, stmt)                              \
     WASM__UN_OP(n##_s, WASM__SLOT_, WASM__W1, c, dc, stmt)    \
     WASM__UN_OP(n##_a, WASM__ACC_, 0, c, dc, stmt)
-WASM__R_UNS(WASM__UN)
+WASM__OP_UNS(WASM__UN)
 #undef WASM__UN
 #undef WASM__UN_OP
 

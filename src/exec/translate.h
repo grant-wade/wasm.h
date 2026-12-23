@@ -35,10 +35,10 @@ WASM_PRIVATE void wasm__free_translation(const wasm_allocator_t* a, wasm_func_t*
 WASM_PRIVATE uint64_t wasm__reloc_value(const wasm_module_t* mod, uint32_t kind, uint32_t index);
 
 /* Returns the bytecode offset of the instruction a frame of func whose pc is op is at. */
-WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const wasm__code_t* op);
+WASM_PRIVATE uint32_t wasm__translated_offset(const wasm_func_t* func, const uint64_t* op);
 
 /* Returns the position of the first of func's catches from position from on that covers pc, where a frame of func is,
  * following delegates, or func->num_catches if none does. */
-WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const wasm__code_t* pc, uint32_t from);
+WASM_PRIVATE uint32_t wasm__find_catch(const wasm_func_t* func, const uint64_t* pc, uint32_t from);
 
 #endif /* WASM_SRC_EXEC_TRANSLATE_H */

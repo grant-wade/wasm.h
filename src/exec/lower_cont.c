@@ -54,38 +54,38 @@ WASM_PRIVATE void wasm__lower_cont(wasm__lower_t* t, uint8_t op) {
 
     switch (op) {
         case 0xE0:
-            wasm__lower_c_op(t, WASM__R_cont_new, 1, index);
+            wasm__lower_c_op(t, WASM__OP_cont_new, 1, index);
             wasm__lower_c_results(t, 1, &cont, 1);
             break;
         case 0xE1: {
             uint32_t bound_index = wasm__read_leb128_u32(&t->r);
             uint32_t count = type->num_params - wasm__lower_cont_type(t, bound_index)->num_params;
 
-            wasm__lower_c_op(t, WASM__R_cont_bind, count + 1u, wasm__valtypes_slots(type->params, count));
+            wasm__lower_c_op(t, WASM__OP_cont_bind, count + 1u, wasm__valtypes_slots(type->params, count));
             wasm__lower_word(t, bound_index);
             wasm__lower_c_results(t, count + 1u, &cont, 1);
             break;
         }
         case 0xE2:
-            wasm__lower_c_op(t, WASM__R_suspend, type->num_params, index);
+            wasm__lower_c_op(t, WASM__OP_suspend, type->num_params, index);
             wasm__lower_word(t, wasm__valtypes_slots(type->params, type->num_params));
             wasm__lower_c_results(t, type->num_params, type->results, type->num_results);
             wasm__lower_end_charge(t);
             break;
         case 0xE3:
-            wasm__lower_resume(t, WASM__R_resume, type, type->num_params,
+            wasm__lower_resume(t, WASM__OP_resume, type, type->num_params,
                                wasm__valtypes_slots(type->params, type->num_params), 0);
             break;
         case 0xE4: {
             uint32_t tag = wasm__read_leb128_u32(&t->r);
             const wasm_functype_t* payload = wasm__lower_tag_type(t, tag);
 
-            wasm__lower_resume(t, WASM__R_resume_throw, type, payload->num_params,
+            wasm__lower_resume(t, WASM__OP_resume_throw, type, payload->num_params,
                                wasm__valtypes_slots(payload->params, payload->num_params), tag);
             break;
         }
         case 0xE5:
-            wasm__lower_resume(t, WASM__R_resume_throw_ref, type, 1, 1, 0);
+            wasm__lower_resume(t, WASM__OP_resume_throw_ref, type, 1, 1, 0);
             break;
         default: {
             uint32_t tag = wasm__read_leb128_u32(&t->r);
@@ -93,7 +93,7 @@ WASM_PRIVATE void wasm__lower_cont(wasm__lower_t* t, uint8_t op) {
             uint32_t passed = type->param_reftypes[count].type_index;
             const wasm_functype_t* next = wasm__lower_cont_type(t, passed);
 
-            wasm__lower_c_op(t, WASM__R_cont_switch, count + 1u, wasm__valtypes_slots(type->params, count));
+            wasm__lower_c_op(t, WASM__OP_cont_switch, count + 1u, wasm__valtypes_slots(type->params, count));
             wasm__lower_word(t, (uint64_t)passed | ((uint64_t)tag << 32));
             wasm__lower_c_results(t, count + 1u, next->params, next->num_params);
             wasm__lower_end_charge(t);

@@ -17,7 +17,7 @@
 
 static const wasm_valtype_t wasm__lower_ref_type = WASM_TYPE_ANYREF;
 
-/* Returns the position of field in WASM__R_FIELD_GETS, or 8 for a v128. */
+/* Returns the position of field in WASM__OP_FIELD_GETS, or 8 for a v128. */
 static uint32_t wasm__lower_get_kind(const wasm_fieldtype_t* field, int is_signed) {
     uint32_t code = wasm__field_code(field);
 
@@ -37,7 +37,7 @@ static uint32_t wasm__lower_get_kind(const wasm_fieldtype_t* field, int is_signe
     }
 }
 
-/* Returns the position of field in WASM__R_FIELD_SETS, or 4 for a v128. */
+/* Returns the position of field in WASM__OP_FIELD_SETS, or 4 for a v128. */
 static uint32_t wasm__lower_set_kind(const wasm_fieldtype_t* field) {
     static const uint8_t kinds[9] = { 0, 0, 1, 1, 2, 3, 2, 3, 4 };
 
@@ -72,7 +72,7 @@ static void wasm__lower_struct_get(wasm__lower_t* t, int is_signed) {
     uint32_t kind = wasm__lower_get_kind(&st->fields[index], is_signed);
     uint32_t offset = st->field_offsets ? st->field_offsets[index] : 0u;
     wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t op = kind == 8u ? WASM__R_sget_v : WASM__R_sget_u8_s + kind * 2u + (t->acc.i == x.slot);
+    uint32_t op = kind == 8u ? WASM__OP_sget_v : WASM__OP_sget_u8_s + kind * 2u + (t->acc.i == x.slot);
     uint32_t slot = wasm__lower_use(t, x.slot, 0);
 
     wasm__lower_trap_op(t, op, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, offset));
@@ -92,7 +92,7 @@ static void wasm__lower_struct_set(wasm__lower_t* t) {
     uint32_t op;
 
     if (wasm__lower_set_imm(&v, kind, 16u, &value)) {
-        op = WASM__R_sset_8_ss + kind * 5u + 3u + (t->acc.i == x.slot);
+        op = WASM__OP_sset_8_ss + kind * 5u + 3u + (t->acc.i == x.slot);
         slot = wasm__lower_use(t, x.slot, 0);
         wasm__lower_trap_op(t, op, wasm__lower_pack(slot, value, offset));
         return;
@@ -101,10 +101,10 @@ static void wasm__lower_struct_set(wasm__lower_t* t) {
     if (kind == 4u) {
         slot = wasm__lower_use(t, x.slot, 0);
         value = wasm__lower_use_v128(t, v.slot, 1);
-        wasm__lower_trap_op(t, WASM__R_sset_v, wasm__lower_pack(slot, value, offset));
+        wasm__lower_trap_op(t, WASM__OP_sset_v, wasm__lower_pack(slot, value, offset));
         return;
     }
-    op = WASM__R_sset_8_ss + kind * 5u + wasm__lower_variant(t->acc.i, x.slot, v.slot);
+    op = WASM__OP_sset_8_ss + kind * 5u + wasm__lower_variant(t->acc.i, x.slot, v.slot);
     slot = wasm__lower_use(t, x.slot, 0);
     wasm__lower_trap_op(t, op, wasm__lower_pack(slot, wasm__lower_use(t, v.slot, 1), offset));
 }
@@ -114,7 +114,7 @@ static void wasm__lower_array_get(wasm__lower_t* t, int is_signed) {
     uint32_t kind = wasm__lower_get_kind(&at->field, is_signed);
     wasm__operand_t i = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t op = kind == 8u ? WASM__R_aget_v : WASM__R_aget_u8_ss + kind * 3u;
+    uint32_t op = kind == 8u ? WASM__OP_aget_v : WASM__OP_aget_u8_ss + kind * 3u;
     uint32_t slot;
     uint32_t index;
 
@@ -137,7 +137,7 @@ static void wasm__lower_array_set(wasm__lower_t* t) {
     wasm__operand_t v = wasm__lower_pop(t);
     wasm__operand_t i = wasm__lower_pop(t);
     wasm__operand_t x = wasm__lower_pop(t);
-    uint32_t op = kind == 4u ? WASM__R_aset_v : WASM__R_aset_8_s + kind * 2u;
+    uint32_t op = kind == 4u ? WASM__OP_aset_v : WASM__OP_aset_8_s + kind * 2u;
     uint32_t value = 0;
     uint32_t slot;
     uint32_t index;
@@ -175,7 +175,7 @@ static void wasm__lower_ref_i31(wasm__lower_t* t) {
         wasm__lower_settle(t, e);
         return;
     }
-    wasm__lower_ref_unary(t, WASM__R_ref_i31_s);
+    wasm__lower_ref_unary(t, WASM__OP_ref_i31_s);
 }
 
 static void wasm__lower_get_desc(wasm__lower_t* t) {
@@ -183,7 +183,7 @@ static void wasm__lower_get_desc(wasm__lower_t* t) {
     uint32_t slot = wasm__lower_use(t, x.slot, 0);
 
     (void)wasm__read_leb128_u32(&t->r);
-    wasm__lower_trap_op(t, WASM__R_get_desc, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, 0));
+    wasm__lower_trap_op(t, WASM__OP_get_desc, wasm__lower_pack(wasm__lower_dst(t, x.home), slot, 0));
     wasm__lower_forget_floats(t);
     wasm__lower_def(t, x.home, WASM__ACC_INT);
     wasm__lower_push_temp(t);
@@ -252,9 +252,9 @@ WASM_PRIVATE void wasm__lower_ref_branch(wasm__lower_t* t, const wasm__last_op_t
     if (on_zero) ref.spec ^= WASM__TEST_INVERT;
     if (ref.kind == WASM__TEST_DESC) {
         field = wasm__lower_use(t, slot, 0);
-        wasm__lower_trap_op(t, WASM__R_b_desc, wasm__lower_pack(field, wasm__lower_use(t, ref.desc, 1), 0));
+        wasm__lower_trap_op(t, WASM__OP_b_desc, wasm__lower_pack(field, wasm__lower_use(t, ref.desc, 1), 0));
     } else {
-        uint32_t op = wasm__lower_test_op(t, WASM__R_b_ref_obj_s, &ref, slot);
+        uint32_t op = wasm__lower_test_op(t, WASM__OP_b_ref_obj_s, &ref, slot);
 
         field = wasm__lower_use(t, slot, 0);
         if (is_loop)
@@ -286,7 +286,7 @@ static void wasm__lower_ref_test(wasm__lower_t* t, int nullable) {
         wasm__lower_push_const(t, 1);
         return;
     }
-    op = wasm__lower_test_op(t, WASM__R_test_obj_s, &ref, x.slot);
+    op = wasm__lower_test_op(t, WASM__OP_test_obj_s, &ref, x.slot);
     slot = wasm__lower_use(t, x.slot, 0);
     wasm__lower_op(t, op, wasm__lower_pack4(wasm__lower_dst(t, x.home), slot, ref.spec, 0));
     wasm__lower_test_word(t, &ref);
@@ -319,7 +319,7 @@ static void wasm__lower_ref_cast(wasm__lower_t* t, int nullable, int by_descript
                                          : WASM__CAST_TOP << WASM__CAST_KIND_SHIFT;
     }
     x = wasm__lower_pop(t);
-    op = by_descriptor ? WASM__R_cast_desc : wasm__lower_test_op(t, WASM__R_cast_obj_s, &ref, x.slot);
+    op = by_descriptor ? WASM__OP_cast_desc : wasm__lower_test_op(t, WASM__OP_cast_obj_s, &ref, x.slot);
     slot = wasm__lower_use(t, x.slot, 0);
     if (by_descriptor) desc = wasm__lower_use(t, desc, 1);
     wasm__lower_trap_op(t, op, wasm__lower_pack4(wasm__lower_dst(t, x.home), slot, by_descriptor ? desc : ref.spec, 0));
@@ -411,15 +411,15 @@ static void wasm__lower_new(wasm__lower_t* t, uint32_t type_idx, uint32_t count,
         for (j = 0; j < e->slots; j++) fields[num++] = (e->slot + j) | ((offset + j * 8u) << 16);
     }
     if (is_array)
-        op = WASM__R_new_fixed;
+        op = WASM__OP_new_fixed;
     else
-        op = num == 0 ? WASM__R_new_0 : num <= 2u ? WASM__R_new_2 : num <= 4u ? WASM__R_new_4 : WASM__R_new_n;
+        op = num == 0 ? WASM__OP_new_0 : num <= 2u ? WASM__OP_new_2 : num <= 4u ? WASM__OP_new_4 : WASM__OP_new_n;
     t->sp = first;
     dst = wasm__lower_next_home(t);
     wasm__lower_trap_op(t, op, wasm__lower_pack4(dst, dst, size, slots));
     wasm__lower_reloc(t, WASM__RELOC_TYPE, type_idx);
     wasm__lower_word(t, (uint64_t)type_idx | ((uint64_t)(is_array ? count : 0u) << 32));
-    if (op == WASM__R_new_4 && num == 3u) fields[num++] = fields[2];
+    if (op == WASM__OP_new_4 && num == 3u) fields[num++] = fields[2];
     if (num % 2u != 0) {
         fields[num] = fields[num - 1u];
         num++;
@@ -452,7 +452,7 @@ static void wasm__lower_struct_new(wasm__lower_t* t, int is_default) {
         wasm__lower_new(t, type_idx, count, slots, st->object_size, st->field_offsets);
         return;
     }
-    wasm__lower_c_op(t, WASM__R_struct_new, count, type_idx);
+    wasm__lower_c_op(t, WASM__OP_struct_new, count, type_idx);
     wasm__lower_word(t, count);
     wasm__lower_c_results(t, count, &wasm__lower_ref_type, 1);
 }
@@ -465,7 +465,7 @@ static void wasm__lower_struct_new_desc(wasm__lower_t* t, int is_default) {
     uint32_t i;
 
     for (i = 0; i < count; i++) slots += wasm__field_slots(wasm__field_code(&st->fields[i]));
-    wasm__lower_c_op(t, WASM__R_struct_new_desc, count + 1u, type_idx);
+    wasm__lower_c_op(t, WASM__OP_struct_new_desc, count + 1u, type_idx);
     wasm__lower_word(t, (uint64_t)slots << 1 | (count > 0 ? 1u : 0u));
     wasm__lower_c_results(t, count + 1u, &wasm__lower_ref_type, 1);
 }
@@ -482,7 +482,7 @@ static void wasm__lower_array_new_fixed(wasm__lower_t* t) {
         wasm__lower_new(t, type_idx, count, (uint32_t)slots, (uint32_t)size, NULL);
         return;
     }
-    wasm__lower_c_op(t, WASM__R_array_new_fixed, count, type_idx);
+    wasm__lower_c_op(t, WASM__OP_array_new_fixed, count, type_idx);
     wasm__lower_word(t, count);
     wasm__lower_c_results(t, count, &wasm__lower_ref_type, 1);
 }
@@ -501,7 +501,7 @@ static void wasm__lower_array_new(wasm__lower_t* t, int is_default) {
     if (t->is_metered || at->elem_size > 8u || !wasm__lower_fills(t, 1, 1)) {
         uint32_t slots = is_default ? 0u : value->slots;
 
-        wasm__lower_c_op(t, WASM__R_array_newc, count, type_idx);
+        wasm__lower_c_op(t, WASM__OP_array_newc, count, type_idx);
         wasm__lower_word(t, slots);
         wasm__lower_c_results(t, count, &wasm__lower_ref_type, 1);
         return;
@@ -513,9 +513,9 @@ static void wasm__lower_array_new(wasm__lower_t* t, int is_default) {
     len = wasm__lower_slot(t, &t->stack[t->sp - 1u]);
     dst = t->stack[t->sp - count].home;
     if (value)
-        wasm__lower_trap_op(t, WASM__R_array_new, wasm__lower_pack4(dst, value->slot, len, value->home));
+        wasm__lower_trap_op(t, WASM__OP_array_new, wasm__lower_pack4(dst, value->slot, len, value->home));
     else
-        wasm__lower_trap_op(t, WASM__R_array_new0, wasm__lower_pack4(dst, 0, len, 0));
+        wasm__lower_trap_op(t, WASM__OP_array_new0, wasm__lower_pack4(dst, 0, len, 0));
     wasm__lower_reloc(t, WASM__RELOC_TYPE, type_idx);
     wasm__lower_word(t, elem);
     if (value) wasm__lower_word(t, ones[at->elem_size]);
@@ -558,7 +558,7 @@ static void wasm__lower_gc_prefixed(wasm__lower_t* t, uint32_t subop) {
             break;
         case 0x09:
         case 0x0A:
-            wasm__lower_gc_call(t, subop == 0x09 ? WASM__R_array_new_data : WASM__R_array_new_elem, 2, 1, 1);
+            wasm__lower_gc_call(t, subop == 0x09 ? WASM__OP_array_new_data : WASM__OP_array_new_elem, 2, 1, 1);
             break;
         case 0x0B:
         case 0x0C:
@@ -569,18 +569,18 @@ static void wasm__lower_gc_prefixed(wasm__lower_t* t, uint32_t subop) {
             wasm__lower_array_set(t);
             break;
         case 0x0F:
-            wasm__lower_ref_unary(t, WASM__R_array_len_s);
+            wasm__lower_ref_unary(t, WASM__OP_array_len_s);
             break;
         case 0x10:
-            wasm__lower_gc_call(t, WASM__R_array_fill, 4, 0, 0);
+            wasm__lower_gc_call(t, WASM__OP_array_fill, 4, 0, 0);
             break;
         case 0x11:
-            wasm__lower_gc_call(t, WASM__R_array_copy, 5, 0, 0);
+            wasm__lower_gc_call(t, WASM__OP_array_copy, 5, 0, 0);
             (void)wasm__read_leb128_u32(&t->r);
             break;
         case 0x12:
         case 0x13:
-            wasm__lower_gc_call(t, subop == 0x12 ? WASM__R_array_init_data : WASM__R_array_init_elem, 4, 1, 0);
+            wasm__lower_gc_call(t, subop == 0x12 ? WASM__OP_array_init_data : WASM__OP_array_init_elem, 4, 1, 0);
             break;
         case 0x14:
         case 0x15:
@@ -596,7 +596,7 @@ static void wasm__lower_gc_prefixed(wasm__lower_t* t, uint32_t subop) {
             break;
         case 0x1A:
         case 0x1B:
-            wasm__lower_c_op(t, subop == 0x1A ? WASM__R_any_convert : WASM__R_extern_convert, 1, 0);
+            wasm__lower_c_op(t, subop == 0x1A ? WASM__OP_any_convert : WASM__OP_extern_convert, 1, 0);
             wasm__lower_c_results(t, 1, &wasm__lower_ref_type, 1);
             break;
         case 0x1C:
@@ -604,7 +604,7 @@ static void wasm__lower_gc_prefixed(wasm__lower_t* t, uint32_t subop) {
             break;
         case 0x1D:
         case 0x1E:
-            wasm__lower_ref_unary(t, subop == 0x1D ? WASM__R_i31_get_s_s : WASM__R_i31_get_u_s);
+            wasm__lower_ref_unary(t, subop == 0x1D ? WASM__OP_i31_get_s_s : WASM__OP_i31_get_u_s);
             break;
         case 0x20:
         case 0x21:
@@ -636,7 +636,7 @@ WASM_PRIVATE void wasm__lower_gc(wasm__lower_t* t, uint8_t op) {
             wasm__lower_scalar(t, 0x51);
             break;
         case 0xD4:
-            wasm__lower_ref_unary(t, WASM__R_nonnull_s);
+            wasm__lower_ref_unary(t, WASM__OP_nonnull_s);
             break;
         case 0xD5:
             depth = wasm__read_leb128_u32(&t->r);

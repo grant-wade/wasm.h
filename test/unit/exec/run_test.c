@@ -1451,7 +1451,7 @@ TEST(test_run_finds_the_clauses_that_cover_an_instruction) {
     } cases[] = { { 4, 0, 5 },  { 5, 0, 4 },  { 8, 0, 3 },  { 10, 0, 0 }, { 10, 1, 1 }, { 13, 0, 0 },
                   { 10, 2, 4 }, { 14, 0, 4 }, { 19, 0, 4 }, { 20, 0, 3 }, { 20, 4, 4 }, { 25, 0, 4 },
                   { 29, 0, 4 }, { 30, 0, 5 }, { 10, 5, 5 } };
-    wasm__code_t ops[64];
+    uint64_t ops[64];
     wasm_func_t func;
     size_t i;
 

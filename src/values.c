@@ -124,7 +124,6 @@ WASM_PRIVATE void wasm__gc_array_layout_init(wasm_arraytype_t* type) {
 
     type->data_offset = (uint32_t)wasm__align_up_size(WASM__GC_ARRAY_HEADER_SIZE, alignment);
     type->elem_size = (uint8_t)wasm__gc_field_storage_size(&type->field);
-    type->elem_align = (uint8_t)alignment;
     type->elem_ref_kind = (uint8_t)wasm__gc_field_ref_kind(&type->field);
 }
 

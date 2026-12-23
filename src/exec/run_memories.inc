@@ -40,8 +40,8 @@ WASM__MEM_AT(mem_at64, uint64_t)
         stmt;                                 \
         WASM__NEXT(2);                        \
     }
-WASM__R_LOADS(WASM__LOAD_AT)
-WASM__R_STORES(WASM__STORE_AT)
+WASM__OP_LOADS(WASM__LOAD_AT)
+WASM__OP_STORES(WASM__STORE_AT)
 #undef WASM__LOAD_AT
 #undef WASM__STORE_AT
 

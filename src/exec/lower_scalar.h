@@ -7,7 +7,7 @@
  * instruction. */
 WASM_PRIVATE void wasm__lower_scalar(wasm__lower_t* t, uint8_t op);
 
-/* Returns the position in WASM__R_INT_CMPS of the opposite of the comparison at cmp. */
+/* Returns the position in WASM__OP_INT_CMPS of the opposite of the comparison at cmp. */
 WASM_PRIVATE uint32_t wasm__lower_inverse_cmp(uint32_t cmp);
 
 /* Translates a saturating truncation, by its 0xFC subopcode. */
