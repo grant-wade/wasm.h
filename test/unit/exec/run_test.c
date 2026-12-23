@@ -448,6 +448,112 @@ TEST(test_run_calls_across_modules_switch_memories) {
     wasm_destroy(&rt);
 }
 
+/* (module
+     (type (struct (field i32)))
+     (import "host" "make" (func $make (param i32) (result anyref)))
+     (import "host" "collect" (func $collect))
+     (import "host" "sum" (func $sum (param anyref anyref anyref anyref) (result i32)))
+     (global $g (mut anyref) (ref.null any))
+     (func $run (export "run") (param $depth i32) (result i32) (local $a anyref)
+       (if (i32.eqz (local.get $depth)) (then (call $collect) (return (i32.const 0))))
+       (local.set $a (call $make (i32.const 1)))
+       (global.set $g (call $make (i32.const 20)))
+       (local.get $a) (global.get $g) (call $make (i32.const 300)) (ref.null any)
+       (local.set $a (ref.null any))
+       (global.set $g (local.get $a))
+       (drop (call $run (i32.sub (local.get $depth) (i32.const 1))))
+       (call $collect)
+       (call $sum))) */
+static const uint8_t wasm_test_run_refs_sections[] = {
+    0x01, 0x1A, 0x05, 0x5F, 0x01, 0x7F, 0x00, 0x60, 0x01, 0x7F, 0x01, 0x6E, 0x60, 0x00, 0x00, 0x60, 0x04,
+    0x6E, 0x6E, 0x6E, 0x6E, 0x01, 0x7F, 0x60, 0x01, 0x7F, 0x01, 0x7F, 0x02, 0x27, 0x03, 0x04, 0x68, 0x6F,
+    0x73, 0x74, 0x04, 0x6D, 0x61, 0x6B, 0x65, 0x00, 0x01, 0x04, 0x68, 0x6F, 0x73, 0x74, 0x07, 0x63, 0x6F,
+    0x6C, 0x6C, 0x65, 0x63, 0x74, 0x00, 0x02, 0x04, 0x68, 0x6F, 0x73, 0x74, 0x03, 0x73, 0x75, 0x6D, 0x00,
+    0x03, 0x03, 0x02, 0x01, 0x04, 0x06, 0x06, 0x01, 0x6E, 0x01, 0xD0, 0x6E, 0x0B, 0x07, 0x07, 0x01, 0x03,
+    0x72, 0x75, 0x6E, 0x00, 0x03, 0x0A, 0x3C, 0x01, 0x3A, 0x01, 0x01, 0x6E, 0x20, 0x00, 0x45, 0x04, 0x40,
+    0x10, 0x01, 0x41, 0x00, 0x0F, 0x0B, 0x41, 0x01, 0x10, 0x00, 0x21, 0x01, 0x41, 0x14, 0x10, 0x00, 0x24,
+    0x00, 0x20, 0x01, 0x23, 0x00, 0x41, 0xAC, 0x02, 0x10, 0x00, 0xD0, 0x6E, 0xD0, 0x6E, 0x21, 0x01, 0x20,
+    0x01, 0x24, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x10, 0x03, 0x1A, 0x10, 0x01, 0x10, 0x02, 0x0B,
+};
+
+static wasm_error_t wasm_test_run_make(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                       wasm_value_t* results, uint32_t num_results, void* userdata) {
+    (void)num_args;
+    (void)num_results;
+    (void)userdata;
+    return wasm_struct_new(mod, 0, args, 1, results);
+}
+
+static wasm_error_t wasm_test_run_collect(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                          wasm_value_t* results, uint32_t num_results, void* userdata) {
+    (void)args;
+    (void)num_args;
+    (void)results;
+    (void)num_results;
+    (void)userdata;
+    wasm_gc_collect(wasm_module_runtime(mod));
+    return WASM_OK;
+}
+
+static wasm_error_t wasm_test_run_sum(wasm_module_t* mod, const wasm_value_t* args, uint32_t num_args,
+                                      wasm_value_t* results, uint32_t num_results, void* userdata) {
+    uint32_t i;
+
+    (void)num_results;
+    (void)userdata;
+    results[0] = wasm_i32(0);
+    for (i = 0; i + 1u < num_args; i++) {
+        wasm_value_t field;
+        wasm_error_t err = wasm_struct_get_field(mod, args[i], 0, &field);
+
+        if (err != WASM_OK) return err;
+        results[0].of.i32 += field.of.i32;
+    }
+    return args[num_args - 1u].of.gc_ref == 0 ? WASM_OK : WASM_ERR_TRAP;
+}
+
+TEST(test_run_collections_find_references_in_frames) {
+    static const wasm_valtype_t i32_type[1] = { WASM_TYPE_I32 };
+    static const wasm_valtype_t refs[4] = { WASM_TYPE_ANYREF, WASM_TYPE_ANYREF, WASM_TYPE_ANYREF, WASM_TYPE_ANYREF };
+    wasm_import_t imports[3];
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    int32_t depth;
+    size_t i;
+
+    memset(imports, 0, sizeof(imports));
+    imports[0].name = "make";
+    imports[0].type.num_params = 1;
+    imports[0].type.params = (wasm_valtype_t*)i32_type;
+    imports[0].type.num_results = 1;
+    imports[0].type.results = (wasm_valtype_t*)refs;
+    imports[0].func = wasm_test_run_make;
+    imports[1].name = "collect";
+    imports[1].func = wasm_test_run_collect;
+    imports[2].name = "sum";
+    imports[2].type.num_params = 4;
+    imports[2].type.params = (wasm_valtype_t*)refs;
+    imports[2].type.num_results = 1;
+    imports[2].type.results = (wasm_valtype_t*)i32_type;
+    imports[2].func = wasm_test_run_sum;
+    wasm_init(&rt);
+    for (i = 0; i < COUNTOF(imports); i++) {
+        imports[i].module = "host";
+        WASM_CHECK_OK(t, wasm_register_import(&rt, &imports[i]));
+    }
+    m = wasm_test_load_sections(&rt, wasm_test_run_refs_sections, sizeof(wasm_test_run_refs_sections));
+    CHECK_MSG(t, m != NULL, "%s", rt.error_msg);
+    for (depth = 1; m && depth < 5; depth++) {
+        wasm_value_t arg = wasm_i32(depth);
+        wasm_value_t result = wasm_i32(0);
+
+        WASM_CHECK_OK(t, wasm_call(m, "run", &arg, 1, &result, 1));
+        WASM_CHECK_I32(t, result.of.i32, 321);
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+}
+
 #if WASM_REGISTER_VM
 TEST(test_run_names_unsupported_instructions) {
     /* (func (export "f") (atomic.fence)) (func (export "g") (result i32) (return (i32.const 3)) (atomic.fence)) */
@@ -484,6 +590,7 @@ static const test_case exec_run_cases[] = {
     { "interrupt: stops a br_table that branches to itself", test_run_interrupts_a_branch_to_itself },
 #endif
     { "calls: other modules run on their own memory, also through tail calls and tables", test_run_calls_across_modules_switch_memories },
+    { "gc: collections find and move the references locals and operands of running frames hold", test_run_collections_find_references_in_frames },
 #if WASM_REGISTER_VM
     { "unsupported instructions: their functions load and trap with their name when called", test_run_names_unsupported_instructions },
 #endif
