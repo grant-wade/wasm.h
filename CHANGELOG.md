@@ -29,6 +29,7 @@ All notable changes are documented here. This project follows Semantic Versionin
 
 - NaN results of `f32x4.relaxed_madd`, `f32x4.relaxed_nmadd`, `f64x2.relaxed_madd`, and `f64x2.relaxed_nmadd` had different bits with different compilers.
 - Blocks with parameters failed validation in unreachable code that left the parameters out, and parameters kept the types of the operands passed instead of their own.
+- On Windows, WASI `path_rename` failed when its target existed.
 
 ## [2.1.0] - 2026-12-21
 

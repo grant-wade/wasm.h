@@ -170,6 +170,33 @@ static uint32_t wasm_test_wasi_rename(wasm_module_t* m, uint32_t dir_fd, const c
     return (uint32_t)result.of.i32;
 }
 
+static void wasm_test_host_write(test_ctx* t, const char* base, const char* name, const char* text) {
+    char path[640];
+    FILE* f;
+
+    snprintf(path, sizeof(path), "%s/%s", base, name);
+    f = fopen(path, "w");
+    CHECK_MSG(t, f != NULL, "fopen %s failed", path);
+    if (!f) return;
+    CHECK_MSG(t, fputs(text, f) >= 0, "writing %s failed", path);
+    fclose(f);
+}
+
+/* Whether the file `name` of the directory `base` holds exactly `text`. */
+static int wasm_test_host_holds(const char* base, const char* name, const char* text) {
+    char path[640];
+    char buf[64];
+    size_t len;
+    FILE* f;
+
+    snprintf(path, sizeof(path), "%s/%s", base, name);
+    f = fopen(path, "r");
+    if (!f) return 0;
+    len = fread(buf, 1, sizeof(buf), f);
+    fclose(f);
+    return len == strlen(text) && memcmp(buf, text, len) == 0;
+}
+
 /* Checks that no operation through `link`, which leads to the jail's outer directory, gets there. */
 static void wasm_test_wasi_check_jailed(test_ctx* t, wasm_module_t* m, const wasm_test_wasi_jail_t* jail,
                                         const char* link) {
@@ -233,6 +260,58 @@ TEST(test_wasi_links_a_guest_makes_and_moves_stay_beneath_the_preopen) {
         WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_open(m, 3u, "dangle", 0x1u, NULL),
                        (int32_t)WASM__WASI_ERRNO_NOTCAPABLE);
         CHECK_MSG(t, !wasm_test_host_opens(jail.outer, "missing"), "%s", "a file was made through a dangling link");
+    }
+    wasm_module_free(m);
+    wasm_destroy(&rt);
+    wasm_test_wasi_jail_remove(t, &jail);
+}
+
+TEST(test_wasi_path_rename_replaces_its_target) {
+    const int32_t success = (int32_t)WASM__WASI_ERRNO_SUCCESS;
+    static const char* const dirs[] = { "full", "empty", "parent", "parent/child" };
+    wasm_runtime_t rt;
+    wasm_module_t* m;
+    wasm_test_wasi_jail_t jail;
+    uint32_t i;
+
+    wasm_init(&rt);
+    m = wasm_test_load_memory_module(t, &rt);
+    if (!m) {
+        wasm_destroy(&rt);
+        return;
+    }
+    wasm_test_wasi_jail_make(t, &rt, &jail, "rename");
+    for (i = 0; i < COUNTOF(dirs); i++)
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_op(m, wasm__wasi_path_create_directory, 3u, dirs[i]), success);
+    wasm_test_host_write(t, jail.box, "a", "moved");
+    wasm_test_host_write(t, jail.box, "b", "replaced");
+    wasm_test_host_write(t, jail.box, "full/f", "inside");
+
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "a", "b"), success);
+    CHECK_MSG(t, wasm_test_host_holds(jail.box, "b", "moved"), "%s", "the target was not replaced");
+    CHECK_MSG(t, !wasm_test_host_opens(jail.box, "a"), "%s", "the source is still there");
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "b", "b"), success);
+    CHECK_MSG(t, wasm_test_host_holds(jail.box, "b", "moved"), "%s", "a file renamed to itself changed");
+
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "b", "empty"), (int32_t)WASM__WASI_ERRNO_ISDIR);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "empty", "b"), (int32_t)WASM__WASI_ERRNO_NOTDIR);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "missing", "b"), (int32_t)WASM__WASI_ERRNO_NOENT);
+    CHECK_MSG(t, wasm_test_host_holds(jail.box, "b", "moved"), "%s", "a failed rename changed its target");
+
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "empty", "full"), (int32_t)WASM__WASI_ERRNO_NOTEMPTY);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "empty", "empty"), success);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_stat(m, 3u, "empty"), success);
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "full", "empty"), success);
+    CHECK_MSG(t, wasm_test_host_holds(jail.box, "empty/f", "inside"), "%s", "the directory was not moved");
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_stat(m, 3u, "full"), (int32_t)WASM__WASI_ERRNO_NOENT);
+    CHECK_MSG(t, wasm_test_wasi_rename(m, 3u, "parent", "parent/child") != WASM__WASI_ERRNO_SUCCESS, "%s",
+              "moved a directory into itself");
+    WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_path_stat(m, 3u, "parent/child"), success);
+
+    if (!wasm_test_cannot_symlink(t, wasm_test_wasi_symlink(m, 3u, "empty", "link"))) {
+        WASM_CHECK_I32(t, (int32_t)wasm_test_wasi_rename(m, 3u, "b", "link"), success);
+        CHECK_MSG(t, wasm_test_host_holds(jail.box, "link", "moved"), "%s", "the link was not replaced");
+        CHECK_MSG(t, wasm_test_host_holds(jail.box, "empty/f", "inside"), "%s", "the target of the link changed");
     }
     wasm_module_free(m);
     wasm_destroy(&rt);
@@ -729,6 +808,7 @@ static const test_case platform_wasi_path_cases[] = {
     { "WASI: path operations need a preopen and stay beneath it", test_wasi_paths_stay_beneath_preopens },
     { "WASI: links a guest makes and moves stay beneath the preopen",
       test_wasi_links_a_guest_makes_and_moves_stay_beneath_the_preopen },
+    { "WASI: path_rename replaces its target", test_wasi_path_rename_replaces_its_target },
 #if WASM__PLATFORM_WINDOWS
     { "WASI: junctions do not lead out of the preopen", test_wasi_junctions_do_not_lead_out_of_the_preopen },
 #endif

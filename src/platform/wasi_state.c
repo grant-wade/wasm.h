@@ -797,6 +797,8 @@ WASM_PRIVATE uint32_t wasm__wasi_windows_error_to_wasi(DWORD error_code) {
             return WASM__WASI_ERRNO_INVAL;
         case ERROR_PRIVILEGE_NOT_HELD:
             return WASM__WASI_ERRNO_PERM;
+        case ERROR_NOT_SAME_DEVICE:
+            return WASM__WASI_ERRNO_XDEV;
         case ERROR_NOT_SUPPORTED:
         case ERROR_CALL_NOT_IMPLEMENTED:
             return WASM__WASI_ERRNO_NOSYS;

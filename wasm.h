@@ -36422,6 +36422,8 @@ WASM_PRIVATE uint32_t wasm__wasi_windows_error_to_wasi(DWORD error_code) {
             return WASM__WASI_ERRNO_INVAL;
         case ERROR_PRIVILEGE_NOT_HELD:
             return WASM__WASI_ERRNO_PERM;
+        case ERROR_NOT_SAME_DEVICE:
+            return WASM__WASI_ERRNO_XDEV;
         case ERROR_NOT_SUPPORTED:
         case ERROR_CALL_NOT_IMPLEMENTED:
             return WASM__WASI_ERRNO_NOSYS;
@@ -39093,6 +39095,57 @@ static uint32_t wasm__wasi_new_name_errno(const wasm__wasi_target_t* target) {
 }
 #endif
 
+#if WASM__PLATFORM_WINDOWS
+static HANDLE wasm__wasi_windows_open_link(const wchar_t* path) {
+    return CreateFileW(path, 0u, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+}
+
+/* Whether both paths name one file, directory, or link, without following a final link. */
+static int wasm__wasi_windows_same_file(const wchar_t* a, const wchar_t* b) {
+    BY_HANDLE_FILE_INFORMATION a_info;
+    BY_HANDLE_FILE_INFORMATION b_info;
+    HANDLE a_handle = wasm__wasi_windows_open_link(a);
+    HANDLE b_handle = wasm__wasi_windows_open_link(b);
+    int same = a_handle != INVALID_HANDLE_VALUE && b_handle != INVALID_HANDLE_VALUE &&
+               GetFileInformationByHandle(a_handle, &a_info) && GetFileInformationByHandle(b_handle, &b_info) &&
+               a_info.dwVolumeSerialNumber == b_info.dwVolumeSerialNumber &&
+               a_info.nFileIndexHigh == b_info.nFileIndexHigh && a_info.nFileIndexLow == b_info.nFileIndexLow;
+
+    if (a_handle != INVALID_HANDLE_VALUE) CloseHandle(a_handle);
+    if (b_handle != INVALID_HANDLE_VALUE) CloseHandle(b_handle);
+    return same;
+}
+
+/* Renames old_path to new_path with the results of POSIX rename; returns a WASI errno. */
+static uint32_t wasm__wasi_windows_rename(const wchar_t* old_path, const wchar_t* new_path) {
+    DWORD old_attributes = GetFileAttributesW(old_path);
+    DWORD new_attributes;
+    int old_is_dir;
+    int new_is_dir;
+    int removed = 0;
+    uint32_t result;
+
+    if (old_attributes == INVALID_FILE_ATTRIBUTES) return wasm__wasi_windows_error_to_wasi(GetLastError());
+    old_is_dir = wasm__wasi_windows_filetype_from_attributes(old_attributes) == WASM__WASI_FILETYPE_DIRECTORY;
+    new_attributes = GetFileAttributesW(new_path);
+    if (new_attributes != INVALID_FILE_ATTRIBUTES && !wasm__wasi_windows_same_file(old_path, new_path)) {
+        new_is_dir = wasm__wasi_windows_filetype_from_attributes(new_attributes) == WASM__WASI_FILETYPE_DIRECTORY;
+        if (old_is_dir && !new_is_dir) return WASM__WASI_ERRNO_NOTDIR;
+        if (!old_is_dir && new_is_dir) return WASM__WASI_ERRNO_ISDIR;
+        if ((new_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) {
+            if (!RemoveDirectoryW(new_path)) return wasm__wasi_windows_error_to_wasi(GetLastError());
+            removed = new_is_dir;
+        }
+    }
+    if (MoveFileExW(old_path, new_path, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING))
+        return WASM__WASI_ERRNO_SUCCESS;
+    result = wasm__wasi_windows_error_to_wasi(GetLastError());
+    if (removed) (void)CreateDirectoryW(new_path, NULL);
+    return result;
+}
+#endif
+
 static int wasm__wasi_oflags_to_host(uint32_t oflags, uint32_t fdflags, uint64_t rights) {
     int host_flags = 0;
     int can_read = (rights & 0x2u) != 0u;
@@ -39839,10 +39892,8 @@ WASM_PRIVATE wasm_error_t wasm__wasi_path_rename(wasm_module_t* mod,
         else if (!wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, old_full_path, &old_wide_path) ||
                  !wasm__wasi_windows_utf8_to_wide(&mod->rt->allocator, new_full_path, &new_wide_path))
             wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_NOMEM);
-        else if (_wrename(old_wide_path, new_wide_path) != 0)
-            wasm__wasi_set_errno(results, num_results, wasm__wasi_errno_from_host(errno));
         else
-            wasm__wasi_set_errno(results, num_results, WASM__WASI_ERRNO_SUCCESS);
+            wasm__wasi_set_errno(results, num_results, wasm__wasi_windows_rename(old_wide_path, new_wide_path));
         wasm__free(&mod->rt->allocator, old_full_path);
         wasm__free(&mod->rt->allocator, new_full_path);
         wasm__free(&mod->rt->allocator, old_wide_path);
