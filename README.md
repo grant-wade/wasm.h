@@ -76,6 +76,18 @@ This compiles the portable core only. Platform-backed WASI and Emscripten compat
 
 Format specifiers: `i` i32, `I` i64, `f` f32, `F` f64, `r` externref, `v` void result.
 
+### Compile time
+
+In a larger project, define `WASM_IMPL` in a `.c` file of its own. Including `wasm.h` without it takes well under a second; compiling the implementation with optimization takes:
+
+| Compiler | Time |
+| --- | --- |
+| GCC 15 or later and recent Clang, on arm64 and x86-64 | 3 to 20 seconds with `-O2` |
+| Older GCC on arm64, older Clang | A minute or more with `-O2` |
+| MSVC | 35 to 60 seconds with `/O2` |
+
+With GCC and Clang, `-O1` compiles faster and runs most code about as fast as `-O2`.
+
 ## Embedding
 
 See the [embedding guide](docs/EMBEDDING.md) for configuration, host imports, memory access, error handling, and custom allocators. Public declarations are in [`src/wasm.h`](src/wasm.h).

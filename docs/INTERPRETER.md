@@ -51,7 +51,7 @@ Handler bodies are written once and build three ways, which `WASM_VM_DISPATCH` o
 
 `tail` handlers use the `preserve_none` calling convention where the compiler has it.
 
-With optimization, a translation unit with the implementation compiles in under half a minute with `tail` and `switch`, in about half a minute with MSVC, and in up to several minutes with `goto`, depending on the target.
+With optimization, a translation unit with the implementation compiles in under half a minute with `tail` and `switch`, in 35 to 60 seconds with MSVC, and in up to several minutes with `goto`, depending on the target.
 
 With `switch`, handlers of the same kind share the code they end with (`WASM__SHARES_CODE`), and the vector and atomic ones are in a second function, `wasm__run_vector_loop`. MSVC's compile time grows faster than the size of a function, and warning C4883, which `cbuild` turns on, reports one too large to optimize. MSVC for ARM64 compiles `wasm__run_loop` without optimization; Clang for ARM64 Windows uses `tail`.
 
