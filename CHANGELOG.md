@@ -2,7 +2,7 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
-## [Unreleased]
+## [3.0.0] - 2026-12-23
 
 ### Breaking
 
@@ -19,16 +19,20 @@ All notable changes are documented here. This project follows Semantic Versionin
 - Functions are translated to register code, and `wasm_bench` runs in about half the time (release build).
 - Host functions that take and return at most eight numbers each way are called in about half the time.
 - `memory.copy` and `memory.fill` of constant and small sizes take less time.
+- Collections visit only live objects.
+- `wasm.h` takes longer to compile with optimization, up to a minute with MSVC.
 
 ### Added
 
 - `WASM_VM_DISPATCH` and `./cbuild --vm-dispatch` choose how the interpreter's handlers reach each other.
 - `bench/workloads.c` and `bench/heldout.c`, C programs to compile to Wasm and benchmark.
+- `wasm_fuzz` and `wasm_gen_fuzzer` generate modules and compare the results of running them in several ways.
 
 ### Fixed
 
 - NaN results of `f32x4.relaxed_madd`, `f32x4.relaxed_nmadd`, `f64x2.relaxed_madd`, and `f64x2.relaxed_nmadd` had different bits with different compilers.
 - Blocks with parameters failed validation in unreachable code that left the parameters out, and parameters kept the types of the operands passed instead of their own.
+- `i32x4.relaxed_dot_i8x16_i7x16_add_s` could overflow a signed integer, and validating `cont.bind` on a type without parameters offset a null pointer.
 - On Windows, WASI `path_rename` failed when its target existed.
 
 ## [2.1.0] - 2026-12-21
