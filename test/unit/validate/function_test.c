@@ -683,6 +683,66 @@ TEST(test_set_immutable_global_rejected) {
     wasm_destroy(&rt);
 }
 
+TEST(test_validation_reports_failed_allocations_as_out_of_memory) {
+    static const uint8_t br_table[] = { 0x02, 0x70, 0xD0, 0x70, 0x41, 0x00, 0x0E, 0x00, 0x00, 0x0B, 0x1A };
+    wasm_builder_t mod = { 0 };
+    wasm_builder_t types = { 0 };
+    wasm_builder_t funcs = { 0 };
+    wasm_builder_t code = { 0 };
+    wasm_builder_t body = { 0 };
+    size_t fail_at;
+    uint32_t i;
+    int completed = 0;
+
+    /* Grows the operand stack and the stack maps, and has a local without a default value. */
+    emit_leb128_u32(&body, 1);
+    emit_leb128_u32(&body, 1);
+    emit(&body, 0x64);
+    emit(&body, 0x70);
+    emit_bytes(&body, br_table, sizeof(br_table));
+    for (i = 0; i < 600; i++) {
+        emit(&body, 0xD0);
+        emit(&body, 0x70);
+    }
+    for (i = 0; i < 600; i++) emit(&body, 0x1A);
+    emit(&body, 0x0B);
+
+    emit_leb128_u32(&types, 1);
+    emit(&types, 0x60);
+    emit_leb128_u32(&types, 0);
+    emit_leb128_u32(&types, 0);
+    emit_leb128_u32(&funcs, 1);
+    emit_leb128_u32(&funcs, 0);
+    emit_leb128_u32(&code, 1);
+    emit_leb128_u32(&code, body.len);
+    emit_bytes(&code, body.buf, body.len);
+    emit_header(&mod);
+    emit_section(&mod, 1, types.buf, types.len);
+    emit_section(&mod, 3, funcs.buf, funcs.len);
+    emit_section(&mod, 10, code.buf, code.len);
+
+    for (fail_at = 1; fail_at < 10000u && !completed; fail_at++) {
+        wasm_runtime_t* rt = wasm_runtime_new(&wasm_test_allocator, NULL);
+        wasm_module_t* m;
+
+        CHECK_MSG(t, rt != NULL, "%s", "expected a runtime");
+        if (!rt) break;
+        g_wasm_test_alloc_fail_countdown = fail_at;
+        m = wasm_compile(rt, mod.buf, mod.len);
+        if (g_wasm_test_alloc_fail_countdown != 0) {
+            completed = 1;
+            CHECK_MSG(t, m != NULL, "%s", wasm_runtime_error_message(rt));
+        } else if (!m) {
+            CHECK_MSG(t, wasm_runtime_last_error(rt) == WASM_ERR_OOM, "allocation %zu: %s: %s", fail_at,
+                      wasm_error_string(wasm_runtime_last_error(rt)), wasm_runtime_error_message(rt));
+        }
+        g_wasm_test_alloc_fail_countdown = 0;
+        wasm_module_free(m);
+        wasm_runtime_free(rt);
+    }
+    CHECK_MSG(t, completed, "%s", "expected the module to compile once no allocation fails");
+}
+
 static const test_case validate_function_cases[] = {
     { "memory64: validator rejects i32 memory addresses", test_memory64_rejects_i32_address_operands },
     { "feature gate: disabled tail calls reject module load", test_feature_gate_tail_call_disabled },
@@ -696,6 +756,7 @@ static const test_case validate_function_cases[] = {
     { "validation: huge array.new_fixed and br_table counts validate in bounded time", test_validation_of_huge_immediate_counts_stays_bounded },
     { "validation: call_indirect requires a funcref table", test_validation_rejects_call_indirect_on_externref_table },
     { "validation: invalid load alignment is rejected at load", test_validation_rejects_invalid_load_alignment },
+    { "validation: a failed allocation is out of memory and no validation error", test_validation_reports_failed_allocations_as_out_of_memory },
     { "reject global.set on immutable global", test_set_immutable_global_rejected },
 };
 const test_suite validate_function_suite = { "validate.function", validate_function_cases, COUNTOF(validate_function_cases) };

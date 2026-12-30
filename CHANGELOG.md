@@ -2,6 +2,12 @@
 
 All notable changes are documented here. This project follows Semantic Versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Validation reported a failed allocation as `WASM_ERR_MALFORMED` instead of `WASM_ERR_OOM`.
+
 ## [3.0.0] - 2026-12-23
 
 ### Breaking

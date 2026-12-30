@@ -54,10 +54,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
     }
 
     err = wasm__validator_init(&v, mod, func_idx);
-    if (err != WASM_OK) {
-        return wasm__set_validation_error(mod->rt, func_idx, 0,
-                                          "failed to allocate validator state");
-    }
+    if (err != WASM_OK) return wasm__validator_out_of_memory(mod->rt);
 
     v.body_start = func->code;
     v.r.ptr = func->code;
@@ -86,7 +83,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
         if (operand_types) mod->rt->validator_operand_types = operand_types;
         if (!heights || !operand_types) {
             wasm__validator_destroy(&v);
-            return wasm__set_validation_error(mod->rt, func_idx, 0, "failed to allocate validator state");
+            return wasm__validator_out_of_memory(mod->rt);
         }
         mod->rt->validator_heights_capacity = func->code_len;
     }
@@ -101,7 +98,7 @@ static wasm_error_t wasm__validate_function(wasm_module_t* mod, uint32_t func_id
         heights[at - v.body_start] = v.stack_slots[v.sp];
         if (!wasm__validator_record_stack_map(&v, (uint32_t)(at - v.body_start))) {
             wasm__validator_destroy(&v);
-            return wasm__set_validation_error(mod->rt, func_idx, 0, "failed to allocate validator state");
+            return wasm__validator_out_of_memory(mod->rt);
         }
 
         switch (op) {

@@ -27,6 +27,9 @@ WASM_PRIVATE wasm_error_t wasm__validator_error(wasm__validator_t* v,
                                           const char* fmt,
                                           ...);
 
+/* Reports that state of the validator could not be allocated. */
+WASM_PRIVATE wasm_error_t wasm__validator_out_of_memory(wasm_runtime_t* rt);
+
 WASM_PRIVATE wasm_error_t wasm__validator_require_feature(wasm__validator_t* v,
                                                     const uint8_t* at,
                                                     uint64_t flag);
