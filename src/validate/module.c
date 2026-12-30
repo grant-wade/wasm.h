@@ -1,5 +1,6 @@
 #include "module.h"
 #include "../module.h"
+#include "../internal/alloc.h"
 #include "../memory_internal.h"
 #include "../portable.h"
 #include "../reader.h"
@@ -9,6 +10,7 @@
 #include "../values.h"
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 
 WASM_PRIVATE wasm_error_t wasm__set_validation_error(wasm_runtime_t* rt,
                                                uint32_t func_idx,
@@ -365,8 +367,49 @@ WASM_PRIVATE wasm_error_t wasm__resolve_module_reftypes(wasm_module_t* mod) {
     return WASM_OK;
 }
 
+static wasm_error_t wasm__validate_export_names(wasm_module_t* mod) {
+    size_t count = mod->num_exports;
+    uint32_t *indices, *from, *to;
+    size_t i, width;
+
+    if (count < 2) return WASM_OK;
+    indices = (uint32_t*)wasm__malloc_array(&mod->rt->allocator, count, 2u * sizeof(*indices));
+    if (!indices) return WASM_ERR_OOM;
+    from = indices;
+    to = indices + count;
+    for (i = 0; i < count; i++) from[i] = (uint32_t)i;
+    for (width = 1; width < count; width *= 2u) {
+        uint32_t* sorted = to;
+
+        for (i = 0; i < count; i += width * 2u) {
+            size_t mid = i + width < count ? i + width : count;
+            size_t end = i + width * 2u < count ? i + width * 2u : count;
+            size_t x = i, y = mid, k = i;
+
+            while (x < mid && y < end) {
+                const wasm_export_t* a = &mod->exports[from[x]];
+                const wasm_export_t* b = &mod->exports[from[y]];
+                int cmp = a->name_len == b->name_len ? memcmp(a->name, b->name, a->name_len)
+                                                     : (a->name_len < b->name_len ? -1 : 1);
+                if (cmp == 0) {
+                    wasm__free(&mod->rt->allocator, indices);
+                    return wasm__set_validation_error(mod->rt, UINT32_MAX, 0,
+                                                      "duplicate export name '%s'", wasm__export_name_cstr(a));
+                }
+                to[k++] = cmp < 0 ? from[x++] : from[y++];
+            }
+            while (x < mid) to[k++] = from[x++];
+            while (y < end) to[k++] = from[y++];
+        }
+        to = from;
+        from = sorted;
+    }
+    wasm__free(&mod->rt->allocator, indices);
+    return WASM_OK;
+}
+
 WASM_PRIVATE wasm_error_t wasm__validate_structural(wasm_module_t* mod) {
-    uint32_t i, j;
+    uint32_t i;
 
     if (mod->num_code_bodies != mod->num_funcs - mod->num_func_imports) {
         return wasm__set_validation_error(mod->rt, UINT32_MAX, 0,
@@ -417,11 +460,11 @@ WASM_PRIVATE wasm_error_t wasm__validate_structural(wasm_module_t* mod) {
                                               "table %u has invalid reftype 0x%X",
                                               (unsigned)i, (unsigned)table->reftype);
         }
-        if (table->max_size != UINT64_MAX && (uint64_t)table->size > table->max_size) {
+        if (table->min_size > table->max_size) {
             return wasm__set_validation_error(mod->rt, UINT32_MAX, 0,
                                               "table %u min %llu exceeds max %llu",
                                               (unsigned)i,
-                                              (unsigned long long)table->size,
+                                              (unsigned long long)table->min_size,
                                               (unsigned long long)table->max_size);
         }
     }
@@ -465,16 +508,11 @@ WASM_PRIVATE wasm_error_t wasm__validate_structural(wasm_module_t* mod) {
                                               wasm__export_name_cstr(&mod->exports[i]),
                                               (unsigned)mod->exports[i].index);
         }
+    }
 
-        for (j = i + 1; j < mod->num_exports; j++) {
-            if (wasm__export_name_matches_bytes(&mod->exports[i],
-                                                (const uint8_t*)mod->exports[j].name,
-                                                (size_t)mod->exports[j].name_len)) {
-                return wasm__set_validation_error(mod->rt, UINT32_MAX, 0,
-                                                  "duplicate export name '%s'",
-                                                  wasm__export_name_cstr(&mod->exports[i]));
-            }
-        }
+    {
+        wasm_error_t err = wasm__validate_export_names(mod);
+        if (err != WASM_OK) return err;
     }
 
     if (mod->start_func != UINT32_MAX) {

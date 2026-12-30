@@ -139,6 +139,10 @@ uint8_t* wasm_memory_data(wasm_module_t* mod, uint32_t memory_index) {
     return memory ? memory->data : NULL;
 }
 
+int wasm_memory_is_64(const wasm_module_t* mod, uint32_t memory_index) {
+    return mod && memory_index < mod->num_memories && mod->memories[memory_index].is_64;
+}
+
 uint64_t wasm_memory_size(const wasm_module_t* mod, uint32_t memory_index) {
     wasm_memory_t* memory = wasm__memory_at(mod, memory_index);
     return memory ? wasm__memory_byte_size(memory) : 0;
@@ -164,47 +168,48 @@ static int64_t wasm__shared_memory_grow(wasm_memory_t* memory, uint64_t delta_pa
     return result;
 }
 
-int64_t wasm_memory_grow(wasm_module_t* mod, uint32_t memory_index, uint64_t delta_pages) {
-    wasm_memory_t* memory = wasm__instance_memory_at(mod, memory_index);
-    uint64_t old, np;
-    size_t old_size;
-    size_t new_size;
-    uint8_t* nd;
+static int64_t wasm__grow_memory(const wasm_runtime_t* rt, wasm_memory_t* memory, uint64_t delta_pages) {
+    uint64_t old, np, page_size;
 
     if (!memory) return -1;
-    old = memory->pages;
+    old = wasm__memory_pages(memory);
+    page_size = wasm__memory_page_size(memory);
     if (delta_pages > UINT64_MAX - old) return -1;
     np = old + delta_pages;
-    if (mod->rt && mod->rt->max_memory_bytes != 0 && np > mod->rt->max_memory_bytes / wasm__memory_page_size(memory))
-        return -1;
-    if (mod->rt && mod->rt->max_total_memory_bytes != 0) {
-        uint64_t total = wasm__runtime_memory_bytes(mod->rt);
-        uint64_t limit = mod->rt->max_total_memory_bytes;
+    if (np > memory->max_pages || np > PTRDIFF_MAX / page_size) return -1;
+    if (rt && rt->max_memory_bytes != 0 && np > rt->max_memory_bytes / page_size) return -1;
+    if (rt && rt->max_total_memory_bytes != 0) {
+        uint64_t total = wasm__runtime_memory_bytes(rt);
+        uint64_t limit = rt->max_total_memory_bytes;
 
-        if (total > limit || delta_pages > (limit - total) / wasm__memory_page_size(memory)) return -1;
+        if (total > limit || delta_pages > (limit - total) / page_size) return -1;
     }
     if (memory->is_shared) return wasm__shared_memory_grow(memory, delta_pages);
-    if (np > memory->max_pages) return -1;
-    memory->pages = old;
-    if (!wasm__memory_byte_size_fits_host(memory, &old_size)) return -1;
-    memory->pages = np;
-    if (!wasm__memory_byte_size_fits_host(memory, &new_size)) {
-        memory->pages = old;
-        return -1;
-    }
-    memory->pages = old;
-    if (new_size == old_size) return (int64_t)old;
-    if (wasm__memory_uses_reservation(memory)) {
-        if (!wasm__reserved_memory_fit(memory, old_size, new_size)) return -1;
+    if (delta_pages != 0) {
+        size_t old_size = (size_t)(old * page_size);
+        size_t new_size = (size_t)(np * page_size);
+
+        if (wasm__memory_uses_reservation(memory)) {
+            if (!wasm__reserved_memory_fit(memory, old_size, new_size)) return -1;
+        } else {
+            uint8_t* data = (uint8_t*)wasm__resize_sized(&memory->allocator, memory->data, old_size, new_size,
+                                                         WASM__BLOCK_ALIGN);
+            if (!data) return -1;
+            memset(data + old_size, 0, new_size - old_size);
+            memory->data = data;
+        }
         memory->pages = np;
-        return (int64_t)old;
     }
-    nd = (uint8_t*)wasm__resize_sized(&memory->allocator, memory->data, old_size, new_size, WASM__BLOCK_ALIGN);
-    if (!nd) return -1;
-    if (new_size > old_size) memset(nd + old_size, 0, new_size - old_size);
-    memory->data = nd;
-    memory->pages = np;
+    memory->generation++;
     return (int64_t)old;
+}
+
+int64_t wasm_memory_grow(wasm_module_t* mod, uint32_t memory_index, uint64_t delta_pages) {
+    return wasm__grow_memory(mod ? mod->rt : NULL, wasm__instance_memory_at(mod, memory_index), delta_pages);
+}
+
+int64_t wasm_host_memory_grow(wasm_memory_t* memory, uint64_t delta_pages) {
+    return wasm__grow_memory(NULL, memory, delta_pages);
 }
 
 wasm_memory_t* wasm_module_memory(wasm_module_t* mod, uint32_t memory_index) {
@@ -216,7 +221,7 @@ uint32_t wasm_table_count(const wasm_module_t* mod) {
 }
 
 wasm_table_t* wasm_module_table(wasm_module_t* mod, uint32_t table_idx) {
-    return wasm__table_at(mod, table_idx);
+    return mod && !mod->is_compiled ? wasm__table_at(mod, table_idx) : NULL;
 }
 
 wasm_valtype_t wasm_table_type(const wasm_module_t* mod, uint32_t table_idx) {
@@ -466,6 +471,13 @@ const char* wasm_custom_section_name(const wasm_module_t* mod, uint32_t index) {
     return mod->custom_sections[index].name;
 }
 
+const uint8_t* wasm_custom_section_name_bytes(const wasm_module_t* mod, uint32_t index, size_t* out_len) {
+    if (out_len) *out_len = 0;
+    if (!mod || index >= mod->num_custom_sections) return NULL;
+    if (out_len) *out_len = mod->custom_sections[index].name_len;
+    return (const uint8_t*)mod->custom_sections[index].name;
+}
+
 const uint8_t* wasm_custom_section_data(const wasm_module_t* mod, uint32_t index, size_t* out_len) {
     if (out_len) *out_len = 0;
     if (!mod || index >= mod->num_custom_sections) return NULL;
@@ -475,14 +487,17 @@ const uint8_t* wasm_custom_section_data(const wasm_module_t* mod, uint32_t index
 
 const uint8_t* wasm_custom_section_find(const wasm_module_t* mod, const char* name, size_t* out_len) {
     uint32_t index;
+    size_t len;
 
     if (out_len) *out_len = 0;
     if (!mod || !name) return NULL;
 
+    len = strlen(name);
     for (index = 0; index < mod->num_custom_sections; index++) {
-        if (strcmp(mod->custom_sections[index].name, name) == 0) {
-            if (out_len) *out_len = (size_t)mod->custom_sections[index].size;
-            return mod->custom_sections[index].data;
+        const wasm_custom_section_t* section = &mod->custom_sections[index];
+        if (wasm__bytes_equal(section->name, section->name_len, name, len)) {
+            if (out_len) *out_len = (size_t)section->size;
+            return section->data;
         }
     }
 
@@ -640,6 +655,10 @@ uint64_t wasm_memory_length(const wasm_memory_t* memory) {
     return wasm__memory_byte_size(memory);
 }
 
+uint64_t wasm_memory_generation(const wasm_memory_t* memory) {
+    return memory ? memory->generation : 0;
+}
+
 wasm_table_t* wasm_table_new(const wasm_allocator_t* allocator, wasm_valtype_t elem_type, uint32_t size,
                              uint32_t max_size) {
     wasm_table_t* table;
@@ -653,7 +672,7 @@ wasm_table_t* wasm_table_new(const wasm_allocator_t* allocator, wasm_valtype_t e
     table->reftype_info.type = elem_type;
     table->reftype_info.nullable = 1;
     table->default_value = wasm_ref_null(elem_type);
-    table->size = size;
+    table->min_size = size;
     table->max_size = max_size;
     if (wasm__init_table_storage(table) != WASM_OK) {
         wasm__free_sized(allocator, table, sizeof(*table), WASM__ALIGNOF(wasm_table_t));

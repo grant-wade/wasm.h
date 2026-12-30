@@ -233,6 +233,7 @@ WASM_PRIVATE wasm_error_t wasm__ensure_emscripten_memory_import(wasm_runtime_t* 
         if (new_size > old_size) memset(new_data + old_size, 0, new_size - old_size);
         state->memory.data = new_data;
         state->memory.pages = min_pages;
+        state->memory.generation++;
         return WASM_OK;
     }
 

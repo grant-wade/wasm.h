@@ -88,6 +88,7 @@ struct wasm_table_t {
     wasm_value_t* elems;
     wasm_value_t default_value;
     uint32_t size;
+    uint64_t min_size;
     uint64_t max_size;
     int is_64;
     int is_import;
@@ -122,6 +123,7 @@ struct wasm_memory_t {
     uint8_t* data;
     uint64_t pages;
     uint64_t max_pages;
+    uint64_t generation;
     int is_64;
     int is_import;
     struct wasm_memory_t* import_memory;
@@ -142,6 +144,7 @@ typedef struct wasm_tag_t {
 
 typedef struct wasm_custom_section_t {
     char* name;
+    uint32_t name_len;
     const uint8_t* data;
     uint32_t size;
 } wasm_custom_section_t;

@@ -285,10 +285,10 @@ static wasm_module_t* wasm__load_module(wasm_runtime_t* rt,
         for (ti = 0; ti < mod->num_tables; ti++) {
             wasm_table_t* table = &mod->tables[ti];
 
-            if (!table->is_import && rt->max_table_elements != 0 && table->size > rt->max_table_elements) {
+            if (!table->is_import && rt->max_table_elements != 0 && table->min_size > rt->max_table_elements) {
                 err = WASM_ERR_OOM;
-                WASM__SET_ERR(rt, err, "table %u: %u elements exceed the limit of %llu", (unsigned)ti,
-                              (unsigned)table->size, (unsigned long long)rt->max_table_elements);
+                WASM__SET_ERR(rt, err, "table %u: %llu elements exceed the limit of %llu", (unsigned)ti,
+                              (unsigned long long)table->min_size, (unsigned long long)rt->max_table_elements);
                 WASM__LOAD_FAIL("init_table_storage");
             }
             err = wasm__init_table_storage(table);

@@ -44,7 +44,7 @@ WASM_PRIVATE int wasm__has_import_named(const wasm_runtime_t* rt,
     if (!rt || !module || !name) return 0;
 
     for (i = 0; i < rt->num_imports; i++) {
-        if (strcmp(rt->imports[i].module, module) == 0 &&
+        if (!rt->imports[i].function_slot && strcmp(rt->imports[i].module, module) == 0 &&
             strcmp(rt->imports[i].name, name) == 0)
             return 1;
     }
@@ -59,7 +59,7 @@ WASM_PRIVATE int wasm__has_import_named(const wasm_runtime_t* rt,
             return 1;
     }
     for (i = 0; i < rt->num_memory_imports; i++) {
-        if (strcmp(rt->memory_imports[i].module, module) == 0 &&
+        if (!rt->memory_imports[i].memory_slot && strcmp(rt->memory_imports[i].module, module) == 0 &&
             strcmp(rt->memory_imports[i].name, name) == 0)
             return 1;
     }
@@ -88,15 +88,17 @@ WASM_PRIVATE wasm_table_import_t* wasm__find_table_import(wasm_runtime_t* rt,
 }
 
 WASM_PRIVATE wasm_memory_import_t* wasm__find_memory_import(wasm_runtime_t* rt,
-                                                      const char* module,
-                                                      const char* name) {
+                                                      const wasm_import_info_t* info, int named) {
     uint32_t i = rt ? rt->num_memory_imports : 0u;
 
     while (i > 0u) {
         i--;
-        if (strcmp(rt->memory_imports[i].module, module) == 0 &&
-            strcmp(rt->memory_imports[i].name, name) == 0)
+        if (rt->memory_imports[i].memory_slot) {
+            if (rt->memory_imports[i].memory_slot - 1u == info->index) return &rt->memory_imports[i];
+        } else if (named && strcmp(rt->memory_imports[i].module, info->module) == 0 &&
+                   strcmp(rt->memory_imports[i].name, info->name) == 0) {
             return &rt->memory_imports[i];
+        }
     }
 
     return NULL;
@@ -597,6 +599,7 @@ WASM_PRIVATE wasm_error_t wasm__register_import_internal(wasm_runtime_t* rt,
     copy.type_module = imp->type_module;
     copy.type_index = imp->type_index;
     copy.has_type_context = imp->has_type_context;
+    copy.function_slot = imp->function_slot;
     err = wasm__copy_functype(&rt->allocator, &copy.type, &imp->type);
     if (err != WASM_OK) {
         wasm__free(&rt->allocator, (void*)copy.module);
@@ -715,6 +718,7 @@ wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_i
         wasm__free(&rt->allocator, (void*)copy.name);
         return WASM_ERR_OOM;
     }
+    copy.memory_slot = imp->memory_slot;
     copy.memory = wasm__memory_actual(imp->memory);
     if (!copy.memory) {
         wasm__free(&rt->allocator, (void*)copy.module);

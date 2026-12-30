@@ -37,11 +37,13 @@ WASM_PRIVATE int wasm__export_name_matches_bytes(const wasm_export_t* exp,
                                            const uint8_t* name,
                                            size_t name_len);
 
-WASM_PRIVATE int wasm__export_name_matches_cstr(const wasm_export_t* exp, const char* name);
-
 WASM_PRIVATE const char* wasm__export_name_cstr(const wasm_export_t* exp);
 
 WASM_PRIVATE void wasm__free_export(const wasm_allocator_t* a, wasm_export_t* exp);
+
+WASM_PRIVATE int wasm__bytes_equal(const void* lhs, size_t lhs_len, const void* rhs, size_t rhs_len);
+
+WASM_PRIVATE char* wasm__strdup_len(const wasm_allocator_t* a, const char* text, size_t len);
 
 WASM_PRIVATE char* wasm__strdup(const wasm_allocator_t* a, const char* text);
 

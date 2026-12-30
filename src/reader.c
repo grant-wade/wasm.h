@@ -222,7 +222,7 @@ static int wasm__is_valid_utf8(const uint8_t* bytes, uint32_t len) {
     return 1;
 }
 
-static int wasm__bytes_equal(const void* lhs, size_t lhs_len, const void* rhs, size_t rhs_len) {
+WASM_PRIVATE int wasm__bytes_equal(const void* lhs, size_t lhs_len, const void* rhs, size_t rhs_len) {
     if (lhs_len != rhs_len) return 0;
     if (lhs_len == 0u) return 1;
     return memcmp(lhs, rhs, lhs_len) == 0;
@@ -269,11 +269,6 @@ WASM_PRIVATE int wasm__export_name_matches_bytes(const wasm_export_t* exp,
     return wasm__bytes_equal(exp->name, (size_t)exp->name_len, name, name_len);
 }
 
-WASM_PRIVATE int wasm__export_name_matches_cstr(const wasm_export_t* exp, const char* name) {
-    if (!exp || !name) return 0;
-    return wasm__export_name_matches_bytes(exp, (const uint8_t*)name, strlen(name));
-}
-
 WASM_PRIVATE const char* wasm__export_name_cstr(const wasm_export_t* exp) {
     if (!exp || !exp->name) return "";
     return exp->name;
@@ -286,15 +281,14 @@ WASM_PRIVATE void wasm__free_export(const wasm_allocator_t* a, wasm_export_t* ex
     exp->name_len = 0u;
 }
 
-WASM_PRIVATE char* wasm__strdup(const wasm_allocator_t* a, const char* text) {
-    size_t len;
-    char* copy;
-
-    if (!text) return NULL;
-    len = strlen(text);
-    copy = (char*)wasm__malloc(a, len + 1u);
+WASM_PRIVATE char* wasm__strdup_len(const wasm_allocator_t* a, const char* text, size_t len) {
+    char* copy = (char*)wasm__malloc(a, len + 1u);
     if (!copy) return NULL;
     if (len > 0u) memcpy(copy, text, len);
     copy[len] = '\0';
     return copy;
+}
+
+WASM_PRIVATE char* wasm__strdup(const wasm_allocator_t* a, const char* text) {
+    return text ? wasm__strdup_len(a, text, strlen(text)) : NULL;
 }

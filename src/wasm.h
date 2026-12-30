@@ -420,6 +420,7 @@ typedef struct wasm_import_t {
     int has_type_context;
     wasm_host_func_t func;
     void* userdata;
+    uint32_t function_slot; /* One-based function import index, or zero for a named binding. */
 } wasm_import_t;
 
 typedef enum wasm_import_kind_t {
@@ -433,6 +434,8 @@ typedef enum wasm_import_kind_t {
 typedef struct wasm_import_info_t {
     const char* module;
     const char* name;
+    uint32_t module_len;
+    uint32_t name_len;
     wasm_import_kind_t kind;
     uint32_t index;
     uint32_t type_index;
@@ -476,6 +479,7 @@ typedef struct wasm_memory_import_t {
     const char* module;
     const char* name;
     wasm_memory_t* memory;
+    uint32_t memory_slot; /* One-based memory import index, or zero for a named binding. */
 } wasm_memory_import_t;
 
 typedef struct wasm_tag_import_t {
@@ -663,6 +667,7 @@ wasm_error_t wasm_memory_get_string(const wasm_module_t* mod, uint32_t memory_in
 wasm_memory_t* wasm_module_memory(wasm_module_t* mod, uint32_t memory_index);
 uint8_t* wasm_memory_data(wasm_module_t* mod, uint32_t memory_index);
 uint64_t wasm_memory_size(const wasm_module_t* mod, uint32_t memory_index);
+int wasm_memory_is_64(const wasm_module_t* mod, uint32_t memory_index);
 int64_t wasm_memory_grow(wasm_module_t* mod, uint32_t memory_index, uint64_t delta_pages);
 /* Creates a zeroed memory for hosts to register with wasm_register_memory_import. It must outlive
    every module that imports it. Its data comes from allocator, which is copied and also grows and
@@ -678,6 +683,9 @@ void wasm_memory_free(wasm_memory_t* memory);
 /* The data and byte size of a memory handle; another thread may grow a shared one at any time. */
 uint8_t* wasm_memory_base(wasm_memory_t* memory);
 uint64_t wasm_memory_length(const wasm_memory_t* memory);
+uint64_t wasm_memory_generation(const wasm_memory_t* memory);
+/* memory must come from wasm_memory_new or wasm_shared_memory_new. */
+int64_t wasm_host_memory_grow(wasm_memory_t* memory, uint64_t delta_pages);
 uint32_t wasm_table_count(const wasm_module_t* mod);
 wasm_table_t* wasm_module_table(wasm_module_t* mod, uint32_t table_idx);
 wasm_valtype_t wasm_table_type(const wasm_module_t* mod, uint32_t table_idx);
@@ -719,6 +727,7 @@ int wasm_find_export_bytes(const wasm_module_t* mod, const uint8_t* name, size_t
                            wasm_export_kind_t* out_kind, uint32_t* out_index);
 uint32_t wasm_custom_section_count(const wasm_module_t* mod);
 const char* wasm_custom_section_name(const wasm_module_t* mod, uint32_t index);
+const uint8_t* wasm_custom_section_name_bytes(const wasm_module_t* mod, uint32_t index, size_t* out_len);
 const uint8_t* wasm_custom_section_data(const wasm_module_t* mod, uint32_t index, size_t* out_len);
 const uint8_t* wasm_custom_section_find(const wasm_module_t* mod, const char* name, size_t* out_len);
 uint32_t wasm_type_count(const wasm_module_t* mod);

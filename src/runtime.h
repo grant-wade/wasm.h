@@ -192,8 +192,7 @@ WASM_PRIVATE wasm_table_import_t* wasm__find_table_import(wasm_runtime_t* rt,
                                                     const char* name);
 
 WASM_PRIVATE wasm_memory_import_t* wasm__find_memory_import(wasm_runtime_t* rt,
-                                                      const char* module,
-                                                      const char* name);
+                                                      const wasm_import_info_t* info, int named);
 
 WASM_PRIVATE wasm_tag_import_t* wasm__find_tag_import(wasm_runtime_t* rt,
                                                 const char* module,

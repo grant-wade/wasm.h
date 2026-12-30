@@ -139,6 +139,12 @@ TEST(test_exported_ctor_startup) {
 
     err = wasm_call(m, "get", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
+    if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 0);
+
+    err = wasm_call(m, "__wasm_call_ctors", NULL, 0, NULL, 0);
+    WASM_CHECK_OK(t, err);
+    err = wasm_call(m, "get", NULL, 0, &result, 1);
+    WASM_CHECK_OK(t, err);
     if (err == WASM_OK) {
         WASM_CHECK_I32(t, result.of.i32, 77);
     }
@@ -503,7 +509,7 @@ TEST(test_compact_imports_feature_gate) {
 }
 
 static const test_case decode_cases[] = {
-    { "startup: exported __wasm_call_ctors runs on load", test_exported_ctor_startup },
+    { "startup: exported __wasm_call_ctors requires an explicit call", test_exported_ctor_startup },
     { "compact imports: rejected when disabled, empty groups accepted when enabled", test_compact_imports_feature_gate },
     { "decode: vector counts beyond the section are malformed", test_decode_rejects_counts_beyond_section },
     { "feature gate: disabled exceptions reject module load", test_feature_gate_exceptions_disabled },

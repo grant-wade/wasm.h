@@ -148,10 +148,8 @@ WASM_PRIVATE uint64_t wasm__memory_byte_size(const wasm_memory_t* memory) {
 }
 
 WASM_PRIVATE int wasm__memory_byte_size_fits_host(const wasm_memory_t* memory, size_t* out_size) {
-    uint64_t byte_size = wasm__memory_byte_size(memory);
-
-    if (byte_size > (uint64_t)SIZE_MAX) return 0;
-    if (out_size) *out_size = (size_t)byte_size;
+    if (memory->pages > PTRDIFF_MAX / wasm__memory_page_size(memory)) return 0;
+    if (out_size) *out_size = (size_t)wasm__memory_byte_size(memory);
     return 1;
 }
 
@@ -286,16 +284,17 @@ WASM_PRIVATE wasm_error_t wasm__init_table_storage(wasm_table_t* table) {
 
     table = wasm__table_actual(table);
     if (!table) return WASM_ERR_MALFORMED;
-    if (table->size == 0) return WASM_OK;
+    if (table->min_size == 0) return WASM_OK;
     if (!wasm__is_ref_type(table->reftype)) return WASM_ERR_MALFORMED;
     if (table->elems) return WASM_OK;
-    elem_count = (size_t)table->size;
-    if ((uint64_t)elem_count * (uint64_t)sizeof(wasm_value_t) > (uint64_t)SIZE_MAX)
+    if (table->min_size > UINT32_MAX || table->min_size > SIZE_MAX / sizeof(wasm_value_t))
         return WASM_ERR_OOM;
 
+    elem_count = (size_t)table->min_size;
     table->elems = (wasm_value_t*)wasm__alloc_sized(&table->allocator, elem_count * sizeof(wasm_value_t),
                                                    WASM__ALIGNOF(wasm_value_t));
     if (!table->elems) return WASM_ERR_OOM;
+    table->size = (uint32_t)elem_count;
     for (i = 0; i < table->size; i++) table->elems[i] = table->default_value;
     return WASM_OK;
 }

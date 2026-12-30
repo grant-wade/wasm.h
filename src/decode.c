@@ -71,7 +71,7 @@ WASM_PRIVATE wasm_error_t wasm__decode_custom_section(wasm_module_t* mod, wasm__
     if (err != WASM_OK) return err;
 
     section = &mod->custom_sections[section_index];
-    err = wasm__read_name_owned(&mod->rt->allocator, r, &section->name);
+    err = wasm__read_name_owned_len(&mod->rt->allocator, r, &section->name, &section->name_len);
     if (err != WASM_OK) return err;
 
     section->data = r->ptr;
@@ -175,23 +175,12 @@ static wasm_error_t wasm__read_table_type(wasm_module_t* mod,
     }
 
     table->is_64 = is_64;
-    if (is_64) {
-        uint64_t min_size = wasm__read_leb128_u64(r);
-
-        table->size = (uint32_t)min_size;
-        table->max_size = has_max ? wasm__read_leb128_u64(r) : UINT64_MAX;
-        if (min_size > UINT32_MAX) return WASM_ERR_OOM;
-    } else {
-        uint64_t min_size = wasm__read_leb128_u64(r);
-        uint64_t max_size = has_max ? wasm__read_leb128_u64(r) : UINT32_MAX;
-
-        if (r->malformed) return WASM_ERR_MALFORMED;
-        if (min_size > UINT32_MAX || max_size > UINT32_MAX) {
-            WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "table size");
-            return WASM_ERR_MALFORMED;
-        }
-        table->size = (uint32_t)min_size;
-        table->max_size = max_size;
+    table->min_size = wasm__read_leb128_u64(r);
+    table->max_size = has_max ? wasm__read_leb128_u64(r) : (is_64 ? UINT64_MAX : UINT32_MAX);
+    if (r->malformed) return WASM_ERR_MALFORMED;
+    if (!is_64 && (table->min_size > UINT32_MAX || table->max_size > UINT32_MAX)) {
+        WASM__SET_ERR(mod->rt, WASM_ERR_MALFORMED, "%s", "table size");
+        return WASM_ERR_MALFORMED;
     }
 
     table->default_value = wasm__typed_ref_null(table->reftype, &table->reftype_info);
@@ -210,6 +199,10 @@ static wasm_error_t wasm__read_table_type(wasm_module_t* mod,
 
     if (r->malformed) return WASM_ERR_MALFORMED;
     return WASM_OK;
+}
+
+static int wasm__import_has_c_names(const wasm_import_info_t* info) {
+    return strlen(info->module) == info->module_len && strlen(info->name) == info->name_len;
 }
 
 static wasm_error_t wasm__import_mismatch(wasm_runtime_t* rt, const char* kind, const wasm_import_info_t* info) {
@@ -238,13 +231,18 @@ static wasm_error_t wasm__match_func_import(wasm_runtime_t* rt,
                                             const wasm_import_info_t* info,
                                             uint32_t type_index,
                                             const wasm_import_t** out_binding) {
+    int named = wasm__import_has_c_names(info);
     uint32_t j;
 
     *out_binding = NULL;
     for (j = rt->num_imports; j > 0u; j--) {
         const wasm_import_t* binding = &rt->imports[j - 1u];
 
-        if (strcmp(binding->module, info->module) != 0 || strcmp(binding->name, info->name) != 0) continue;
+        if (binding->function_slot) {
+            if (binding->function_slot - 1u != info->index) continue;
+        } else if (!named || strcmp(binding->module, info->module) != 0 || strcmp(binding->name, info->name) != 0) {
+            continue;
+        }
         if (!wasm__functype_is_unspecified(&binding->type) &&
             !wasm__func_binding_matches(mod, binding, type_index, info->exact)) {
             return wasm__import_mismatch(rt, "function", info);
@@ -252,7 +250,8 @@ static wasm_error_t wasm__match_func_import(wasm_runtime_t* rt,
         *out_binding = binding;
         return WASM_OK;
     }
-    if (wasm__has_import_named(rt, info->module, info->name)) return wasm__import_mismatch(rt, "function", info);
+    if (named && wasm__has_import_named(rt, info->module, info->name))
+        return wasm__import_mismatch(rt, "function", info);
     return WASM_ERR_UNKNOWN_IMPORT;
 }
 
@@ -261,17 +260,19 @@ static wasm_error_t wasm__match_table_import(wasm_runtime_t* rt,
                                              const wasm_import_info_t* info,
                                              const wasm_table_t* declared,
                                              wasm_table_t** out_table) {
-    wasm_table_import_t* timp = wasm__find_table_import(rt, info->module, info->name);
+    wasm_table_import_t* timp;
     wasm_table_t* bound;
 
     *out_table = NULL;
+    if (!wasm__import_has_c_names(info)) return WASM_ERR_UNKNOWN_IMPORT;
+    timp = wasm__find_table_import(rt, info->module, info->name);
     if (!timp) {
         if (wasm__has_import_named(rt, info->module, info->name)) return wasm__import_mismatch(rt, "table", info);
         return WASM_ERR_UNKNOWN_IMPORT;
     }
     bound = wasm__table_actual(timp->table);
     if (!bound) return WASM_ERR_MALFORMED;
-    if (!wasm__tabletype_matches_import(mod, bound, declared->reftype, &declared->reftype_info, declared->size,
+    if (!wasm__tabletype_matches_import(mod, bound, declared->reftype, &declared->reftype_info, declared->min_size,
                                         declared->max_size, declared->is_64)) {
         return wasm__import_mismatch(rt, "table", info);
     }
@@ -286,10 +287,13 @@ static wasm_error_t wasm__match_memory_import(wasm_runtime_t* rt,
                                               const wasm_memory_t* declared,
                                               int create_emscripten_memory,
                                               wasm_memory_t** out_memory) {
-    wasm_memory_import_t* mimp = wasm__find_memory_import(rt, info->module, info->name);
+    wasm_memory_import_t* mimp;
     wasm_memory_t* bound;
+    int named = wasm__import_has_c_names(info);
 
     *out_memory = NULL;
+    mimp = wasm__find_memory_import(rt, info, named);
+    if (!mimp && !named) return WASM_ERR_UNKNOWN_IMPORT;
 #if WASM_ENABLE_PLATFORM
     if (!mimp && rt->emscripten_stubs_enabled && strcmp(info->module, "env") == 0 &&
         strcmp(info->name, "memory") == 0) {
@@ -298,7 +302,7 @@ static wasm_error_t wasm__match_memory_import(wasm_runtime_t* rt,
         if (!create_emscripten_memory) return WASM_OK;
         err = wasm__ensure_emscripten_memory_import(rt, declared->pages, declared->max_pages, declared->is_64);
         if (err != WASM_OK) return err;
-        mimp = wasm__find_memory_import(rt, info->module, info->name);
+        mimp = wasm__find_memory_import(rt, info, named);
     }
 #else
     (void)create_emscripten_memory;
@@ -321,9 +325,11 @@ static wasm_error_t wasm__match_global_import(wasm_runtime_t* rt,
                                               const wasm_reftype_t* ref_type,
                                               int is_mutable,
                                               wasm_global_import_t** out_binding) {
-    wasm_global_import_t* gimp = wasm__find_global_import(rt, info->module, info->name);
+    wasm_global_import_t* gimp;
 
     *out_binding = NULL;
+    if (!wasm__import_has_c_names(info)) return WASM_ERR_UNKNOWN_IMPORT;
+    gimp = wasm__find_global_import(rt, info->module, info->name);
     if (!gimp) {
         if (wasm__has_import_named(rt, info->module, info->name)) return wasm__import_mismatch(rt, "global", info);
         return WASM_ERR_UNKNOWN_IMPORT;
@@ -349,9 +355,11 @@ static wasm_error_t wasm__match_tag_import(wasm_runtime_t* rt,
                                            const wasm_import_info_t* info,
                                            uint32_t type_index,
                                            wasm_tag_import_t** out_binding) {
-    wasm_tag_import_t* timp = wasm__find_tag_import(rt, info->module, info->name);
+    wasm_tag_import_t* timp;
 
     *out_binding = NULL;
+    if (!wasm__import_has_c_names(info)) return WASM_ERR_UNKNOWN_IMPORT;
+    timp = wasm__find_tag_import(rt, info->module, info->name);
     if (!timp) {
         if (wasm__has_import_named(rt, info->module, info->name)) return wasm__import_mismatch(rt, "tag", info);
         return WASM_ERR_UNKNOWN_IMPORT;
@@ -660,6 +668,7 @@ static wasm_error_t wasm__skip_import_desc(wasm_module_t* mod, wasm__reader_t* r
 static wasm_error_t wasm__decode_compact_imports(wasm_module_t* mod,
                                                  wasm__reader_t* r,
                                                  const char* module_name,
+                                                 uint32_t module_len,
                                                  uint8_t encoding) {
     const uint8_t* shared_desc = NULL;
     uint8_t shared_kind = 0;
@@ -685,9 +694,10 @@ static wasm_error_t wasm__decode_compact_imports(wasm_module_t* mod,
         if (err != WASM_OK) return err;
         info = &mod->imports[import_index];
         info->type_index = UINT32_MAX;
-        info->module = wasm__strdup(&mod->rt->allocator, module_name);
+        info->module = wasm__strdup_len(&mod->rt->allocator, module_name, module_len);
         if (!info->module) return WASM_ERR_OOM;
-        err = wasm__read_name_owned(&mod->rt->allocator, r, &field_name);
+        info->module_len = module_len;
+        err = wasm__read_name_owned_len(&mod->rt->allocator, r, &field_name, &info->name_len);
         info->name = field_name;
         if (err != WASM_OK) return err;
 
@@ -715,13 +725,14 @@ WASM_PRIVATE wasm_error_t wasm__decode_import_section(wasm_module_t* mod, wasm__
     for (i = 0; i < count; i++) {
         char* module_name = NULL;
         char* field_name = NULL;
+        uint32_t module_len = 0;
         uint32_t field_len = 0;
         uint32_t import_index;
         wasm_import_info_t* info;
         wasm_error_t err;
         uint8_t kind;
 
-        err = wasm__read_name_owned(&mod->rt->allocator, r, &module_name);
+        err = wasm__read_name_owned_len(&mod->rt->allocator, r, &module_name, &module_len);
         if (err != WASM_OK) return err;
         err = wasm__read_name_owned_len(&mod->rt->allocator, r, &field_name, &field_len);
         if (err != WASM_OK) {
@@ -732,7 +743,7 @@ WASM_PRIVATE wasm_error_t wasm__decode_import_section(wasm_module_t* mod, wasm__
 
         if (field_len == 0 && (kind == 0x7F || kind == 0x7E)) {
             wasm__free(&mod->rt->allocator, field_name);
-            err = wasm__decode_compact_imports(mod, r, module_name, kind);
+            err = wasm__decode_compact_imports(mod, r, module_name, module_len, kind);
             wasm__free(&mod->rt->allocator, module_name);
             if (err != WASM_OK) return err;
             continue;
@@ -748,6 +759,8 @@ WASM_PRIVATE wasm_error_t wasm__decode_import_section(wasm_module_t* mod, wasm__
         info->type_index = UINT32_MAX;
         info->module = module_name;
         info->name = field_name;
+        info->module_len = module_len;
+        info->name_len = field_len;
         info->kind = (wasm_import_kind_t)kind;
         err = wasm__decode_import_desc(mod, r, info, kind);
         if (err != WASM_OK) return err;
@@ -1121,18 +1134,6 @@ WASM_PRIVATE wasm_error_t wasm__decode_data_count_section(wasm_module_t* mod, wa
     return WASM_OK;
 }
 
-static uint32_t wasm__find_exported_func(wasm_module_t* mod, const char* name) {
-    uint32_t i;
-
-    for (i = 0; i < mod->num_exports; i++) {
-        if (mod->exports[i].kind == WASM_EXPORT_FUNC &&
-            wasm__export_name_matches_cstr(&mod->exports[i], name))
-            return mod->exports[i].index;
-    }
-
-    return UINT32_MAX;
-}
-
 WASM_PRIVATE wasm_error_t wasm__check_unresolved_function_imports(wasm_module_t* mod) {
     uint32_t i;
 
@@ -1179,20 +1180,6 @@ WASM_PRIVATE wasm_error_t wasm__run_startup(wasm_module_t* mod) {
         if (err != WASM_OK) {
             mod->startup_ran = 0;
             return err;
-        }
-        return WASM_OK;
-    }
-
-    {
-        uint32_t ctor_idx = wasm__find_exported_func(mod, "__wasm_call_ctors");
-        if (ctor_idx != UINT32_MAX) {
-            mod->rt->nonresumable_depth++;
-            err = wasm_call_index(mod, ctor_idx, NULL, 0, NULL, 0);
-            mod->rt->nonresumable_depth--;
-            if (err != WASM_OK) {
-                mod->startup_ran = 0;
-                return err;
-            }
         }
     }
 
