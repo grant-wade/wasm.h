@@ -148,7 +148,7 @@ WASM_PRIVATE uint64_t wasm__memory_byte_size(const wasm_memory_t* memory) {
 }
 
 WASM_PRIVATE int wasm__memory_byte_size_fits_host(const wasm_memory_t* memory, size_t* out_size) {
-    if (memory->pages > PTRDIFF_MAX / wasm__memory_page_size(memory)) return 0;
+    if (memory->pages > (uint64_t)PTRDIFF_MAX / wasm__memory_page_size(memory)) return 0;
     if (out_size) *out_size = (size_t)wasm__memory_byte_size(memory);
     return 1;
 }

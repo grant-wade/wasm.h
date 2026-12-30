@@ -176,7 +176,7 @@ static int64_t wasm__grow_memory(const wasm_runtime_t* rt, wasm_memory_t* memory
     page_size = wasm__memory_page_size(memory);
     if (delta_pages > UINT64_MAX - old) return -1;
     np = old + delta_pages;
-    if (np > memory->max_pages || np > PTRDIFF_MAX / page_size) return -1;
+    if (np > memory->max_pages || np > (uint64_t)PTRDIFF_MAX / page_size) return -1;
     if (rt && rt->max_memory_bytes != 0 && np > rt->max_memory_bytes / page_size) return -1;
     if (rt && rt->max_total_memory_bytes != 0) {
         uint64_t total = wasm__runtime_memory_bytes(rt);

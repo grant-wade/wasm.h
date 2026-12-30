@@ -57,9 +57,19 @@ struct wasm_func_ref_t {
     uint32_t func_idx;
 };
 
+typedef struct wasm__function_binding_t {
+    wasm_import_t value;
+    uint32_t index;
+} wasm__function_binding_t;
+
+typedef struct wasm__memory_binding_t {
+    wasm_memory_import_t value;
+    uint32_t index;
+} wasm__memory_binding_t;
+
 struct wasm_runtime_t {
     wasm_allocator_t allocator;
-    wasm_import_t* imports;
+    wasm__function_binding_t* imports;
     uint32_t num_imports;
     uint32_t cap_imports;
     wasm_func_ref_t* func_refs;
@@ -71,7 +81,7 @@ struct wasm_runtime_t {
     wasm_table_import_t* table_imports;
     uint32_t num_table_imports;
     uint32_t cap_table_imports;
-    wasm_memory_import_t* memory_imports;
+    wasm__memory_binding_t* memory_imports;
     uint32_t num_memory_imports;
     uint32_t cap_memory_imports;
     wasm_tag_import_t* tag_imports;

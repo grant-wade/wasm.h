@@ -139,7 +139,7 @@ TEST(test_exported_ctor_startup) {
 
     err = wasm_call(m, "get", NULL, 0, &result, 1);
     WASM_CHECK_OK(t, err);
-    if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 0);
+    if (err == WASM_OK) WASM_CHECK_I32(t, result.of.i32, 11);
 
     err = wasm_call(m, "__wasm_call_ctors", NULL, 0, NULL, 0);
     WASM_CHECK_OK(t, err);

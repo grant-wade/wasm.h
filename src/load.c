@@ -356,7 +356,7 @@ void wasm_module_free(wasm_module_t* mod) {
             if (linked->module == mod) linked->module = NULL;
         }
         for (i = 0; i < mod->rt->num_imports; i++) {
-            if (mod->rt->imports[i].type_module == mod) mod->rt->imports[i].type_module = NULL;
+            if (mod->rt->imports[i].value.type_module == mod) mod->rt->imports[i].value.type_module = NULL;
         }
         for (i = 0; i < mod->rt->num_tag_imports; i++) {
             if (mod->rt->tag_imports[i].type_module == mod) mod->rt->tag_imports[i].type_module = NULL;

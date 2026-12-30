@@ -236,10 +236,11 @@ static wasm_error_t wasm__match_func_import(wasm_runtime_t* rt,
 
     *out_binding = NULL;
     for (j = rt->num_imports; j > 0u; j--) {
-        const wasm_import_t* binding = &rt->imports[j - 1u];
+        const wasm__function_binding_t* entry = &rt->imports[j - 1u];
+        const wasm_import_t* binding = &entry->value;
 
-        if (binding->function_slot) {
-            if (binding->function_slot - 1u != info->index) continue;
+        if (entry->index != UINT32_MAX) {
+            if (entry->index != info->index) continue;
         } else if (!named || strcmp(binding->module, info->module) != 0 || strcmp(binding->name, info->name) != 0) {
             continue;
         }

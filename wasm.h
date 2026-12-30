@@ -429,7 +429,6 @@ typedef struct wasm_import_t {
     int has_type_context;
     wasm_host_func_t func;
     void* userdata;
-    uint32_t function_slot; /* One-based function import index, or zero for a named binding. */
 } wasm_import_t;
 
 typedef enum wasm_import_kind_t {
@@ -488,7 +487,6 @@ typedef struct wasm_memory_import_t {
     const char* module;
     const char* name;
     wasm_memory_t* memory;
-    uint32_t memory_slot; /* One-based memory import index, or zero for a named binding. */
 } wasm_memory_import_t;
 
 typedef struct wasm_tag_import_t {
@@ -613,9 +611,11 @@ wasm_error_t wasm_runtime_resume(wasm_runtime_t* rt, const wasm_value_t* host_re
 void wasm_runtime_cancel(wasm_runtime_t* rt);
 uint64_t wasm_runtime_features(const wasm_runtime_t* rt);
 wasm_error_t wasm_register_import(wasm_runtime_t* rt, const wasm_import_t* imp);
+wasm_error_t wasm_register_import_at(wasm_runtime_t* rt, uint32_t function_index, const wasm_import_t* imp);
 wasm_error_t wasm_register_global_import(wasm_runtime_t* rt, const wasm_global_import_t* imp);
 wasm_error_t wasm_register_table_import(wasm_runtime_t* rt, const wasm_table_import_t* imp);
 wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_import_t* imp);
+wasm_error_t wasm_register_memory_import_at(wasm_runtime_t* rt, uint32_t memory_index, wasm_memory_t* memory);
 wasm_error_t wasm_register_tag_import(wasm_runtime_t* rt, const wasm_tag_import_t* imp);
 /* Makes every export of mod, an instance in rt, importable by modules loaded later under the
    module name name. Imports bind to mod's own functions, globals, tables, memories, and tags, so
@@ -2667,9 +2667,19 @@ struct wasm_func_ref_t {
     uint32_t func_idx;
 };
 
+typedef struct wasm__function_binding_t {
+    wasm_import_t value;
+    uint32_t index;
+} wasm__function_binding_t;
+
+typedef struct wasm__memory_binding_t {
+    wasm_memory_import_t value;
+    uint32_t index;
+} wasm__memory_binding_t;
+
 struct wasm_runtime_t {
     wasm_allocator_t allocator;
-    wasm_import_t* imports;
+    wasm__function_binding_t* imports;
     uint32_t num_imports;
     uint32_t cap_imports;
     wasm_func_ref_t* func_refs;
@@ -2681,7 +2691,7 @@ struct wasm_runtime_t {
     wasm_table_import_t* table_imports;
     uint32_t num_table_imports;
     uint32_t cap_table_imports;
-    wasm_memory_import_t* memory_imports;
+    wasm__memory_binding_t* memory_imports;
     uint32_t num_memory_imports;
     uint32_t cap_memory_imports;
     wasm_tag_import_t* tag_imports;
@@ -8071,7 +8081,7 @@ WASM_PRIVATE uint64_t wasm__memory_byte_size(const wasm_memory_t* memory) {
 }
 
 WASM_PRIVATE int wasm__memory_byte_size_fits_host(const wasm_memory_t* memory, size_t* out_size) {
-    if (memory->pages > PTRDIFF_MAX / wasm__memory_page_size(memory)) return 0;
+    if (memory->pages > (uint64_t)PTRDIFF_MAX / wasm__memory_page_size(memory)) return 0;
     if (out_size) *out_size = (size_t)wasm__memory_byte_size(memory);
     return 1;
 }
@@ -14053,8 +14063,8 @@ WASM_PRIVATE int wasm__has_import_named(const wasm_runtime_t* rt,
     if (!rt || !module || !name) return 0;
 
     for (i = 0; i < rt->num_imports; i++) {
-        if (!rt->imports[i].function_slot && strcmp(rt->imports[i].module, module) == 0 &&
-            strcmp(rt->imports[i].name, name) == 0)
+        if (rt->imports[i].index == UINT32_MAX && strcmp(rt->imports[i].value.module, module) == 0 &&
+            strcmp(rt->imports[i].value.name, name) == 0)
             return 1;
     }
     for (i = 0; i < rt->num_global_imports; i++) {
@@ -14068,8 +14078,8 @@ WASM_PRIVATE int wasm__has_import_named(const wasm_runtime_t* rt,
             return 1;
     }
     for (i = 0; i < rt->num_memory_imports; i++) {
-        if (!rt->memory_imports[i].memory_slot && strcmp(rt->memory_imports[i].module, module) == 0 &&
-            strcmp(rt->memory_imports[i].name, name) == 0)
+        if (rt->memory_imports[i].index == UINT32_MAX && strcmp(rt->memory_imports[i].value.module, module) == 0 &&
+            strcmp(rt->memory_imports[i].value.name, name) == 0)
             return 1;
     }
     for (i = 0; i < rt->num_tag_imports; i++) {
@@ -14102,11 +14112,11 @@ WASM_PRIVATE wasm_memory_import_t* wasm__find_memory_import(wasm_runtime_t* rt,
 
     while (i > 0u) {
         i--;
-        if (rt->memory_imports[i].memory_slot) {
-            if (rt->memory_imports[i].memory_slot - 1u == info->index) return &rt->memory_imports[i];
-        } else if (named && strcmp(rt->memory_imports[i].module, info->module) == 0 &&
-                   strcmp(rt->memory_imports[i].name, info->name) == 0) {
-            return &rt->memory_imports[i];
+        if (rt->memory_imports[i].index != UINT32_MAX) {
+            if (rt->memory_imports[i].index == info->index) return &rt->memory_imports[i].value;
+        } else if (named && strcmp(rt->memory_imports[i].value.module, info->module) == 0 &&
+                   strcmp(rt->memory_imports[i].value.name, info->name) == 0) {
+            return &rt->memory_imports[i].value;
         }
     }
 
@@ -14488,9 +14498,9 @@ WASM_PRIVATE void wasm__runtime_destroy(wasm_runtime_t* rt) {
     }
 
     for (i = 0; i < rt->num_imports; i++) {
-        wasm__free(&rt->allocator, (void*)rt->imports[i].module);
-        wasm__free(&rt->allocator, (void*)rt->imports[i].name);
-        wasm__free_functype(&rt->allocator, &rt->imports[i].type);
+        wasm__free(&rt->allocator, (void*)rt->imports[i].value.module);
+        wasm__free(&rt->allocator, (void*)rt->imports[i].value.name);
+        wasm__free_functype(&rt->allocator, &rt->imports[i].value.type);
     }
     for (i = 0; i < rt->num_global_imports; i++) {
         wasm__free(&rt->allocator, (void*)rt->global_imports[i].module);
@@ -14501,8 +14511,8 @@ WASM_PRIVATE void wasm__runtime_destroy(wasm_runtime_t* rt) {
         wasm__free(&rt->allocator, (void*)rt->table_imports[i].name);
     }
     for (i = 0; i < rt->num_memory_imports; i++) {
-        wasm__free(&rt->allocator, (void*)rt->memory_imports[i].module);
-        wasm__free(&rt->allocator, (void*)rt->memory_imports[i].name);
+        wasm__free(&rt->allocator, (void*)rt->memory_imports[i].value.module);
+        wasm__free(&rt->allocator, (void*)rt->memory_imports[i].value.name);
     }
     for (i = 0; i < rt->num_tag_imports; i++) {
         wasm__free(&rt->allocator, (void*)rt->tag_imports[i].module);
@@ -14589,7 +14599,7 @@ WASM_PRIVATE wasm_error_t wasm__register_import_internal(wasm_runtime_t* rt,
 
     if (rt->num_imports >= rt->cap_imports) {
         uint32_t new_cap = rt->cap_imports ? rt->cap_imports * 2 : 16;
-        wasm_import_t* a = (wasm_import_t*)wasm__realloc_array(&rt->allocator, rt->imports, new_cap, sizeof(wasm_import_t));
+        wasm__function_binding_t* a = (wasm__function_binding_t*)wasm__realloc_array(&rt->allocator, rt->imports, new_cap, sizeof(*a));
         if (!a) return WASM_ERR_OOM;
         rt->imports = a;
         rt->cap_imports = new_cap;
@@ -14608,7 +14618,6 @@ WASM_PRIVATE wasm_error_t wasm__register_import_internal(wasm_runtime_t* rt,
     copy.type_module = imp->type_module;
     copy.type_index = imp->type_index;
     copy.has_type_context = imp->has_type_context;
-    copy.function_slot = imp->function_slot;
     err = wasm__copy_functype(&rt->allocator, &copy.type, &imp->type);
     if (err != WASM_OK) {
         wasm__free(&rt->allocator, (void*)copy.module);
@@ -14618,12 +14627,26 @@ WASM_PRIVATE wasm_error_t wasm__register_import_internal(wasm_runtime_t* rt,
     if (zeroed_type_is_unspecified && wasm__functype_is_zeroed(&imp->type))
         wasm__functype_mark_unspecified(&rt->allocator, &copy.type);
 
-    rt->imports[rt->num_imports++] = copy;
+    rt->imports[rt->num_imports].index = UINT32_MAX;
+    rt->imports[rt->num_imports++].value = copy;
     return WASM_OK;
 }
 
 wasm_error_t wasm_register_import(wasm_runtime_t* rt, const wasm_import_t* imp) {
     return wasm__register_import_internal(rt, imp, 1);
+}
+
+wasm_error_t wasm_register_import_at(wasm_runtime_t* rt, uint32_t function_index, const wasm_import_t* imp) {
+    wasm_import_t binding;
+    wasm_error_t err;
+
+    if (!imp || function_index == UINT32_MAX) return WASM_ERR_MALFORMED;
+    binding = *imp;
+    binding.module = "";
+    binding.name = "";
+    err = wasm__register_import_internal(rt, &binding, 0);
+    if (err == WASM_OK) rt->imports[rt->num_imports - 1u].index = function_index;
+    return err;
 }
 
 wasm_error_t wasm_register_global_import(wasm_runtime_t* rt, const wasm_global_import_t* imp) {
@@ -14712,8 +14735,8 @@ wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_i
 
     if (rt->num_memory_imports >= rt->cap_memory_imports) {
         uint32_t new_cap = rt->cap_memory_imports ? rt->cap_memory_imports * 2 : 16;
-        wasm_memory_import_t* a =
-            (wasm_memory_import_t*)wasm__realloc_array(&rt->allocator, rt->memory_imports, new_cap, sizeof(wasm_memory_import_t));
+        wasm__memory_binding_t* a =
+            (wasm__memory_binding_t*)wasm__realloc_array(&rt->allocator, rt->memory_imports, new_cap, sizeof(*a));
         if (!a) return WASM_ERR_OOM;
         rt->memory_imports = a;
         rt->cap_memory_imports = new_cap;
@@ -14727,7 +14750,6 @@ wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_i
         wasm__free(&rt->allocator, (void*)copy.name);
         return WASM_ERR_OOM;
     }
-    copy.memory_slot = imp->memory_slot;
     copy.memory = wasm__memory_actual(imp->memory);
     if (!copy.memory) {
         wasm__free(&rt->allocator, (void*)copy.module);
@@ -14736,8 +14758,19 @@ wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_i
         return WASM_ERR_MALFORMED;
     }
 
-    rt->memory_imports[rt->num_memory_imports++] = copy;
+    rt->memory_imports[rt->num_memory_imports].index = UINT32_MAX;
+    rt->memory_imports[rt->num_memory_imports++].value = copy;
     return WASM_OK;
+}
+
+wasm_error_t wasm_register_memory_import_at(wasm_runtime_t* rt, uint32_t memory_index, wasm_memory_t* memory) {
+    wasm_memory_import_t binding = { "", "", memory };
+    wasm_error_t err;
+
+    if (memory_index == UINT32_MAX) return WASM_ERR_MALFORMED;
+    err = wasm_register_memory_import(rt, &binding);
+    if (err == WASM_OK) rt->memory_imports[rt->num_memory_imports - 1u].index = memory_index;
+    return err;
 }
 
 /* Returns 1 if the type of imp equals type type_index of mod. */
@@ -15118,10 +15151,11 @@ static wasm_error_t wasm__match_func_import(wasm_runtime_t* rt,
 
     *out_binding = NULL;
     for (j = rt->num_imports; j > 0u; j--) {
-        const wasm_import_t* binding = &rt->imports[j - 1u];
+        const wasm__function_binding_t* entry = &rt->imports[j - 1u];
+        const wasm_import_t* binding = &entry->value;
 
-        if (binding->function_slot) {
-            if (binding->function_slot - 1u != info->index) continue;
+        if (entry->index != UINT32_MAX) {
+            if (entry->index != info->index) continue;
         } else if (!named || strcmp(binding->module, info->module) != 0 || strcmp(binding->name, info->name) != 0) {
             continue;
         }
@@ -21685,7 +21719,7 @@ void wasm_module_free(wasm_module_t* mod) {
             if (linked->module == mod) linked->module = NULL;
         }
         for (i = 0; i < mod->rt->num_imports; i++) {
-            if (mod->rt->imports[i].type_module == mod) mod->rt->imports[i].type_module = NULL;
+            if (mod->rt->imports[i].value.type_module == mod) mod->rt->imports[i].value.type_module = NULL;
         }
         for (i = 0; i < mod->rt->num_tag_imports; i++) {
             if (mod->rt->tag_imports[i].type_module == mod) mod->rt->tag_imports[i].type_module = NULL;
@@ -41725,7 +41759,7 @@ static int64_t wasm__grow_memory(const wasm_runtime_t* rt, wasm_memory_t* memory
     page_size = wasm__memory_page_size(memory);
     if (delta_pages > UINT64_MAX - old) return -1;
     np = old + delta_pages;
-    if (np > memory->max_pages || np > PTRDIFF_MAX / page_size) return -1;
+    if (np > memory->max_pages || np > (uint64_t)PTRDIFF_MAX / page_size) return -1;
     if (rt && rt->max_memory_bytes != 0 && np > rt->max_memory_bytes / page_size) return -1;
     if (rt && rt->max_total_memory_bytes != 0) {
         uint64_t total = wasm__runtime_memory_bytes(rt);

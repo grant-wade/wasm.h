@@ -398,14 +398,14 @@ static wasm_memory_t* stub_memory(const wasm_memory_t* declared) {
 static wasm_table_t* stub_table(const wasm_table_t* declared) {
     wasm_table_t* table;
 
-    if (declared->size > MAX_TABLE_ELEMENTS || !declared->reftype_info.nullable) return NULL;
+    if (declared->min_size > MAX_TABLE_ELEMENTS || !declared->reftype_info.nullable) return NULL;
     table = (wasm_table_t*)calloc(1, sizeof(*table));
     if (!table) abort();
     table->allocator = *wasm_libc_allocator();
     table->reftype = declared->reftype;
     table->reftype_info = declared->reftype_info;
     table->default_value = wasm__default_value(declared->reftype);
-    table->size = declared->size;
+    table->min_size = declared->min_size;
     table->max_size = declared->max_size;
     table->is_64 = declared->is_64;
     if (wasm__init_table_storage(table) == WASM_OK) return table;

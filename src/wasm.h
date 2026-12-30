@@ -420,7 +420,6 @@ typedef struct wasm_import_t {
     int has_type_context;
     wasm_host_func_t func;
     void* userdata;
-    uint32_t function_slot; /* One-based function import index, or zero for a named binding. */
 } wasm_import_t;
 
 typedef enum wasm_import_kind_t {
@@ -479,7 +478,6 @@ typedef struct wasm_memory_import_t {
     const char* module;
     const char* name;
     wasm_memory_t* memory;
-    uint32_t memory_slot; /* One-based memory import index, or zero for a named binding. */
 } wasm_memory_import_t;
 
 typedef struct wasm_tag_import_t {
@@ -604,9 +602,11 @@ wasm_error_t wasm_runtime_resume(wasm_runtime_t* rt, const wasm_value_t* host_re
 void wasm_runtime_cancel(wasm_runtime_t* rt);
 uint64_t wasm_runtime_features(const wasm_runtime_t* rt);
 wasm_error_t wasm_register_import(wasm_runtime_t* rt, const wasm_import_t* imp);
+wasm_error_t wasm_register_import_at(wasm_runtime_t* rt, uint32_t function_index, const wasm_import_t* imp);
 wasm_error_t wasm_register_global_import(wasm_runtime_t* rt, const wasm_global_import_t* imp);
 wasm_error_t wasm_register_table_import(wasm_runtime_t* rt, const wasm_table_import_t* imp);
 wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_import_t* imp);
+wasm_error_t wasm_register_memory_import_at(wasm_runtime_t* rt, uint32_t memory_index, wasm_memory_t* memory);
 wasm_error_t wasm_register_tag_import(wasm_runtime_t* rt, const wasm_tag_import_t* imp);
 /* Makes every export of mod, an instance in rt, importable by modules loaded later under the
    module name name. Imports bind to mod's own functions, globals, tables, memories, and tags, so
