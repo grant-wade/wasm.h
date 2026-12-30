@@ -388,6 +388,7 @@ static wasm_memory_t* stub_memory(const wasm_memory_t* declared) {
     memory->allocator = *wasm_libc_allocator();
     memory->pages = declared->pages;
     memory->max_pages = declared->max_pages;
+    memory->has_max = declared->has_max;
     memory->is_64 = declared->is_64;
     memory->page_size = declared->page_size;
     if (wasm__init_memory_storage(memory, 0) == WASM_OK) return memory;

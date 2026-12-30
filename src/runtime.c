@@ -22,15 +22,17 @@
 #include <stdio.h>
 
 WASM_PRIVATE wasm_global_import_t* wasm__find_global_import(wasm_runtime_t* rt,
-                                                      const char* module,
-                                                      const char* name) {
+                                                            const wasm_import_info_t* info, int named) {
     uint32_t i = rt ? rt->num_global_imports : 0u;
 
     while (i > 0u) {
         i--;
-        if (strcmp(rt->global_imports[i].module, module) == 0 &&
-            strcmp(rt->global_imports[i].name, name) == 0)
-            return &rt->global_imports[i];
+        if (rt->global_imports[i].index != UINT32_MAX) {
+            if (rt->global_imports[i].index == info->index) return &rt->global_imports[i].value;
+        } else if (named && strcmp(rt->global_imports[i].value.module, info->module) == 0 &&
+                   strcmp(rt->global_imports[i].value.name, info->name) == 0) {
+            return &rt->global_imports[i].value;
+        }
     }
 
     return NULL;
@@ -49,13 +51,13 @@ WASM_PRIVATE int wasm__has_import_named(const wasm_runtime_t* rt,
             return 1;
     }
     for (i = 0; i < rt->num_global_imports; i++) {
-        if (strcmp(rt->global_imports[i].module, module) == 0 &&
-            strcmp(rt->global_imports[i].name, name) == 0)
+        if (rt->global_imports[i].index == UINT32_MAX && strcmp(rt->global_imports[i].value.module, module) == 0 &&
+            strcmp(rt->global_imports[i].value.name, name) == 0)
             return 1;
     }
     for (i = 0; i < rt->num_table_imports; i++) {
-        if (strcmp(rt->table_imports[i].module, module) == 0 &&
-            strcmp(rt->table_imports[i].name, name) == 0)
+        if (rt->table_imports[i].index == UINT32_MAX && strcmp(rt->table_imports[i].value.module, module) == 0 &&
+            strcmp(rt->table_imports[i].value.name, name) == 0)
             return 1;
     }
     for (i = 0; i < rt->num_memory_imports; i++) {
@@ -73,15 +75,17 @@ WASM_PRIVATE int wasm__has_import_named(const wasm_runtime_t* rt,
 }
 
 WASM_PRIVATE wasm_table_import_t* wasm__find_table_import(wasm_runtime_t* rt,
-                                                    const char* module,
-                                                    const char* name) {
+                                                          const wasm_import_info_t* info, int named) {
     uint32_t i = rt ? rt->num_table_imports : 0u;
 
     while (i > 0u) {
         i--;
-        if (strcmp(rt->table_imports[i].module, module) == 0 &&
-            strcmp(rt->table_imports[i].name, name) == 0)
-            return &rt->table_imports[i];
+        if (rt->table_imports[i].index != UINT32_MAX) {
+            if (rt->table_imports[i].index == info->index) return &rt->table_imports[i].value;
+        } else if (named && strcmp(rt->table_imports[i].value.module, info->module) == 0 &&
+                   strcmp(rt->table_imports[i].value.name, info->name) == 0) {
+            return &rt->table_imports[i].value;
+        }
     }
 
     return NULL;
@@ -484,12 +488,12 @@ WASM_PRIVATE void wasm__runtime_destroy(wasm_runtime_t* rt) {
         wasm__free_functype(&rt->allocator, &rt->imports[i].value.type);
     }
     for (i = 0; i < rt->num_global_imports; i++) {
-        wasm__free(&rt->allocator, (void*)rt->global_imports[i].module);
-        wasm__free(&rt->allocator, (void*)rt->global_imports[i].name);
+        wasm__free(&rt->allocator, (void*)rt->global_imports[i].value.module);
+        wasm__free(&rt->allocator, (void*)rt->global_imports[i].value.name);
     }
     for (i = 0; i < rt->num_table_imports; i++) {
-        wasm__free(&rt->allocator, (void*)rt->table_imports[i].module);
-        wasm__free(&rt->allocator, (void*)rt->table_imports[i].name);
+        wasm__free(&rt->allocator, (void*)rt->table_imports[i].value.module);
+        wasm__free(&rt->allocator, (void*)rt->table_imports[i].value.name);
     }
     for (i = 0; i < rt->num_memory_imports; i++) {
         wasm__free(&rt->allocator, (void*)rt->memory_imports[i].value.module);
@@ -645,8 +649,8 @@ wasm_error_t wasm_register_global_import(wasm_runtime_t* rt, const wasm_global_i
 
     if (rt->num_global_imports >= rt->cap_global_imports) {
         uint32_t new_cap = rt->cap_global_imports ? rt->cap_global_imports * 2 : 16;
-        wasm_global_import_t* a =
-            (wasm_global_import_t*)wasm__realloc_array(&rt->allocator, rt->global_imports, new_cap, sizeof(wasm_global_import_t));
+        wasm__global_binding_t* a =
+            (wasm__global_binding_t*)wasm__realloc_array(&rt->allocator, rt->global_imports, new_cap, sizeof(*a));
         if (!a) return WASM_ERR_OOM;
         rt->global_imports = a;
         rt->cap_global_imports = new_cap;
@@ -665,8 +669,22 @@ wasm_error_t wasm_register_global_import(wasm_runtime_t* rt, const wasm_global_i
     copy.type_module = imp->ref_type.has_type_index ? imp->type_module : NULL;
     copy.is_mutable = imp->is_mutable;
     copy.value = imp->value;
-    rt->global_imports[rt->num_global_imports++] = copy;
+    rt->global_imports[rt->num_global_imports].index = UINT32_MAX;
+    rt->global_imports[rt->num_global_imports++].value = copy;
     return WASM_OK;
+}
+
+wasm_error_t wasm_register_global_import_at(wasm_runtime_t* rt, uint32_t global_index, const wasm_global_import_t* imp) {
+    wasm_global_import_t binding;
+    wasm_error_t err;
+
+    if (!imp || global_index == UINT32_MAX) return WASM_ERR_MALFORMED;
+    binding = *imp;
+    binding.module = "";
+    binding.name = "";
+    err = wasm_register_global_import(rt, &binding);
+    if (err == WASM_OK) rt->global_imports[rt->num_global_imports - 1u].index = global_index;
+    return err;
 }
 
 wasm_error_t wasm_register_table_import(wasm_runtime_t* rt, const wasm_table_import_t* imp) {
@@ -679,8 +697,8 @@ wasm_error_t wasm_register_table_import(wasm_runtime_t* rt, const wasm_table_imp
 
     if (rt->num_table_imports >= rt->cap_table_imports) {
         uint32_t new_cap = rt->cap_table_imports ? rt->cap_table_imports * 2 : 16;
-        wasm_table_import_t* a =
-            (wasm_table_import_t*)wasm__realloc_array(&rt->allocator, rt->table_imports, new_cap, sizeof(wasm_table_import_t));
+        wasm__table_binding_t* a =
+            (wasm__table_binding_t*)wasm__realloc_array(&rt->allocator, rt->table_imports, new_cap, sizeof(*a));
         if (!a) return WASM_ERR_OOM;
         rt->table_imports = a;
         rt->cap_table_imports = new_cap;
@@ -702,8 +720,19 @@ wasm_error_t wasm_register_table_import(wasm_runtime_t* rt, const wasm_table_imp
         return WASM_ERR_MALFORMED;
     }
 
-    rt->table_imports[rt->num_table_imports++] = copy;
+    rt->table_imports[rt->num_table_imports].index = UINT32_MAX;
+    rt->table_imports[rt->num_table_imports++].value = copy;
     return WASM_OK;
+}
+
+wasm_error_t wasm_register_table_import_at(wasm_runtime_t* rt, uint32_t table_index, wasm_table_t* table) {
+    wasm_table_import_t binding = { "", "", table };
+    wasm_error_t err;
+
+    if (table_index == UINT32_MAX) return WASM_ERR_MALFORMED;
+    err = wasm_register_table_import(rt, &binding);
+    if (err == WASM_OK) rt->table_imports[rt->num_table_imports - 1u].index = table_index;
+    return err;
 }
 
 wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_import_t* imp) {

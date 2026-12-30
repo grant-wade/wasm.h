@@ -107,6 +107,7 @@ static wasm_error_t wasm__read_memory_type(wasm_module_t* mod,
     memory->allocator = mod->rt->allocator;
     memory->is_64 = is_64;
     memory->is_shared = is_shared;
+    memory->has_max = has_max;
     memory->pages = wasm__read_leb128_u64(r);
     if (has_max) memory->max_pages = wasm__read_leb128_u64(r);
     if (has_custom_page_size) {
@@ -263,12 +264,13 @@ static wasm_error_t wasm__match_table_import(wasm_runtime_t* rt,
                                              wasm_table_t** out_table) {
     wasm_table_import_t* timp;
     wasm_table_t* bound;
+    int named = wasm__import_has_c_names(info);
 
     *out_table = NULL;
-    if (!wasm__import_has_c_names(info)) return WASM_ERR_UNKNOWN_IMPORT;
-    timp = wasm__find_table_import(rt, info->module, info->name);
+    timp = wasm__find_table_import(rt, info, named);
     if (!timp) {
-        if (wasm__has_import_named(rt, info->module, info->name)) return wasm__import_mismatch(rt, "table", info);
+        if (named && wasm__has_import_named(rt, info->module, info->name))
+            return wasm__import_mismatch(rt, "table", info);
         return WASM_ERR_UNKNOWN_IMPORT;
     }
     bound = wasm__table_actual(timp->table);
@@ -327,12 +329,13 @@ static wasm_error_t wasm__match_global_import(wasm_runtime_t* rt,
                                               int is_mutable,
                                               wasm_global_import_t** out_binding) {
     wasm_global_import_t* gimp;
+    int named = wasm__import_has_c_names(info);
 
     *out_binding = NULL;
-    if (!wasm__import_has_c_names(info)) return WASM_ERR_UNKNOWN_IMPORT;
-    gimp = wasm__find_global_import(rt, info->module, info->name);
+    gimp = wasm__find_global_import(rt, info, named);
     if (!gimp) {
-        if (wasm__has_import_named(rt, info->module, info->name)) return wasm__import_mismatch(rt, "global", info);
+        if (named && wasm__has_import_named(rt, info->module, info->name))
+            return wasm__import_mismatch(rt, "global", info);
         return WASM_ERR_UNKNOWN_IMPORT;
     }
     if ((gimp->ref_type.has_type_index && !gimp->type_module) ||
@@ -493,6 +496,7 @@ static wasm_error_t wasm__decode_import_desc(wasm_module_t* mod,
         memory->import_memory = bound_memory;
         memory->pages = wasm__memory_pages(bound_memory);
         memory->max_pages = bound_memory->max_pages;
+        memory->has_max = bound_memory->has_max;
         memory->is_64 = bound_memory->is_64;
         memory->page_size = bound_memory->page_size;
         memory->is_shared = bound_memory->is_shared;
@@ -517,19 +521,19 @@ static wasm_error_t wasm__decode_import_desc(wasm_module_t* mod,
             if (feature_err != WASM_OK) return feature_err;
         }
 
+        if (wasm__append_global_slots(mod, 1, &gi) != WASM_OK) return WASM_ERR_OOM;
+        info->index = gi;
         if (!mod->is_compiled) {
             err = wasm__match_global_import(mod->rt, mod, info, type, &ref_type, (int)is_mutable, &gimp);
             if (err == WASM_ERR_UNKNOWN_IMPORT) return wasm__unresolved_import(mod->rt, info);
             if (err != WASM_OK) return err;
         }
-        if (wasm__append_global_slots(mod, 1, &gi) != WASM_OK) return WASM_ERR_OOM;
         mod->globals[gi].type = type;
         mod->globals[gi].ref_type = ref_type;
         mod->globals[gi].is_mutable = is_mutable;
         mod->globals[gi].is_import = 1;
         mod->globals[gi].import_value = gimp ? gimp->value : NULL;
         mod->num_global_imports++;
-        info->index = gi;
         info->type = type;
         info->ref_type = ref_type;
         info->is_mutable = (int)is_mutable;

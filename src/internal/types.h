@@ -124,6 +124,7 @@ struct wasm_memory_t {
     uint64_t pages;
     uint64_t max_pages;
     uint64_t generation;
+    int has_max;
     int is_64;
     int is_import;
     struct wasm_memory_t* import_memory;

@@ -1064,6 +1064,25 @@ test "typed tags" {
     try expectError(error.TypeMismatch, wrong.load(&tag_wasm));
 }
 
+test "global and table indices are independent of embedded zeros in names" {
+    const bytes = "\x00asm\x01\x00\x00\x00\x02\x12\x02\x01e\x02g\x00\x03\x7f\x00" ++
+        "\x01e\x02t\x00\x01\x70\x00\x02\x05\x06\x01\x01\x00\x80\x80\x04" ++
+        "\x07\x09\x01\x05value\x03\x00";
+    const table = try wasm.HostTable.init(std.testing.allocator, .{ .size = 3 });
+    defer table.deinit();
+    var cell: wasm.Value = .from(@as(i32, 17));
+    const rt = try wasm.Runtime.init(std.testing.allocator, .{});
+    defer rt.deinit();
+    try rt.bindGlobalAt(0, &cell, false);
+    try rt.bindTableAt(0, table);
+    const mod = try rt.load(bytes);
+    defer mod.deinit();
+    try expectEqual(@as(i32, 17), try (try mod.global("value", i32)).get());
+    try expectEqual(@as(u64, 3), mod.table(0).?.size());
+    try expectEqual(@as(?u64, 65536), mod.info().memoryMaxPages(0));
+    try expectEqual(false, mod.info().tableIs64(0));
+}
+
 test "host memories and tables" {
     const memory = try wasm.HostMemory.init(std.testing.allocator, .{ .pages = 1, .max_pages = 2 });
     defer memory.deinit();

@@ -243,6 +243,7 @@ WASM_PRIVATE wasm_error_t wasm__ensure_emscripten_memory_import(wasm_runtime_t* 
 
     state->memory.pages = min_pages;
     state->memory.max_pages = max_pages;
+    state->memory.has_max = 1;
     state->memory.is_64 = is_64;
     if (!wasm__memory_byte_size_fits_host(&state->memory, &new_size)) {
         wasm__free(&rt->allocator, state);

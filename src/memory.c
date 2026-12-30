@@ -143,6 +143,13 @@ int wasm_memory_is_64(const wasm_module_t* mod, uint32_t memory_index) {
     return mod && memory_index < mod->num_memories && mod->memories[memory_index].is_64;
 }
 
+int wasm_memory_max_pages(const wasm_module_t* mod, uint32_t memory_index, uint64_t* out) {
+    const wasm_memory_t* memory = wasm__memory_at(mod, memory_index);
+    if (!memory || !memory->has_max || !out) return 0;
+    *out = memory->max_pages;
+    return 1;
+}
+
 uint64_t wasm_memory_size(const wasm_module_t* mod, uint32_t memory_index) {
     wasm_memory_t* memory = wasm__memory_at(mod, memory_index);
     return memory ? wasm__memory_byte_size(memory) : 0;
@@ -222,6 +229,10 @@ uint32_t wasm_table_count(const wasm_module_t* mod) {
 
 wasm_table_t* wasm_module_table(wasm_module_t* mod, uint32_t table_idx) {
     return mod && !mod->is_compiled ? wasm__table_at(mod, table_idx) : NULL;
+}
+
+int wasm_table_is_64(const wasm_module_t* mod, uint32_t table_idx) {
+    return mod && table_idx < mod->num_tables && mod->tables[table_idx].is_64;
 }
 
 wasm_valtype_t wasm_table_type(const wasm_module_t* mod, uint32_t table_idx) {
@@ -621,6 +632,7 @@ static wasm_memory_t* wasm__memory_new(const wasm_allocator_t* allocator, uint64
     memory->is_shared = is_shared;
     memory->pages = pages;
     memory->max_pages = max_pages;
+    memory->has_max = 1;
     memory->is_64 = is_64 != 0;
     if (max_pages > wasm__memory_page_limit(memory) || wasm__init_memory_storage(memory, 0) != WASM_OK) {
         wasm__free_sized(allocator, memory, sizeof(*memory), WASM__ALIGNOF(wasm_memory_t));

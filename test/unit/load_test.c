@@ -245,7 +245,126 @@ TEST(test_bad_magic) {
     wasm_destroy(&rt);
 }
 
+TEST(test_indexed_global_and_table_imports) {
+    static const uint8_t bytes[] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x02, 0x42, 0x06,
+        3, 'e', 'n', 'v', 3, 'x', 0, 'g', 3, 0x7f, 0,
+        5, 'e', 'n', 'v', 0, 't', 1, 'x', 1, 0x70, 0, 1,
+        3, 'e', 'n', 'v', 3, 'x', 0, 'g', 3, 0x7f, 0,
+        5, 'e', 'n', 'v', 0, 't', 1, 'x', 1, 0x70, 0, 1,
+        3, 'e', 'n', 'v', 1, 'x', 3, 0x7f, 0,
+        3, 'e', 'n', 'v', 1, 't', 1, 0x70, 0, 1,
+    };
+    wasm_runtime_t rt;
+    wasm_module_t* compiled;
+    wasm_module_t* instance;
+    wasm_value_t cells[3];
+    wasm_table_t* tables[3];
+    wasm_global_import_t global;
+    wasm_table_import_t table;
+    uint32_t i;
+
+    wasm_init(&rt);
+    for (i = 0; i < 3; i++) {
+        cells[i] = wasm_i32(10 + (int32_t)i);
+        tables[i] = wasm_table_new(&wasm_test_allocator, WASM_TYPE_FUNCREF, i + 1, 4);
+        CHECK(t, tables[i] != NULL);
+    }
+    memset(&global, 0, sizeof(global));
+    global.module = "env";
+    global.name = "x";
+    global.type = WASM_TYPE_I32;
+    global.value = &cells[2];
+    table.module = "env";
+    table.name = "t";
+    table.table = tables[2];
+    WASM_CHECK_OK(t, wasm_register_global_import(&rt, &global));
+    WASM_CHECK_OK(t, wasm_register_table_import(&rt, &table));
+    compiled = wasm_compile(&rt, bytes, sizeof(bytes));
+    CHECK_MSG(t, compiled != NULL, "%s", rt.error_msg);
+    if (compiled) {
+        for (i = 0; i < 4; i++) CHECK(t, wasm_import_check(&rt, compiled, i) == WASM_ERR_UNKNOWN_IMPORT);
+        CHECK(t, wasm_register_global_import_at(&rt, UINT32_MAX, &global) == WASM_ERR_MALFORMED);
+        CHECK(t, wasm_register_table_import_at(&rt, UINT32_MAX, tables[0]) == WASM_ERR_MALFORMED);
+        global.module = global.name = NULL;
+        global.is_mutable = 1;
+        WASM_CHECK_OK(t, wasm_register_global_import_at(&rt, 0, &global));
+        CHECK(t, wasm_import_check(&rt, compiled, 0) == WASM_ERR_TYPE_MISMATCH);
+        global.is_mutable = 0;
+        for (i = 0; i < 2; i++) {
+            global.value = &cells[i];
+            WASM_CHECK_OK(t, wasm_register_global_import_at(&rt, i, &global));
+            WASM_CHECK_OK(t, wasm_register_table_import_at(&rt, i, tables[i]));
+        }
+        for (i = 0; i < wasm_import_count(compiled); i++) WASM_CHECK_OK(t, wasm_import_check(&rt, compiled, i));
+        instance = wasm_instantiate(&rt, compiled, NULL);
+        CHECK_MSG(t, instance != NULL, "%s", rt.error_msg);
+        if (instance) {
+            for (i = 0; i < 3; i++) {
+                CHECK(t, wasm_module_global(instance, i) == &cells[i]);
+                CHECK(t, wasm_table_size(instance, i) == i + 1);
+            }
+            wasm_module_free(instance);
+        }
+        wasm_module_free(compiled);
+    }
+    instance = wasm_load(&rt, bytes, sizeof(bytes));
+    CHECK_MSG(t, instance != NULL, "%s", rt.error_msg);
+    if (instance) {
+        CHECK(t, wasm_module_global(instance, 1) == &cells[1]);
+        CHECK(t, wasm_table_size(instance, 1) == 2);
+        wasm_module_free(instance);
+    }
+    wasm__runtime_destroy(&rt);
+    for (i = 0; i < 3; i++) wasm_table_free(tables[i]);
+}
+
+TEST(test_memory_and_table_limits) {
+    static const uint8_t bytes[] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x07, 0x02, 0x70, 0x00, 0x00, 0x6f,
+        0x04, 0x00, 0x05, 0x0b, 0x03, 0x00, 0x00, 0x01, 0x00, 0x80, 0x80, 0x04, 0x05, 0x00, 0x00,
+    };
+    wasm_runtime_t rt;
+    wasm_module_t* module;
+    static const uint8_t requires_max[] = {
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x02, 0x0b, 0x01, 0x01, 'e', 0x01, 'm',
+        0x02, 0x01, 0x00, 0x80, 0x80, 0x04,
+    };
+    uint64_t max = 42;
+    int i;
+
+    wasm_init(&rt);
+    for (i = 0; i < 2; i++) {
+        module = i == 0 ? wasm_compile(&rt, bytes, sizeof(bytes)) : wasm_load(&rt, bytes, sizeof(bytes));
+        CHECK_MSG(t, module != NULL, "%s", rt.error_msg);
+        if (!module) continue;
+        CHECK(t, !wasm_memory_max_pages(module, 0, &max));
+        CHECK(t, wasm_memory_max_pages(module, 1, &max) && max == 65536u);
+        CHECK(t, wasm_memory_max_pages(module, 2, &max) && max == 0);
+        CHECK(t, !wasm_memory_max_pages(module, 3, &max));
+        CHECK(t, !wasm_memory_max_pages(module, 1, NULL));
+        CHECK(t, !wasm_table_is_64(module, 0));
+        CHECK(t, wasm_table_is_64(module, 1));
+        CHECK(t, !wasm_table_is_64(module, 2));
+        if (i == 1) {
+            wasm_module_t* consumer = wasm_compile(&rt, requires_max, sizeof(requires_max));
+            CHECK_MSG(t, consumer != NULL, "%s", rt.error_msg);
+            if (consumer) {
+                WASM_CHECK_OK(t, wasm_register_memory_import_at(&rt, 0, wasm_module_memory(module, 0)));
+                CHECK(t, wasm_import_check(&rt, consumer, 0) == WASM_ERR_TYPE_MISMATCH);
+                WASM_CHECK_OK(t, wasm_register_memory_import_at(&rt, 0, wasm_module_memory(module, 1)));
+                WASM_CHECK_OK(t, wasm_import_check(&rt, consumer, 0));
+                wasm_module_free(consumer);
+            }
+        }
+        wasm_module_free(module);
+    }
+    wasm_destroy(&rt);
+}
+
 static const test_case load_cases[] = {
+    { "declared memory limits and table index types", test_memory_and_table_limits },
+    { "indexed globals and tables with duplicate names and embedded zeros", test_indexed_global_and_table_imports },
     { "public api: compile inspects without imports and instantiates repeatedly", test_compile_inspects_without_imports_and_instantiates_repeatedly },
     { "public api: instantiate in another runtime with userdata", test_instantiate_in_another_runtime_with_userdata },
     { "load: repeated and out-of-order sections are malformed", test_load_rejects_misordered_sections },

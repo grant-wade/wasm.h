@@ -67,6 +67,16 @@ typedef struct wasm__memory_binding_t {
     uint32_t index;
 } wasm__memory_binding_t;
 
+typedef struct wasm__table_binding_t {
+    wasm_table_import_t value;
+    uint32_t index;
+} wasm__table_binding_t;
+
+typedef struct wasm__global_binding_t {
+    wasm_global_import_t value;
+    uint32_t index;
+} wasm__global_binding_t;
+
 struct wasm_runtime_t {
     wasm_allocator_t allocator;
     wasm__function_binding_t* imports;
@@ -75,10 +85,10 @@ struct wasm_runtime_t {
     wasm_func_ref_t* func_refs;
     uint32_t num_func_refs;
     uint32_t cap_func_refs;
-    wasm_global_import_t* global_imports;
+    wasm__global_binding_t* global_imports;
     uint32_t num_global_imports;
     uint32_t cap_global_imports;
-    wasm_table_import_t* table_imports;
+    wasm__table_binding_t* table_imports;
     uint32_t num_table_imports;
     uint32_t cap_table_imports;
     wasm__memory_binding_t* memory_imports;
@@ -190,16 +200,14 @@ WASM_PRIVATE wasm_error_t wasm__runtime_init(wasm_runtime_t* rt, const wasm_allo
 WASM_PRIVATE void wasm__runtime_destroy(wasm_runtime_t* rt);
 
 WASM_PRIVATE wasm_global_import_t* wasm__find_global_import(wasm_runtime_t* rt,
-                                                      const char* module,
-                                                      const char* name);
+                                                            const wasm_import_info_t* info, int named);
 
 WASM_PRIVATE int wasm__has_import_named(const wasm_runtime_t* rt,
                                   const char* module,
                                   const char* name);
 
 WASM_PRIVATE wasm_table_import_t* wasm__find_table_import(wasm_runtime_t* rt,
-                                                    const char* module,
-                                                    const char* name);
+                                                          const wasm_import_info_t* info, int named);
 
 WASM_PRIVATE wasm_memory_import_t* wasm__find_memory_import(wasm_runtime_t* rt,
                                                       const wasm_import_info_t* info, int named);

@@ -604,7 +604,9 @@ uint64_t wasm_runtime_features(const wasm_runtime_t* rt);
 wasm_error_t wasm_register_import(wasm_runtime_t* rt, const wasm_import_t* imp);
 wasm_error_t wasm_register_import_at(wasm_runtime_t* rt, uint32_t function_index, const wasm_import_t* imp);
 wasm_error_t wasm_register_global_import(wasm_runtime_t* rt, const wasm_global_import_t* imp);
+wasm_error_t wasm_register_global_import_at(wasm_runtime_t* rt, uint32_t global_index, const wasm_global_import_t* imp);
 wasm_error_t wasm_register_table_import(wasm_runtime_t* rt, const wasm_table_import_t* imp);
+wasm_error_t wasm_register_table_import_at(wasm_runtime_t* rt, uint32_t table_index, wasm_table_t* table);
 wasm_error_t wasm_register_memory_import(wasm_runtime_t* rt, const wasm_memory_import_t* imp);
 wasm_error_t wasm_register_memory_import_at(wasm_runtime_t* rt, uint32_t memory_index, wasm_memory_t* memory);
 wasm_error_t wasm_register_tag_import(wasm_runtime_t* rt, const wasm_tag_import_t* imp);
@@ -668,6 +670,8 @@ wasm_memory_t* wasm_module_memory(wasm_module_t* mod, uint32_t memory_index);
 uint8_t* wasm_memory_data(wasm_module_t* mod, uint32_t memory_index);
 uint64_t wasm_memory_size(const wasm_module_t* mod, uint32_t memory_index);
 int wasm_memory_is_64(const wasm_module_t* mod, uint32_t memory_index);
+/* Writes the maximum page count and returns 1 if the memory has an explicit maximum. */
+int wasm_memory_max_pages(const wasm_module_t* mod, uint32_t memory_index, uint64_t* out);
 int64_t wasm_memory_grow(wasm_module_t* mod, uint32_t memory_index, uint64_t delta_pages);
 /* Creates a zeroed memory for hosts to register with wasm_register_memory_import. It must outlive
    every module that imports it. Its data comes from allocator, which is copied and also grows and
@@ -688,6 +692,7 @@ uint64_t wasm_memory_generation(const wasm_memory_t* memory);
 int64_t wasm_host_memory_grow(wasm_memory_t* memory, uint64_t delta_pages);
 uint32_t wasm_table_count(const wasm_module_t* mod);
 wasm_table_t* wasm_module_table(wasm_module_t* mod, uint32_t table_idx);
+int wasm_table_is_64(const wasm_module_t* mod, uint32_t table_idx);
 wasm_valtype_t wasm_table_type(const wasm_module_t* mod, uint32_t table_idx);
 const wasm_reftype_t* wasm_table_reftype(const wasm_module_t* mod, uint32_t table_idx);
 uint64_t wasm_table_size(const wasm_module_t* mod, uint32_t table_idx);

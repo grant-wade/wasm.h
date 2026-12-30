@@ -362,14 +362,14 @@ void wasm_module_free(wasm_module_t* mod) {
             if (mod->rt->tag_imports[i].type_module == mod) mod->rt->tag_imports[i].type_module = NULL;
         }
         for (i = 0; i < mod->rt->num_global_imports; i++) {
-            wasm_global_import_t* imp = &mod->rt->global_imports[i];
+            wasm_global_import_t* imp = &mod->rt->global_imports[i].value;
 
             if (imp->type_module == mod) imp->type_module = NULL;
             if (wasm__points_into(imp->value, mod->globals, (size_t)mod->num_globals * sizeof(*mod->globals)))
                 imp->value = NULL;
         }
         for (i = 0; i < mod->rt->num_table_imports; i++) {
-            wasm_table_import_t* imp = &mod->rt->table_imports[i];
+            wasm_table_import_t* imp = &mod->rt->table_imports[i].value;
 
             if (wasm__points_into(imp->table, mod->tables, (size_t)mod->num_tables * sizeof(*mod->tables)))
                 imp->table = NULL;

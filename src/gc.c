@@ -312,10 +312,11 @@ static void wasm__gc_mark_runtime_roots(wasm__gc_mark_stack_t* stack, wasm_runti
     for (root = rt->gc_roots; root; root = root->prev) wasm__gc_mark_values(stack, *root->values, *root->count);
     wasm__gc_mark_pending_exception(stack, rt);
     for (i = 0; i < rt->num_global_imports; i++) {
-        if (rt->global_imports[i].value) wasm__gc_mark_value(stack, rt->global_imports[i].value);
+        wasm_value_t* value = rt->global_imports[i].value.value;
+        if (value) wasm__gc_mark_value(stack, value);
     }
     for (i = 0; i < rt->num_table_imports; i++) {
-        wasm_table_t* table = rt->table_imports[i].table;
+        wasm_table_t* table = rt->table_imports[i].value.table;
 
         if (!table || !table->is_host) continue;
         wasm__gc_mark_value(stack, &table->default_value);
@@ -422,10 +423,11 @@ static void wasm__gc_forward_runtime_roots(wasm_runtime_t* rt) {
         wasm__gc_payload(NULL, rt, rt->pending_exception.buffer, rt->pending_exception.kinds,
                          rt->pending_exception.num_slots);
     for (i = 0; i < rt->num_global_imports; i++) {
-        if (rt->global_imports[i].value) wasm__gc_forward_value(rt, rt->global_imports[i].value);
+        wasm_value_t* value = rt->global_imports[i].value.value;
+        if (value) wasm__gc_forward_value(rt, value);
     }
     for (i = 0; i < rt->num_table_imports; i++) {
-        wasm_table_t* table = rt->table_imports[i].table;
+        wasm_table_t* table = rt->table_imports[i].value.table;
 
         if (!table || !table->is_host) continue;
         wasm__gc_forward_value(rt, &table->default_value);

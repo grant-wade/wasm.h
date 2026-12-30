@@ -940,6 +940,15 @@ pub const Runtime = opaque {
         try check(c.wasm_register_global_import(rt.raw(), &imp));
     }
 
+    /// The value must outlive every module that imports it.
+    pub fn bindGlobalAt(rt: *Runtime, global_index: u32, value: *Value, mutable: bool) Error!void {
+        var imp = std.mem.zeroes(c.wasm_global_import_t);
+        imp.type = @backingInt(value.kind);
+        imp.is_mutable = @intFromBool(mutable);
+        imp.value = @ptrCast(value);
+        try check(c.wasm_register_global_import_at(rt.raw(), global_index, &imp));
+    }
+
     /// `memory` is a `*HostMemory`, `*SharedMemory`, an instance's `Memory`, or a `*c.wasm_memory_t`.
     pub fn bindMemory(rt: *Runtime, module_name: [:0]const u8, name: [:0]const u8, memory: anytype) Error!void {
         const handle: *c.wasm_memory_t = if (@TypeOf(memory) == *c.wasm_memory_t) memory else memory.raw();
@@ -952,6 +961,11 @@ pub const Runtime = opaque {
         const handle: *c.wasm_table_t = if (@TypeOf(table) == *c.wasm_table_t) table else table.raw();
         const imp: c.wasm_table_import_t = .{ .module = module_name.ptr, .name = name.ptr, .table = handle };
         try check(c.wasm_register_table_import(rt.raw(), &imp));
+    }
+
+    pub fn bindTableAt(rt: *Runtime, table_index: u32, table: anytype) Error!void {
+        const handle: *c.wasm_table_t = if (@TypeOf(table) == *c.wasm_table_t) table else table.raw();
+        try check(c.wasm_register_table_import_at(rt.raw(), table_index, handle));
     }
 
     /// Binds a new tag whose payload has `Fn`'s parameter types, such as `fn (i32, f64) void`.
@@ -1607,6 +1621,15 @@ pub const ModuleInfo = opaque {
 
     pub fn memoryCount(info: *const ModuleInfo) u32 {
         return c.wasm_memory_count(info.raw());
+    }
+
+    pub fn memoryMaxPages(info: *const ModuleInfo, memory_index: u32) ?u64 {
+        var maximum: u64 = undefined;
+        return if (c.wasm_memory_max_pages(info.raw(), memory_index, &maximum) != 0) maximum else null;
+    }
+
+    pub fn tableIs64(info: *const ModuleInfo, table_index: u32) bool {
+        return c.wasm_table_is_64(info.raw(), table_index) != 0;
     }
 
     pub fn tableCount(info: *const ModuleInfo) u32 {
